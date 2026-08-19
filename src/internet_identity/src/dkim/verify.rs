@@ -254,7 +254,7 @@ fn try_verify_signature(
         super::types::BodyCanon::Relaxed => relaxed_body(&message.body),
         super::types::BodyCanon::Simple => simple_body(&message.body),
     };
-    let computed_bh = body_hash_sha256(&canonical_body, sig.l);
+    let computed_bh = body_hash_sha256(&canonical_body);
     if computed_bh.as_slice() != sig.bh.as_slice() {
         checks.push(check(
             DkimCheckName::BodyHashValid,

@@ -606,7 +606,7 @@ fn prepare_partial_verification(
         crate::dkim::BodyCanon::Relaxed => crate::dkim::relaxed_body(&message.body),
         crate::dkim::BodyCanon::Simple => crate::dkim::simple_body(&message.body),
     };
-    let computed_bh = crate::dkim::body_hash_sha256(&canonical_body, sig.l);
+    let computed_bh = crate::dkim::body_hash_sha256(&canonical_body);
     if computed_bh.as_slice() != sig.bh.as_slice() {
         return Err(EmailChallengeError::EmailVerificationFailed(
             "computed body hash does not match bh=".into(),
