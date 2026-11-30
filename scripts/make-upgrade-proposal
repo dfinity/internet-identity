@@ -101,6 +101,12 @@ NOT_MOCKED_COMMANDS=(
   confirm_proposal_arguments
 )
 
+# Names a command the way checklist steps and MOCK_JSON entries are keyed:
+# each argument shell-escaped with `printf %q`, joined by single spaces.
+command_key() {
+  printf "%q " "$@" | sed 's/ $//'
+}
+
 execute() {
   if ! [ "${MOCK_JSON:-}" ]; then
     "$@"
@@ -112,7 +118,7 @@ execute() {
       return
     fi
   done
-  cmd=$(printf "%q " "$@" | sed 's/ $//')
+  cmd=$(command_key "$@")
   entry="$(jq --arg command "$cmd" '.behavior[] | select(.command == $command)' "$MOCK_JSON")"
   if ! [ "$entry" ]; then
     echo "No mock behavior for: $cmd" >&2
@@ -195,7 +201,7 @@ checklist_add() {
 
 confirm_cmd() {
   local cmd
-  cmd=$(printf "%q " "$@" | sed 's/ $//')
+  cmd=$(command_key "$@")
   value="$(checklist_get "$cmd")"
   if [ "$value" ]; then
     echo "$cmd: Was already done. Skipping."
@@ -300,7 +306,7 @@ should_upgrade_frontend() {
 # would ship them in the release and list them in the proposals.
 # Releasing from a commit off upstream main (e.g. a hotfix branch) is
 # still possible, but only after confirming the commits it adds.
-ensure_head_on_upstream_main() {
+confirm_release_from_head() {
   local input
   if [ "${MOCK_JSON:-}" ]; then
     return
@@ -318,6 +324,8 @@ ensure_head_on_upstream_main() {
   echo "To tag HEAD anyway, enter 'y':"
   read -r input
   if [[ ${input:-} != "y" ]]; then
+    echo "Aborting. After switching commits, resume with:" >&2
+    echo "  ./scripts/make-upgrade-proposal --continue --name $(printf "%q" "$TAG_NAME")" >&2
     exit 1
   fi
 }
@@ -1441,8 +1449,8 @@ if [ "$IS_RECONFIGURE" = "true" ]; then
   jq -n \
     --arg release_tag "$TAG_NAME" \
     --arg upgrade_type "$RECONFIGURE_TYPE" \
-    --arg git_fetch_cmd "git fetch $REPO_HTTPS_URL --tags --force" \
-    --arg git_tag_cmd "git tag -f $TAG_NAME" \
+    --arg git_fetch_cmd "$(command_key git fetch "$REPO_HTTPS_URL" --tags --force)" \
+    --arg git_tag_cmd "$(command_key git tag -f "$TAG_NAME")" \
     '[
       {name: "Release tag",                 value: $release_tag},
       {name: "Upgrade type",                value: $upgrade_type},
@@ -1489,11 +1497,10 @@ echo "Upgrade type: $UPGRADE_TYPE"
 echo ""
 
 confirm_cmd git fetch "$REPO_HTTPS_URL" --tags --force
-# Same key as confirm_cmd records for the tagging step below.
-if [ -z "$(checklist_get "$(printf "%q " git tag -f $TAG_NAME | sed 's/ $//')")" ]; then
-  ensure_head_on_upstream_main
+if [ -z "$(checklist_get "$(command_key git tag -f "$TAG_NAME")")" ]; then
+  confirm_release_from_head
 fi
-confirm_cmd git tag -f $TAG_NAME
+confirm_cmd git tag -f "$TAG_NAME"
 record "Release commit" git rev-parse $TAG_NAME
 record "New tag pushed" git push "$REPO_HTTPS_URL" $TAG_NAME
 confirm_cmd wait_for_release
