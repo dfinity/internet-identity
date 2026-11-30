@@ -18,7 +18,6 @@ import { idlFactory as internetIdentityIDL } from "$lib/generated/internet_ident
 import type {
   _SERVICE,
   NotShownReason,
-  NotificationEvent,
   NotificationToShow,
 } from "$lib/generated/internet_identity_types";
 import { signingIdentities, type SigningIdentity } from "../signingIdentities";
@@ -44,6 +43,10 @@ const MINT_DEADLINE_MS = 8_000;
  *  one that cannot answer must not hold up a notification from another. Closing a stale
  *  banner late costs nothing, so this is short. */
 const SWEEP_DEADLINE_MS = 2_000;
+
+/** The most apps the sweep asks at once, so a screen full of notifications cannot crowd
+ *  out the calls the wake-up's own notification makes. */
+const MAX_SWEEP_CALLS = 4;
 
 class DeadlineError extends Error {
   constructor(deadlineMs: number) {
@@ -233,27 +236,48 @@ const closeUnder = async (
   }
 };
 
+/** Whether showing a notification under a tag replaces the one on screen under it.
+ *  Apple's WebKit (Safari, and every browser on iOS and iPadOS) shows both, so there
+ *  the one on screen is closed by hand first. */
+const replacesByTag = (): boolean => {
+  const userAgent = globalThis.navigator.userAgent;
+  const isAppleWebKit =
+    /AppleWebKit\//.test(userAgent) &&
+    !/Chrome\/|Chromium\/|Edg\/|OPR\/|Android/.test(userAgent);
+  return !isAppleWebKit;
+};
+
+/** What a notification says, and where acting on it takes the user. */
+interface NotificationText {
+  title: string;
+  body: string;
+  url: string;
+  icon?: string;
+}
+
+/**
+ * Shows `text` under the tag of `ref`, after closing `replaced`: the copies on screen
+ * it takes the place of. `isSilent` shows it without alerting the user.
+ */
 const show = async (
   { registration }: WakeUpContext,
   ref: NotificationRef,
-  shown: { title: string; body: string; url: string; icon?: string },
+  text: NotificationText,
+  replaced: Notification[],
+  { isSilent }: { isSilent: boolean },
 ): Promise<void> => {
-  const tag = tagOf(ref);
-  // The placeholder carries a tag of its own, which nothing else here ever closes.
-  await closeUnder(registration, [tag, PLACEHOLDER_TAG]);
-  await registration.showNotification(shown.title, {
-    body: shown.body,
-    icon: shown.icon,
-    tag,
-    data: dataOf(ref, shown.url, await isTheApp()),
+  for (const copy of replaced) {
+    copy.close();
+  }
+  await registration.showNotification(text.title, {
+    body: text.body,
+    icon: text.icon,
+    tag: tagOf(ref),
+    data: dataOf(ref, text.url, await isTheApp()),
+    ...(isSilent ? { silent: true } : {}),
   });
   await recordShown();
 };
-
-const closeShown = (
-  { registration }: WakeUpContext,
-  ref: NotificationRef,
-): Promise<void> => closeUnder(registration, [tagOf(ref)]);
 
 /** Who the notification is from, as the app publishes it, falling back to the host
  *  name, which is the part no app can claim for itself. */
@@ -267,89 +291,119 @@ const senderOf = async (
   return { name: metadata?.name ?? hostname, icon: metadata?.logo };
 };
 
-/** Internet Identity's own: the words are written here, so there is nothing to mint. */
-const showIdentityEvent = async (
-  context: WakeUpContext,
-  entry: InboxEntry,
-  ref: NotificationRef,
-  event: NotificationEvent,
-  background: BackgroundCalls,
-): Promise<boolean> => {
-  await show(context, ref, {
-    ...identityNotificationText(event),
-    url: NOTIFICATION_APP_PATH,
-  });
-  background.start(removeEntry(entry.actor, entry.id));
-  return true;
+/**
+ * What the wake-up found out about the notification it was sent for:
+ *
+ * - `live`: `text` is to be shown, and `onShown` reports it received to the app and
+ *   spends the entry.
+ * - `gone`: the app dismissed it or it expired, and the entry is spent. `dismissedText`
+ *   is what a dismissed one says; one that expired has none.
+ * - `minting`: the delegation that reads it was still being minted at
+ *   `MINT_DEADLINE_MS`, and `late` is what the mint leads to.
+ * - `unknown`: nothing to go on. The push named no entry this worker can read, or the
+ *   app could not be asked.
+ */
+type OwnNotification =
+  | {
+      kind: "live";
+      ref: NotificationRef;
+      text: NotificationText;
+      onShown: () => void;
+    }
+  | {
+      kind: "gone";
+      ref: NotificationRef;
+      dismissedText?: () => Promise<NotificationText>;
+    }
+  | {
+      kind: "minting";
+      ref: NotificationRef;
+      origin: string;
+      late: Promise<SettledOwnNotification>;
+    }
+  | { kind: "unknown" };
+
+/** An {@link OwnNotification} that no longer waits on a mint. */
+type SettledOwnNotification = Exclude<OwnNotification, { kind: "minting" }>;
+
+/** The app's text under its sender, with the link checked against the app's own
+ *  origins. */
+const publishedText = async (
+  origin: string,
+  { title, body, url }: { title: string; body: string; url?: string },
+): Promise<NotificationText> => {
+  const [sender, alternativeOrigins] = await Promise.all([
+    senderOf(origin),
+    fetchAlternativeOrigins(origin),
+  ]);
+  return {
+    // The sender leads the title: an app's own title and body are its text to write,
+    // so the one line naming who sent it has to be somewhere the app cannot claim and
+    // a platform showing a single body line cannot drop.
+    title: `${sender.name} · ${title}`,
+    body,
+    icon: sender.icon,
+    url: allowedLink({ url, origin, alternativeOrigins }),
+  };
 };
 
-/** What the app published under this entry, or closing what it has dropped. */
-const showPublished = async (
-  context: WakeUpContext,
+/** What the app published under this entry. */
+const resolvePublished = async (
   entry: InboxEntry,
   ref: NotificationRef,
   origin: string,
   identity: Identity,
   background: BackgroundCalls,
-): Promise<boolean> => {
-  const { notification } = entry;
+): Promise<SettledOwnNotification> => {
+  const call = {
+    appCanisterId: entry.notification.canister_id,
+    id: entry.notification.id,
+    identity,
+  };
   let content;
   try {
-    content = await fetchNotificationContent({
-      appCanisterId: notification.canister_id,
-      id: notification.id,
-      identity,
-    });
+    content = await fetchNotificationContent(call);
   } catch (error) {
     // The app said nothing about what is on screen, so that stays. The entry goes with
     // the reason, since no later wake-up names it again.
     background.start(
       removeEntry(entry.actor, entry.id, notShownReasonOf(error)),
     );
-    throw error;
+    return { kind: "unknown" };
   }
-  if (content === undefined || content.dismissed) {
-    // The app dismissed it, or it expired: there is nothing to show and nothing left
-    // for the canister to hold.
-    await closeShown(context, ref);
+  if (content === undefined) {
     background.start(removeEntry(entry.actor, entry.id));
-    return false;
+    return { kind: "gone", ref };
   }
 
-  const [sender, alternativeOrigins] = await Promise.all([
-    senderOf(origin),
-    fetchAlternativeOrigins(origin),
-  ]);
-  await show(context, ref, {
-    // The sender leads the title: an app's own title and body are its text to write,
-    // so the one line naming who sent it has to be somewhere the app cannot claim and
-    // a platform showing a single body line cannot drop.
-    title: `${sender.name} · ${content.title}`,
-    body: content.body,
-    icon: sender.icon,
-    url: allowedLink({ url: content.url, origin, alternativeOrigins }),
-  });
-
-  background.start(
-    reportNotificationReceived({
-      appCanisterId: notification.canister_id,
-      id: notification.id,
-      identity,
-    }),
-  );
-  background.start(removeEntry(entry.actor, entry.id));
-  return true;
+  const { title, body, url, dismissed } = content;
+  if (dismissed) {
+    background.start(removeEntry(entry.actor, entry.id));
+    return {
+      kind: "gone",
+      ref,
+      dismissedText: () => publishedText(origin, { title, body, url }),
+    };
+  }
+  return {
+    kind: "live",
+    ref,
+    text: await publishedText(origin, { title, body, url }),
+    onShown: () => {
+      background.start(reportNotificationReceived(call));
+      background.start(removeEntry(entry.actor, entry.id));
+    },
+  };
 };
 
 /** Minting is raced against a deadline, not waited for: a worker that shows nothing is
  *  one the browser answers for. */
-const showAppNotification = async (
-  context: WakeUpContext,
+const resolveAppNotification = async (
   entry: InboxEntry,
   ref: NotificationRef,
   origin: string,
   background: BackgroundCalls,
-): Promise<boolean> => {
+): Promise<OwnNotification> => {
   const target = {
     origin,
     accountNumber: entry.notification.account_number[0],
@@ -360,7 +414,7 @@ const showAppNotification = async (
     nowMillis: Date.now(),
   });
   if (held !== undefined) {
-    return await showPublished(context, entry, ref, origin, held, background);
+    return await resolvePublished(entry, ref, origin, held, background);
   }
 
   const minting = mintPullIdentity({
@@ -380,134 +434,290 @@ const showAppNotification = async (
     },
   );
   if (minted !== undefined) {
-    return await showPublished(context, entry, ref, origin, minted, background);
+    return await resolvePublished(entry, ref, origin, minted, background);
   }
 
-  await show(context, ref, {
-    title: PLACEHOLDER_TITLE,
-    body: PLACEHOLDER_BODY,
-    url: origin,
-  });
-  // Finished under this wake-up rather than the one the canister posts when a
-  // delegation is minted: a browser gets one of those per delegation lifetime, and a
-  // failed post is not returned.
-  const late = await minting.catch(() => undefined);
-  if (late === undefined) {
-    // Spent anyway: an entry left behind puts the inbox one behind for good.
-    background.start(removeEntry(entry.actor, entry.id));
-    return true;
-  }
-  await showPublished(context, entry, ref, origin, late, background);
-  return true;
+  const late = minting
+    .catch(() => undefined)
+    .then(async (lateIdentity): Promise<SettledOwnNotification> => {
+      if (lateIdentity === undefined) {
+        // Spent anyway: an entry left behind puts the inbox one behind for good.
+        background.start(removeEntry(entry.actor, entry.id));
+        return { kind: "unknown" };
+      }
+      return await resolvePublished(
+        entry,
+        ref,
+        origin,
+        lateIdentity,
+        background,
+      );
+    });
+  return { kind: "minting", ref, origin, late };
 };
 
-/** Answers whether anything was shown, which `userVisibleOnly` obliges the worker to
- *  have done by the time it returns. */
-const showEntry = async (
+/** The notification a wake-up names, as far as it can be found out. Shows nothing. */
+const resolveOwnNotification = async (
   context: WakeUpContext,
-  entry: InboxEntry,
+  signing: SigningIdentity[],
+  id: InboxEntryId | undefined,
   background: BackgroundCalls,
-): Promise<boolean> => {
+): Promise<OwnNotification> => {
+  if (id === undefined) {
+    return { kind: "unknown" };
+  }
+  // A browser keeps a key per identity signed in; a Home Screen app's single key is
+  // paired with every identity that claimed it.
+  const signer = signing.find((one) => one.identityNumber === id.anchorNumber);
+  if (signer === undefined) {
+    return { kind: "unknown" };
+  }
+  const entry = await fetchEntry(context, signer, id, background).catch(
+    () => undefined,
+  );
+  if (entry === undefined) {
+    return { kind: "unknown" };
+  }
   const ref = refFor(entry.identityNumber, entry.notification);
 
   const [event] = entry.notification.event;
   if (event !== undefined) {
-    return await showIdentityEvent(context, entry, ref, event, background);
+    // Internet Identity's own: the words are written here, so there is nothing to mint.
+    return {
+      kind: "live",
+      ref,
+      text: { ...identityNotificationText(event), url: NOTIFICATION_APP_PATH },
+      onShown: () => background.start(removeEntry(entry.actor, entry.id)),
+    };
   }
 
   // Only Internet Identity's own carries no origin, and that returned just above.
   const [origin] = entry.notification.origin;
   if (origin === undefined) {
-    return false;
+    return { kind: "unknown" };
   }
-  return await showAppNotification(context, entry, ref, origin, background);
-};
-
-/** An app marks a notification dismissed when it no longer needs attention, which is
- *  the same thing to do about as content that expired. */
-const closeDismissed = async (context: WakeUpContext): Promise<void> => {
-  const shown = await context.registration.getNotifications();
-  await Promise.all(
-    shown.map(async (one) => {
-      const ref = refOf(one.data);
-      if (ref === undefined) {
-        return;
-      }
-      const identity = await loadPullIdentity({
-        identityNumber: ref.identityNumber,
-        target: { origin: ref.origin, accountNumber: ref.accountNumber },
-
-        nowMillis: Date.now(),
-      });
-      if (identity === undefined) {
-        return;
-      }
-      // Only the app's own answer closes anything: an app that could not be asked
-      // has said nothing about what is on screen.
-      let content;
-      try {
-        content = await fetchNotificationContent({
-          appCanisterId: Principal.fromText(ref.appCanisterId),
-          id: ref.id,
-          identity,
-        });
-      } catch {
-        return;
-      }
-      if (content === undefined || content.dismissed) {
-        one.close();
-      }
-    }),
+  return await resolveAppNotification(entry, ref, origin, background).catch(
+    (): OwnNotification => ({ kind: "unknown" }),
   );
 };
 
-/** One wake-up: show what it named, and clear what no longer matters. */
+/** Whether the app behind `copy` answers that it is dismissed or expired. Only the
+ *  app's own answer counts: an app that could not be asked has said nothing about what
+ *  is on screen. */
+const isDismissedCopy = async (copy: Notification): Promise<boolean> => {
+  const ref = refOf(copy.data);
+  if (ref === undefined) {
+    return false;
+  }
+  try {
+    const identity = await loadPullIdentity({
+      identityNumber: ref.identityNumber,
+      target: { origin: ref.origin, accountNumber: ref.accountNumber },
+      nowMillis: Date.now(),
+    });
+    if (identity === undefined) {
+      return false;
+    }
+    const content = await fetchNotificationContent({
+      appCanisterId: Principal.fromText(ref.appCanisterId),
+      id: ref.id,
+      identity,
+    });
+    return content === undefined || content.dismissed;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Asks the app behind each of `onScreen` whether that copy still needs attention, at
+ * most `MAX_SWEEP_CALLS` at a time and for `SWEEP_DEADLINE_MS` in all, and hands
+ * `onDismissed` each copy whose app answers that it does not, as the answer arrives.
+ */
+const sweepScreen = async (
+  onScreen: Notification[],
+  onDismissed: (copy: Notification) => void,
+): Promise<void> => {
+  const unasked = [...onScreen];
+  let isOver = false;
+  const askInTurn = async (): Promise<void> => {
+    let copy = unasked.shift();
+    while (copy !== undefined && !isOver) {
+      if ((await isDismissedCopy(copy)) && !isOver) {
+        onDismissed(copy);
+      }
+      copy = unasked.shift();
+    }
+  };
+  const asking = Promise.all(
+    Array.from({ length: MAX_SWEEP_CALLS }, () => askInTurn()),
+  );
+  await withDeadline(asking, SWEEP_DEADLINE_MS).catch(() => undefined);
+  isOver = true;
+};
+
+/** `userVisibleOnly`: a wake-up that leaves nothing on screen owes the user something.
+ *  Our own stamp covers iOS before 17.0, which answered an empty array. */
+const showPlaceholderWhereNothingStays = async (
+  context: WakeUpContext,
+  keptCopies: Notification[],
+): Promise<void> => {
+  if (keptCopies.length > 0 || (await shownRecently())) {
+    return;
+  }
+  await showPlaceholder(context.registration);
+};
+
+/** Shows what the mint that missed its deadline led to, in place of the placeholder
+ *  shown under the tag of `ref`. */
+const showLate = async (
+  context: WakeUpContext,
+  ref: NotificationRef,
+  late: SettledOwnNotification,
+): Promise<void> => {
+  const { registration } = context;
+  const tag = tagOf(ref);
+  switch (late.kind) {
+    case "live": {
+      // The placeholder was shown after the screen was read, so where the tag does not
+      // replace it, it is looked up again to be closed.
+      const replaced = replacesByTag()
+        ? []
+        : await registration.getNotifications({ tag });
+      await show(context, ref, late.text, replaced, { isSilent: false });
+      late.onShown();
+      return;
+    }
+    case "gone":
+      await closeUnder(registration, [tag]);
+      return;
+    case "unknown":
+      // The placeholder stays: nothing better is coming for this entry.
+      return;
+  }
+};
+
+/**
+ * Puts the wake-up's own notification on screen as `own` says, given `ownCopies`, the
+ * copies on screen under its tag, and `keptCopies`, the other copies the sweep has not
+ * closed. Apple's WebKit holds a push that shows nothing against the worker, so there
+ * a dismissed notification is shown again without alerting, while elsewhere it is only
+ * closed.
+ */
+const showOwnNotification = async (
+  context: WakeUpContext,
+  own: OwnNotification,
+  ownCopies: Notification[],
+  keptCopies: Notification[],
+): Promise<void> => {
+  // The placeholder an earlier wake-up showed carries a tag of its own.
+  const placeholders = keptCopies.filter(
+    (copy) => copy.tag === PLACEHOLDER_TAG,
+  );
+  const replaced = [...(replacesByTag() ? [] : ownCopies), ...placeholders];
+  switch (own.kind) {
+    case "live":
+      await show(context, own.ref, own.text, replaced, { isSilent: false });
+      own.onShown();
+      return;
+    case "minting":
+      await show(
+        context,
+        own.ref,
+        { title: PLACEHOLDER_TITLE, body: PLACEHOLDER_BODY, url: own.origin },
+        replaced,
+        { isSilent: false },
+      );
+      // Finished under this wake-up rather than the one the canister posts when a
+      // delegation is minted: a browser gets one of those per delegation lifetime, and
+      // a failed post is not returned.
+      await showLate(context, own.ref, await own.late);
+      return;
+    case "gone": {
+      if (replacesByTag()) {
+        for (const copy of ownCopies) {
+          copy.close();
+        }
+        return;
+      }
+      const dismissedText = await own.dismissedText?.().catch(() => undefined);
+      if (dismissedText === undefined) {
+        for (const copy of ownCopies) {
+          copy.close();
+        }
+        await showPlaceholderWhereNothingStays(context, keptCopies);
+        return;
+      }
+      await show(context, own.ref, dismissedText, replaced, { isSilent: true });
+      return;
+    }
+    case "unknown":
+      await showPlaceholderWhereNothingStays(context, keptCopies);
+      return;
+  }
+};
+
+/**
+ * One wake-up: show what it named, and close what no longer needs attention.
+ *
+ * The screen is read once, before anything is shown. The wake-up's own notification is
+ * resolved first, while the sweep asks the apps behind the other copies on screen
+ * whether they still need attention. Once the own notification is resolved, it is shown
+ * or closed together with the copies the sweep has answered for by then. Answers that
+ * arrive later close their copies as they come, and change nothing about the wake-up's
+ * own notification.
+ */
 export const onWakeUp = async (
   context: WakeUpContext,
   /** Absent where the wake-up carried nothing, which leaves nothing to ask for. */
   id: InboxEntryId | undefined,
 ): Promise<void> => {
   const signing = await (context.signing ?? signingIdentities)();
+  const background = backgroundCalls();
 
-  // Swept before anything is shown, and never after. Chrome reconciles its own
+  // Started before the sweep, so the sweep's calls never hold it up.
+  const resolving = resolveOwnNotification(context, signing, id, background);
+
+  // Read once, before anything is shown, and never after. Chrome reconciles its own
   // record of what is on screen when the registration is enumerated, and an
   // enumeration that lands before the browser has displayed a notification it was
   // just given drops that notification from the record while the system goes on
   // showing it. What is left is a banner whose click reaches nothing.
-  // Enumerated before anything is shown, for the reason above. The answers it waits on
-  // are the apps', so they are bounded: past the deadline the sweep goes on closing what
-  // it finds while this wake-up gets on with what it was sent for.
-  await withDeadline(closeDismissed(context), SWEEP_DEADLINE_MS).catch(
-    () => undefined,
+  const onScreen = await context.registration.getNotifications();
+
+  const dismissedEarly = new Set<Notification>();
+  const decision: { isDecided: boolean; ownTag?: string } = {
+    isDecided: false,
+  };
+  background.start(
+    sweepScreen(onScreen, (copy) => {
+      if (!decision.isDecided) {
+        dismissedEarly.add(copy);
+        return;
+      }
+      if (copy.tag !== decision.ownTag) {
+        copy.close();
+      }
+    }),
   );
 
-  const background = backgroundCalls();
-  let shown = false;
-  // A browser keeps a key per identity signed in; a Home Screen app's single key is
-  // paired with every identity that claimed it.
-  const signer =
-    id === undefined
-      ? undefined
-      : signing.find((one) => one.identityNumber === id.anchorNumber);
-  if (id !== undefined && signer !== undefined) {
-    const entry = await fetchEntry(context, signer, id, background).catch(
-      () => undefined,
-    );
-    if (entry !== undefined) {
-      shown = await showEntry(context, entry, background).catch(() => false);
+  const own = await resolving;
+  const ownTag = own.kind === "unknown" ? undefined : tagOf(own.ref);
+  decision.ownTag = ownTag;
+  decision.isDecided = true;
+  const ownCopies = onScreen.filter((copy) => copy.tag === ownTag);
+  const keptCopies: Notification[] = [];
+  for (const copy of onScreen) {
+    if (copy.tag === ownTag) {
+      continue;
+    }
+    if (dismissedEarly.has(copy)) {
+      copy.close();
+    } else {
+      keptCopies.push(copy);
     }
   }
-
-  if (!shown) {
-    // Our own stamp covers iOS before 17.0, which answered an empty array.
-    const onScreen =
-      (await context.registration.getNotifications()).length > 0 ||
-      (await shownRecently());
-    if (!onScreen) {
-      // `userVisibleOnly`: a wake-up that left nothing on screen owes the user something.
-      await showPlaceholder(context.registration);
-    }
-  }
+  await showOwnNotification(context, own, ownCopies, keptCopies);
 
   await background.settled();
 };
