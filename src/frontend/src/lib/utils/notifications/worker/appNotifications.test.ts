@@ -57,13 +57,19 @@ describe("fetchNotificationContent", () => {
 
   it("reads what the app answered", async () => {
     notificationContent.mockResolvedValue([
-      { title: "New message", body: "See you at six", url: ["/chats/7"] },
+      {
+        title: "New message",
+        body: "See you at six",
+        url: ["/chats/7"],
+        dismissed: false,
+      },
     ]);
 
     await expect(fetchNotificationContent(call)).resolves.toEqual({
       title: "New message",
       body: "See you at six",
       url: "/chats/7",
+      dismissed: false,
     });
   });
 

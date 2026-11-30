@@ -18,6 +18,8 @@ export interface NotificationContent {
   body: string;
   /** Where acting on it takes the user, if the app named anywhere. */
   url?: string;
+  /** Whether the app has dismissed it. */
+  dismissed: boolean;
 }
 
 /** One call to one app canister. */
@@ -31,6 +33,7 @@ const Content = IDL.Record({
   title: IDL.Text,
   body: IDL.Text,
   url: IDL.Opt(IDL.Text),
+  dismissed: IDL.Bool,
 });
 
 const idlFactory = () =>
@@ -45,9 +48,17 @@ const idlFactory = () =>
   });
 
 interface AppNotificationService {
-  _internet_identity_notification_content: (
-    id: bigint,
-  ) => Promise<[] | [{ title: string; body: string; url: [] | [string] }]>;
+  _internet_identity_notification_content: (id: bigint) => Promise<
+    | []
+    | [
+        {
+          title: string;
+          body: string;
+          url: [] | [string];
+          dismissed: boolean;
+        },
+      ]
+  >;
   _internet_identity_notification_received: (id: bigint) => Promise<void>;
   _internet_identity_notification_opened: (id: bigint) => Promise<void>;
 }
@@ -71,7 +82,7 @@ const actorFor = ({
 
 /**
  * What the app says this notification is about, or `undefined` where the app itself
- * says there is nothing: it dismissed the notification, or the notification expired.
+ * says there is nothing: the notification expired.
  *
  * Throws where the app could not be asked. A caller acts on `undefined` by dropping
  * the notification, which cannot be undone, so a call that never reached the app must
@@ -87,7 +98,12 @@ export const fetchNotificationContent = async (
   if (content === undefined) {
     return undefined;
   }
-  return { title: content.title, body: content.body, url: content.url[0] };
+  return {
+    title: content.title,
+    body: content.body,
+    url: content.url[0],
+    dismissed: content.dismissed,
+  };
 };
 
 /** Tells the app a channel showed it. Nothing depends on the answer: the entry leaves

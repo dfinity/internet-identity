@@ -308,7 +308,7 @@ const showPublished = async (
     );
     throw error;
   }
-  if (content === undefined) {
+  if (content === undefined || content.dismissed) {
     // The app dismissed it, or it expired: there is nothing to show and nothing left
     // for the canister to hold.
     await closeShown(context, ref);
@@ -423,8 +423,8 @@ const showEntry = async (
   return await showAppNotification(context, entry, ref, origin, background);
 };
 
-/** An app drops a notification's content when it no longer needs attention, which reads
- *  the same as expired and is the same thing to do about. */
+/** An app marks a notification dismissed when it no longer needs attention, which is
+ *  the same thing to do about as content that expired. */
 const closeDismissed = async (context: WakeUpContext): Promise<void> => {
   const shown = await context.registration.getNotifications();
   await Promise.all(
@@ -454,7 +454,7 @@ const closeDismissed = async (context: WakeUpContext): Promise<void> => {
       } catch {
         return;
       }
-      if (content === undefined) {
+      if (content === undefined || content.dismissed) {
         one.close();
       }
     }),

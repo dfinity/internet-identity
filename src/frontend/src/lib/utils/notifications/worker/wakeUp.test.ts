@@ -164,6 +164,7 @@ beforeEach(() => {
     title: "New message",
     body: "See you at six",
     url: `${ORIGIN}/chats/7`,
+    dismissed: false,
   });
 });
 
@@ -433,6 +434,31 @@ describe("onWakeUp", () => {
     ]);
   });
 
+  it("takes content the app marks dismissed as a dismissal", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    fetchNotificationContent.mockResolvedValue({
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: true,
+    });
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(ii.removed).toHaveLength(1);
+    expect(reportNotificationReceived).not.toHaveBeenCalled();
+    expect(shown.shown.map((entry) => entry.title)).toEqual([
+      "Internet Identity",
+    ]);
+  });
+
   it("reports the app it could not ask as unreachable", async () => {
     const shown = registration();
     const ii = internetIdentity([notification]);
@@ -515,6 +541,37 @@ describe("onWakeUp", () => {
     expect(shown.shown).toHaveLength(1);
 
     fetchNotificationContent.mockResolvedValue(undefined);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(shown.shown).toEqual([
+      expect.objectContaining({ title: "Internet Identity" }),
+    ]);
+  });
+
+  it("closes what an app has marked dismissed since it was shown", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    expect(shown.shown).toHaveLength(1);
+
+    fetchNotificationContent.mockResolvedValue({
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: true,
+    });
     await onWakeUp(
       {
         registration: shown,
