@@ -17,3 +17,44 @@ export const isWebAuthnCancelError = (error: unknown): boolean => {
     (error.name === "NotAllowedError" || error.name === "AbortError")
   );
 };
+
+/** The WebAuthn ceremony a {@link WebAuthnCredentialMissingError} was raised for:
+ *  `"create"` registers a new passkey (`navigator.credentials.create`), `"get"`
+ *  authenticates with an existing one (`navigator.credentials.get`). */
+export type WebAuthnCeremony = "create" | "get";
+
+/** Diagnostic context captured when a WebAuthn ceremony resolves to `null`.
+ *  Every field is one of Internet Identity's own origins/config values or the
+ *  browser's user agent — never user data — so it is safe to log. */
+export interface WebAuthnCredentialMissingContext {
+  /** Whether the `null` came from registering (`create`) or authenticating (`get`). */
+  ceremony: WebAuthnCeremony;
+  /** The page origin the ceremony ran on, e.g. `https://identity.ic0.app`. */
+  origin: string;
+  /** The relying-party id passed to the ceremony, or `undefined` when it
+   *  defaulted to the page origin (same-origin ceremony). */
+  rpId: string | undefined;
+  /** The configured primary origin, e.g. `https://id.ai`, or `undefined` when
+   *  none is configured. A `rpId` that differs from `origin` means the ceremony
+   *  ran cross-origin against this primary origin. */
+  primaryOrigin: string | undefined;
+  /** The browser user agent, to identify browser/OS-specific `null` behavior. */
+  userAgent: string;
+}
+
+/** Raised when `navigator.credentials.create()`/`.get()` resolves to `null`
+ *  instead of a credential or a `DOMException`. This is distinct from a user
+ *  cancellation, which rejects with `NotAllowedError`/`AbortError` (see
+ *  {@link isWebAuthnCancelError}): a `null` result is a rare browser/embedding
+ *  edge case, e.g. a cross-origin ceremony blocked by Permissions Policy or a
+ *  non-conforming WebAuthn provider. Carries {@link WebAuthnCredentialMissingContext}
+ *  so the condition can be diagnosed from logs rather than guessed at. */
+export class WebAuthnCredentialMissingError extends Error {
+  readonly context: WebAuthnCredentialMissingContext;
+
+  constructor(context: WebAuthnCredentialMissingContext) {
+    super(`WebAuthn ${context.ceremony} ceremony returned no credential`);
+    Object.setPrototypeOf(this, WebAuthnCredentialMissingError.prototype);
+    this.context = context;
+  }
+}

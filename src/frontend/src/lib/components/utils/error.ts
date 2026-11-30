@@ -1,4 +1,7 @@
-import { isWebAuthnCancelError } from "$lib/utils/webAuthnErrorUtils";
+import {
+  isWebAuthnCancelError,
+  WebAuthnCredentialMissingError,
+} from "$lib/utils/webAuthnErrorUtils";
 import { toaster } from "$lib/components/utils/toaster";
 import { isCanisterError } from "$lib/utils/utils";
 import type {
@@ -25,6 +28,22 @@ export const handleError = (error: unknown) => {
     toaster.info({
       title: t`Operation canceled`,
       description: t`The interaction was canceled or timed out. Please try again.`,
+    });
+    return;
+  }
+
+  // The WebAuthn ceremony returned no passkey without reporting an error. Log
+  // the diagnostic context (origins, user agent — no user data) and show a
+  // non-technical message naming the step that failed, rather than letting the
+  // raw error reach the generic branch below.
+  if (error instanceof WebAuthnCredentialMissingError) {
+    console.error(error.message, error.context);
+    toaster.error({
+      title:
+        error.context.ceremony === "create"
+          ? t`Couldn't add your passkey`
+          : t`Couldn't sign in with your passkey`,
+      description: t`Your browser didn't return a passkey. Please try again.`,
     });
     return;
   }
