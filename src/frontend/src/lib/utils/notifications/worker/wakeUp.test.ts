@@ -677,6 +677,108 @@ describe("onWakeUp", () => {
     expect(shown.shown.map((entry) => entry.options.tag)).toEqual([TAG]);
   });
 
+  it("on WebKit, keeps the last copy on screen where its app answers late and the push shows nothing", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([]);
+    const otherRef = {
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      appCanisterId: SENDER.toText(),
+      id: BigInt(100),
+    };
+    await shown.showNotification("Other 100", {
+      tag: tagOf(otherRef),
+      data: dataOf(otherRef, ORIGIN, false),
+    });
+    let answerOther = (_content: undefined) => undefined as void;
+    fetchNotificationContent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerOther = resolve;
+        }),
+    );
+
+    const wakeUp = onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    await vi.waitFor(
+      () => expect(ii.actor.browser_get_notification).toHaveBeenCalled(),
+      { timeout: 500, interval: 20 },
+    );
+    // Past the wake-up's own decision, which the copy on screen satisfied.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 100"]);
+
+    answerOther(undefined);
+    await wakeUp;
+
+    expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 100"]);
+  });
+
+  it("on WebKit, keeps the most recent of the copies its apps dismissed where the push shows nothing", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([]);
+    for (const id of [100, 101]) {
+      const ref = {
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        appCanisterId: SENDER.toText(),
+        id: BigInt(id),
+      };
+      await shown.showNotification(`Other ${id}`, {
+        tag: tagOf(ref),
+        data: dataOf(ref, ORIGIN, false),
+      });
+    }
+    fetchNotificationContent.mockResolvedValue(undefined);
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 101"]);
+  });
+
+  it("elsewhere, closes every copy its apps dismissed and shows the placeholder", async () => {
+    const shown = registration();
+    const ii = internetIdentity([]);
+    for (const id of [100, 101]) {
+      const ref = {
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        appCanisterId: SENDER.toText(),
+        id: BigInt(id),
+      };
+      await shown.showNotification(`Other ${id}`, {
+        tag: tagOf(ref),
+        data: dataOf(ref, ORIGIN, false),
+      });
+    }
+    fetchNotificationContent.mockResolvedValue(undefined);
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(shown.shown.map((entry) => entry.title)).toEqual([
+      "Internet Identity",
+    ]);
+  });
+
   it("reports the app it could not ask as unreachable", async () => {
     const shown = registration();
     const ii = internetIdentity([notification]);
