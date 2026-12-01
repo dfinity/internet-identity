@@ -1402,6 +1402,7 @@ export const idlFactory = ({ IDL }) => {
           IDL.Variant({
             'Ok' : IDL.Null,
             'Err' : AppDisablePwaWebPushSubscriptionError,
+            'Pending' : IDL.Null,
           }),
         ],
         [],

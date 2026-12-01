@@ -13,9 +13,10 @@ use canister_tests::api::internet_identity::notifications::{
 };
 use internet_identity_interface::internet_identity::types::{
     AppDisablePwaWebPushSubscriptionError, AppDisablePwaWebPushSubscriptionRequest,
-    AppPreparePwaWebPushSubscriptionRequest, AppPreparePwaWebPushSubscriptionResult,
-    AppProbePwaWebPushSubscriptionError, AppProbePwaWebPushSubscriptionRequest,
-    AppSetPwaWebPushSubscriptionRequest, ProbeNotificationPathError,
+    AppDisablePwaWebPushSubscriptionResult, AppPreparePwaWebPushSubscriptionRequest,
+    AppPreparePwaWebPushSubscriptionResult, AppProbePwaWebPushSubscriptionError,
+    AppProbePwaWebPushSubscriptionRequest, AppSetPwaWebPushSubscriptionRequest,
+    ProbeNotificationPathError,
 };
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ fn disable_as(
     env: &PocketIc,
     canister_id: CanisterId,
     session: Principal,
-) -> Result<Result<(), AppDisablePwaWebPushSubscriptionError>, RejectResponse> {
+) -> Result<AppDisablePwaWebPushSubscriptionResult, RejectResponse> {
     app_disable_pwa_webpush_subscription(
         env,
         canister_id,
@@ -36,7 +37,7 @@ fn disable_as(
 }
 
 /// `phone`'s installed web app disables its subscription.
-fn disable(env: &PocketIc, phone: &Phone) -> Result<(), AppDisablePwaWebPushSubscriptionError> {
+fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
     disable_as(env, phone.canister_id, phone.pwa).expect("disable rejected")
 }
 
@@ -133,7 +134,9 @@ fn should_refuse_to_disable_for_every_caller_without_a_live_app_session(
     ] {
         assert_eq!(
             disable_as(&env, phone.canister_id, stranger)?,
-            Err(AppDisablePwaWebPushSubscriptionError::NoSuchSession)
+            AppDisablePwaWebPushSubscriptionResult::Err(
+                AppDisablePwaWebPushSubscriptionError::NoSuchSession
+            )
         );
     }
     // None of them disabled the subscription.
@@ -151,7 +154,10 @@ fn should_leave_the_installed_app_of_another_identity_when_disabling_ones_own(
     let phone = shared_entry_phone(&env);
     let other_session = session_of(&second_identity_at(&env, phone.canister_id, APP));
 
-    assert_eq!(disable_as(&env, phone.canister_id, other_session)?, Ok(()));
+    assert_eq!(
+        disable_as(&env, phone.canister_id, other_session)?,
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
@@ -175,7 +181,9 @@ fn should_refuse_to_disable_while_notifications_are_disabled() -> Result<(), Rej
 
     assert!(matches!(
         disable_as(&env, canister_id, session)?,
-        Err(AppDisablePwaWebPushSubscriptionError::InternalCanisterError(_))
+        AppDisablePwaWebPushSubscriptionResult::Err(
+            AppDisablePwaWebPushSubscriptionError::InternalCanisterError(_)
+        )
     ));
     Ok(())
 }
@@ -190,7 +198,7 @@ fn should_answer_ok_and_leave_the_browser_woken_where_nothing_is_subscribed(
 
     assert_eq!(
         disable_as(&env, canister_id, session_of(&account_session))?,
-        Ok(())
+        AppDisablePwaWebPushSubscriptionResult::Ok
     );
 
     assert_eq!(
@@ -204,9 +212,15 @@ fn should_answer_ok_and_leave_the_browser_woken_where_nothing_is_subscribed(
 fn should_keep_a_disabled_installed_app_disabled_when_it_is_disabled_again() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(disabled_on_path(&env, &phone), vec![Some(true)]);
 }
@@ -221,7 +235,10 @@ fn should_send_nothing_to_a_disabled_installed_app_or_the_browser_sharing_its_en
     // disable.
     send_accepted(&env, phone.canister_id, phone.account_principal, 1, 201);
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(answer_outcalls(&env, 201), Vec::<String>::new());
     assert_eq!(
@@ -236,7 +253,10 @@ fn should_send_nothing_to_a_disabled_linked_installed_app_or_to_safari() {
     let phone = linked_phone(&env);
     send_accepted(&env, phone.canister_id, phone.account_principal, 1, 201);
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(answer_outcalls(&env, 201), Vec::<String>::new());
 }
@@ -246,7 +266,10 @@ fn should_still_wake_safari_where_the_disabled_installed_apps_entry_is_not_linke
     let env = env();
     let phone = phone(&env);
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
@@ -258,7 +281,10 @@ fn should_still_wake_safari_where_the_disabled_installed_apps_entry_is_not_linke
 fn should_wake_the_installed_app_again_once_it_subscribes_again() {
     let env = env();
     let phone = shared_entry_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     subscribe_pwa_webpush(
         &env,
@@ -281,7 +307,10 @@ fn should_wake_the_installed_app_again_once_it_subscribes_again() {
 fn should_keep_the_installed_app_disabled_across_an_upgrade() {
     let env = env();
     let phone = shared_entry_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     upgrade_ii_canister(&env, phone.canister_id, II_WASM.clone());
 
@@ -296,7 +325,10 @@ fn should_keep_the_installed_app_disabled_across_an_upgrade() {
 fn should_keep_safari_muted_once_the_disabled_linked_installed_apps_session_has_ended() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     end_the_installed_apps_session(&env, &phone);
 
@@ -310,7 +342,10 @@ fn should_keep_safari_muted_once_the_disabled_linked_installed_apps_session_has_
 fn should_keep_a_disabled_installed_app_whose_session_ended_when_another_browser_subscribes() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
     end_the_installed_apps_session(&env, &phone);
 
     // The same identity on another browser writes to the same config.
@@ -347,7 +382,10 @@ fn should_keep_a_disabled_installed_app_its_push_service_calls_gone() {
     send_accepted(&env, phone.canister_id, phone.account_principal, 2, 201);
     let wake_up = hold_wake_up(&env);
     assert_eq!(wake_up.url, PWA_ENDPOINT);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     reply(&env, &wake_up, 410, vec![]);
     answer_outcalls(&env, 201);
@@ -364,7 +402,10 @@ fn should_keep_a_disabled_installed_app_disabled_when_it_removes_its_subscriptio
 ) -> Result<(), RejectResponse> {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     // What signing out of the installed app sends.
     assert_eq!(
@@ -399,7 +440,10 @@ fn should_read_disabled_once_the_installed_app_disables() {
         PwaWebPushSubscriptionStatus::Subscribed(_)
     ));
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         pwa_status(&env, phone.canister_id, phone.pwa),
@@ -412,7 +456,10 @@ fn should_read_disabled_for_a_disabled_installed_app_that_removes_its_subscripti
 ) -> Result<(), RejectResponse> {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         app_set_pwa_webpush_subscription(
@@ -443,7 +490,10 @@ fn should_read_disabled_for_an_installed_app_disabled_while_awaiting_its_set() {
         PwaWebPushSubscriptionStatus::NotSubscribed
     );
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         pwa_status(&env, phone.canister_id, phone.pwa),
@@ -460,7 +510,10 @@ fn should_read_disabled_for_an_installed_app_disabled_before_it_subscribed() {
         PwaWebPushSubscriptionStatus::NotSubscribed
     );
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         pwa_status(&env, phone.canister_id, phone.pwa),
@@ -477,7 +530,10 @@ fn should_read_disabled_for_an_installed_app_disabled_before_it_subscribed() {
 fn should_read_subscribed_once_an_installed_app_disabled_before_it_subscribed_subscribes() {
     let env = env();
     let phone = phone_with(&env, |_, _, _| {});
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     subscribe_pwa_webpush(
         &env,
@@ -515,7 +571,10 @@ fn should_read_disabled_for_a_session_whose_identity_stored_nothing_for_the_app(
         session_request(anchor, APP, &BrowserKey::new(5)),
     ));
 
-    assert_eq!(disable_as(&env, canister_id, session), Ok(Ok(())));
+    assert_eq!(
+        disable_as(&env, canister_id, session),
+        Ok(AppDisablePwaWebPushSubscriptionResult::Ok)
+    );
 
     assert_eq!(
         pwa_status(&env, canister_id, session),
@@ -527,7 +586,10 @@ fn should_read_disabled_for_a_session_whose_identity_stored_nothing_for_the_app(
 fn should_read_not_subscribed_for_another_account_on_the_disabled_installed_apps_browser() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     let other_account_session = another_accounts_installed_app_session(&env, &phone);
 
@@ -545,7 +607,10 @@ fn should_read_not_subscribed_for_another_account_on_the_disabled_installed_apps
 fn should_read_subscribed_once_the_disabled_installed_app_prepares_and_subscribes_again() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     prepare(&env, phone.canister_id, phone.pwa);
     assert_eq!(
@@ -581,7 +646,10 @@ fn should_list_the_linked_installed_app_as_disabled_once_it_is() {
     let phone = linked_phone(&env);
     assert_eq!(disabled_on_path(&env, &phone), vec![Some(false)]);
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(disabled_on_path(&env, &phone), vec![Some(true)]);
 }
@@ -592,7 +660,10 @@ fn should_list_a_disabled_installed_app_sharing_the_callers_entry() {
     let phone = shared_entry_phone(&env);
     assert_eq!(disabled_on_path(&env, &phone), Vec::<Option<bool>>::new());
 
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(disabled_on_path(&env, &phone), vec![Some(true)]);
 }
@@ -601,7 +672,10 @@ fn should_list_a_disabled_installed_app_sharing_the_callers_entry() {
 fn should_probe_no_disabled_installed_app() -> Result<(), RejectResponse> {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     assert_eq!(
         probe(&env, &phone, installed_apps(&phone)),
@@ -626,7 +700,10 @@ fn should_probe_no_disabled_installed_app() -> Result<(), RejectResponse> {
 fn should_remove_the_disabled_linked_installed_app_without_a_probe_and_wake_safari_again() {
     let env = env();
     let phone = linked_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     remove_unanswered_of_frontend(&env, &phone, None);
 
@@ -641,7 +718,10 @@ fn should_remove_the_disabled_linked_installed_app_without_a_probe_and_wake_safa
 fn should_remove_the_disabled_installed_app_sharing_the_callers_entry_and_wake_it_again() {
     let env = env();
     let phone = shared_entry_phone(&env);
-    assert_eq!(disable(&env, &phone), Ok(()));
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
 
     remove_unanswered_of_frontend(&env, &phone, None);
 

@@ -14,9 +14,10 @@ use canister_tests::api::internet_identity::notifications::subscribe_pwa_webpush
 use canister_tests::framework::assert_metric;
 use internet_identity_interface::internet_identity::types::{
     AppDisablePwaWebPushSubscriptionError, AppDisablePwaWebPushSubscriptionRequest,
-    AppGetPwaWebPushSubscriptionStatusRequest, AppPreparePwaWebPushSubscriptionRequest,
-    AppSetPwaWebPushSubscriptionRequest, ClaimSameDeviceLinkError, NotificationPath,
-    PwaWebPushSubscription, SendNotificationError, SendNotificationResponse,
+    AppDisablePwaWebPushSubscriptionResult, AppGetPwaWebPushSubscriptionStatusRequest,
+    AppPreparePwaWebPushSubscriptionRequest, AppSetPwaWebPushSubscriptionRequest,
+    ClaimSameDeviceLinkError, NotificationPath, PwaWebPushSubscription, SendNotificationError,
+    SendNotificationResponse,
 };
 
 /// A frontend [`APP`]'s alternative-origins list does not name.
@@ -1061,7 +1062,7 @@ fn disable_for_frontend(
     canister_id: CanisterId,
     session: Principal,
     frontend_origin: &str,
-) -> Result<(), AppDisablePwaWebPushSubscriptionError> {
+) -> AppDisablePwaWebPushSubscriptionResult {
     app_disable_pwa_webpush_subscription(
         env,
         canister_id,
@@ -1098,10 +1099,10 @@ fn should_record_no_disabled_frontend_before_the_apps_alternative_origins_are_re
     let (canister_id, _, account_session) = install_signed_in(&env, None, None);
     let session = session_of(&account_session);
 
-    assert!(matches!(
+    assert_eq!(
         disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
-        Err(AppDisablePwaWebPushSubscriptionError::InternalCanisterError(_))
-    ));
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
 
     assert_eq!(
         frontend_status(&env, canister_id, session, SUITE_FRONTEND),
@@ -1114,12 +1115,15 @@ fn should_record_a_disabled_frontend_once_the_app_lists_it() {
     let env = env();
     let (canister_id, _, account_session) = install_signed_in(&env, None, None);
     let session = session_of(&account_session);
-    assert!(disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND).is_err());
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
     answer_outcalls(&env, 200);
 
     assert_eq!(
         disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
-        Ok(())
+        AppDisablePwaWebPushSubscriptionResult::Ok
     );
 
     assert_eq!(
@@ -1133,12 +1137,17 @@ fn should_refuse_to_record_a_disabled_frontend_the_app_does_not_list() {
     let env = env();
     let (canister_id, _, account_session) = install_signed_in(&env, None, None);
     let session = session_of(&account_session);
-    assert!(disable_for_frontend(&env, canister_id, session, UNLISTED_FRONTEND).is_err());
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, UNLISTED_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
     answer_outcalls(&env, 200);
 
     assert_eq!(
         disable_for_frontend(&env, canister_id, session, UNLISTED_FRONTEND),
-        Err(AppDisablePwaWebPushSubscriptionError::NoSuchFrontend)
+        AppDisablePwaWebPushSubscriptionResult::Err(
+            AppDisablePwaWebPushSubscriptionError::NoSuchFrontend
+        )
     );
 
     assert_eq!(
