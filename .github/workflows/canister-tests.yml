@@ -363,7 +363,7 @@ jobs:
 
   canister-tests-run:
     runs-on: ${{ matrix.os }}
-    # The wasm comes from build-test-wasm, which this job waits for in a step
+    # The wasm comes from build-test-wasm, which this job downloads in a step
     # rather than through `needs`, so that it sets up while the build runs.
     needs: [canister-tests-build]
     strategy:
@@ -378,11 +378,6 @@ jobs:
           set -euo pipefail
           curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}  | tar zxf -
 
-      - name: "Download nextest test archive"
-        uses: actions/download-artifact@v4
-        with:
-          name: canister-tests-${{ matrix.os }}.tar.zst
-          path: .
       - name: Install PocketIC server
         uses: dfinity/pocketic@main
         with:
@@ -391,23 +386,10 @@ jobs:
           # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
           pocket-ic-server-version: "16.1.0"
 
-      - uses: ./.github/actions/wait-for-artifacts
+      - uses: ./.github/actions/download-run-artifacts
         with:
-          names: test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
-          producer-prefixes: build-test-wasm fetch-previous-release-wasm
-
-      - name: "Download test wasm"
-        uses: actions/download-artifact@v4
-        with:
-          pattern: test-wasm-*
-          merge-multiple: true
-          path: .
-
-      - name: "Download previous release wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: previous-release-wasm
-          path: .
+          names: canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
+          producer-prefixes: canister-tests-build build-test-wasm fetch-previous-release-wasm
 
       - name: Run PocketIc
         run: |
@@ -481,7 +463,7 @@ jobs:
 
   e2e-playwright:
     runs-on: ubuntu-latest
-    # The wasm comes from build-test-wasm, which this job waits for in a step
+    # The wasm comes from build-test-wasm, which this job downloads in a step
     # rather than through `needs`, so that it sets up while the build runs.
     strategy:
       matrix:
@@ -533,17 +515,10 @@ jobs:
       - name: "Fetch test app"
         uses: ./.github/actions/fetch-test-app
 
-      - uses: ./.github/actions/wait-for-artifacts
+      - uses: ./.github/actions/download-run-artifacts
         with:
           names: test-wasm-backend test-wasm-frontend
           producer-prefixes: build-test-wasm
-
-      - name: "Download test wasm"
-        uses: actions/download-artifact@v4
-        with:
-          pattern: test-wasm-*
-          merge-multiple: true
-          path: .
 
       # Starts the test OpenID providers, the icp network, the canisters and
       # the dev server of every worker, with the wasm downloaded above.
