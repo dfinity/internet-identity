@@ -15,7 +15,8 @@ import { config } from "../workerConfig";
 
 export interface NotificationContent {
   title: string;
-  body: string;
+  /** What the notification says under its title, if the app wrote anything. */
+  body?: string;
   /** Where acting on it takes the user, if the app named anywhere. */
   url?: string;
   /** Whether the app has dismissed it. */
@@ -31,7 +32,7 @@ export interface AppCall {
 
 const Content = IDL.Record({
   title: IDL.Text,
-  body: IDL.Text,
+  body: IDL.Opt(IDL.Text),
   url: IDL.Opt(IDL.Text),
   dismissed: IDL.Bool,
 });
@@ -53,7 +54,7 @@ interface AppNotificationService {
     | [
         {
           title: string;
-          body: string;
+          body: [] | [string];
           url: [] | [string];
           dismissed: boolean;
         },
@@ -100,7 +101,7 @@ export const fetchNotificationContent = async (
   }
   return {
     title: content.title,
-    body: content.body,
+    body: content.body[0],
     url: content.url[0],
     dismissed: content.dismissed,
   };

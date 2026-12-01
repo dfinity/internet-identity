@@ -40,7 +40,7 @@ export const isTheApp = async (): Promise<boolean> => {
  */
 export const doorwayFor = (
   url: string,
-  shown?: { title: string; body: string },
+  shown?: { title: string; body?: string },
 ): string | undefined => {
   if (!url.startsWith("https:")) {
     return undefined;
@@ -48,7 +48,9 @@ export const doorwayFor = (
   const carried = new URLSearchParams({ url });
   if (shown !== undefined) {
     carried.set("title", shown.title);
-    carried.set("body", shown.body);
+    if (shown.body !== undefined) {
+      carried.set("body", shown.body);
+    }
   }
   return `${DOORWAY}#${carried.toString()}`;
 };

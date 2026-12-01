@@ -250,7 +250,7 @@ const replacesByTag = (): boolean => {
 /** What a notification says, and where acting on it takes the user. */
 interface NotificationText {
   title: string;
-  body: string;
+  body?: string;
   url: string;
   icon?: string;
 }
@@ -330,7 +330,7 @@ type SettledOwnNotification = Exclude<OwnNotification, { kind: "minting" }>;
  *  origins. */
 const publishedText = async (
   origin: string,
-  { title, body, url }: { title: string; body: string; url?: string },
+  { title, body, url }: { title: string; body?: string; url?: string },
 ): Promise<NotificationText> => {
   const [sender, alternativeOrigins] = await Promise.all([
     senderOf(origin),
