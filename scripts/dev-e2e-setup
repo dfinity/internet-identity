@@ -13,6 +13,9 @@
 #   scripts/dev-e2e-setup --prepare      start what needs no wasm (networks,
 #                                        OpenID providers, empty canisters), so a
 #                                        later --skip-build finishes sooner
+#   scripts/dev-e2e-setup --fetch        only download the pinned network
+#                                        launcher and test app, which later runs
+#                                        reuse
 #   scripts/dev-e2e-setup --teardown     stop everything this script started
 #
 # E2E_WORKERS sets the number of stacks (DEFAULT_E2E_WORKERS when unset); Playwright
@@ -555,6 +558,14 @@ setup_worker() {
   save_state
 }
 
+# Downloads what the stacks run that is not built here, for CI to share
+# between jobs: the network launcher (into LAUNCHER_DIR) and the test app.
+do_fetch() {
+  ensure_launcher
+  ./scripts/fetch-test-app
+  log "Fetched the network launcher into $LAUNCHER_DIR and the test app into .test-app"
+}
+
 do_setup() {
   [[ "$E2E_WORKERS" =~ ^[1-9][0-9]*$ ]] || die "E2E_WORKERS must be a positive integer, got '$E2E_WORKERS'"
   ensure_prereqs
@@ -624,6 +635,9 @@ Usage:
   scripts/dev-e2e-setup --prepare      start what needs no wasm (networks,
                                        OpenID providers, empty canisters), so a
                                        later --skip-build finishes sooner
+  scripts/dev-e2e-setup --fetch        only download the pinned network
+                                       launcher and test app, which later runs
+                                       reuse
   scripts/dev-e2e-setup --teardown     stop everything this script started
 
 Sets up one stack per Playwright worker: E2E_WORKERS of them (default
@@ -641,6 +655,7 @@ EOF
     ;;
   --skip-build) SKIP_BUILD=1; do_setup ;;
   --prepare) SKIP_BUILD=1; PREPARE_ONLY=1; do_setup ;;
+  --fetch) do_fetch ;;
   "") do_setup ;;
   *) die "Unknown argument: $1 (see --help)" ;;
 esac

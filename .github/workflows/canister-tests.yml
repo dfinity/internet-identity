@@ -287,6 +287,78 @@ jobs:
             archive_previous.wasm.gz
           if-no-files-found: error
 
+  # The tools the test jobs run that come from GitHub releases, downloaded once
+  # and shared as artifacts: dozens of test jobs fetching them each got some
+  # downloads refused. Not cached, as the repository's cache is full and would
+  # evict the docker layers for them. Tarballs, because artifacts drop the
+  # executable bit.
+  fetch-test-tools:
+    runs-on: ubuntu-latest
+    env:
+      # 16.1.0 or newer: the first server holding a threshold key over secp256r1,
+      # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
+      # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
+      POCKET_IC_VERSION: "16.1.0"
+      NEXTEST_VERSION: "0.9.152"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          download() {
+            curl --fail --retry 5 --retry-all-errors -sSL "$1" -o "$2"
+          }
+          mkdir -p test-tools
+
+          # The network launcher and the test app, where scripts/dev-e2e-setup
+          # looks for them.
+          scripts/dev-e2e-setup --fetch
+          tar -czf test-tools/e2e-linux.tar.gz .test-app .icp/cache/dev-e2e/launcher-*
+
+          pocket_ic_url="https://github.com/dfinity/pocketic/releases/download/$POCKET_IC_VERSION"
+          nextest_url="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION"
+          for platform in linux macos; do
+            platform_dir=$(mktemp -d)
+            case "$platform" in
+              linux)
+                pocket_ic_asset=pocket-ic-x86_64-linux.gz
+                nextest_asset="cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+                ;;
+              macos)
+                pocket_ic_asset=pocket-ic-arm64-darwin.gz
+                nextest_asset="cargo-nextest-$NEXTEST_VERSION-universal-apple-darwin.tar.gz"
+                ;;
+            esac
+            download "$pocket_ic_url/$pocket_ic_asset" "$platform_dir/pocket-ic.gz"
+            gzip -d "$platform_dir/pocket-ic.gz"
+            chmod +x "$platform_dir/pocket-ic"
+            download "$nextest_url/$nextest_asset" "$platform_dir/nextest.tar.gz"
+            tar -xzf "$platform_dir/nextest.tar.gz" -C "$platform_dir"
+            rm "$platform_dir/nextest.tar.gz"
+            tar -czf "test-tools/canister-$platform.tar.gz" -C "$platform_dir" pocket-ic cargo-nextest
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-e2e
+          path: test-tools/e2e-linux.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-canister-linux
+          path: test-tools/canister-linux.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-canister-macos
+          path: test-tools/canister-macos.tar.gz
+          if-no-files-found: error
+
   wasm-size:
     runs-on: ubuntu-latest
     needs: docker-build-internet_identity
@@ -429,23 +501,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download nextest
-        run: |
-          set -euo pipefail
-          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}  | tar zxf -
-
-      - name: Install PocketIC server
-        uses: dfinity/pocketic@main
-        with:
-          # 16.1.0 or newer: the first server holding a threshold key over secp256r1,
-          # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
-          # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
-          pocket-ic-server-version: "16.1.0"
-
       - uses: ./.github/actions/download-run-artifacts
         with:
-          names: canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
-          producer-prefixes: canister-tests-build build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
+          names: test-tools-canister-${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }} canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
+          producer-prefixes: fetch-test-tools canister-tests-build build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
+
+      # PocketIC and nextest from fetch-test-tools; the tests find the server at
+      # the repository root.
+      - name: Unpack test tools
+        env:
+          TOOLS_PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }}
+        run: |
+          tar -xzf "canister-$TOOLS_PLATFORM.tar.gz"
+          echo "POCKET_IC_BIN=$PWD/pocket-ic" >> "$GITHUB_ENV"
 
       - name: Run PocketIc
         run: |
@@ -562,11 +630,17 @@ jobs:
           echo node --version
           node --version
 
-      # Puts the wasm at .test-app/test_app.wasm and the frontend (which the
-      # chrome-extension project loads as an unpacked extension) at
+      - uses: ./.github/actions/download-run-artifacts
+        with:
+          names: test-tools-e2e
+          producer-prefixes: fetch-test-tools
+
+      # The network launcher, where scripts/dev-e2e-setup looks for it, and the
+      # test app: the wasm at .test-app/test_app.wasm and the frontend (which
+      # the chrome-extension project loads as an unpacked extension) at
       # .test-app/dist.
-      - name: "Fetch test app"
-        uses: ./.github/actions/fetch-test-app
+      - name: Unpack test tools
+        run: tar -xzf e2e-linux.tar.gz
 
       # Starts what needs no wasm (the test OpenID providers, the icp network,
       # empty canisters) while the wasm builds.

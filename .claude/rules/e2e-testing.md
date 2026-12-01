@@ -13,6 +13,7 @@ paths:
 
 - `scripts/dev-e2e-setup`: idempotent setup. Builds canisters, then starts one stack per Playwright worker (an icp network, OpenID providers and a dev server, with the canisters installed), and exits 0 when the stacks are ready. Re-running rebuilds only what changed (about 1s as a no-op, about 25s after a backend change).
 - `scripts/dev-e2e-setup --prepare`: starts the parts of the stacks that need no wasm (networks, OpenID providers, empty canisters). CI runs it while the wasm is still building, then `--skip-build` once it arrives.
+- `scripts/dev-e2e-setup --fetch`: only downloads the pinned network launcher and test app, which later runs reuse. CI downloads them once this way and shares them with every shard.
 - `scripts/dev-e2e-setup --teardown`: tears every stack down.
 - `e2e/offer-interactive-runs` `scripts/dev-e2e`: interactive. Runs setup plus a file watcher, opens Playwright in `--ui` mode, and tears down on Ctrl+C. Use it when the user asks to run the e2e tests themselves. When it fits, offer it to them too: it helps for visually reviewing a flow as a user, or when a run gets stuck or unclear and needs a human's eyes and judgement.
 
