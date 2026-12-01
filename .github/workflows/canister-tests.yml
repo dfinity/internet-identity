@@ -338,7 +338,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        partition: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
+        partition: ["1/16", "2/16", "3/16", "4/16", "5/16", "6/16", "7/16", "8/16", "9/16", "10/16", "11/16", "12/16", "13/16", "14/16", "15/16", "16/16"]
     steps:
       - uses: actions/checkout@v4
 
@@ -384,11 +384,9 @@ jobs:
           curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/internet_identity_production.wasm.gz -o internet_identity_previous.wasm.gz
           curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/archive.wasm.gz -o archive_previous.wasm.gz
 
-          # We are using --partition hash instead of count, because it makes sure that the tests partition is stable across runs
-          # even if tests are added or removed. The tradeoff is that the balancing might be slightly worse, but we have enough
-          # tests that it should not be a big issue.
+          # --partition count deals the tests out round-robin, so slow neighbouring tests land in different partitions.
           # Using the CI profile which includes retries, delays, and longer timeouts
-          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition hash:${{ matrix.partition }}
+          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition count:${{ matrix.partition }}
         env:
           RUST_BACKTRACE: 1
 
@@ -457,7 +455,7 @@ jobs:
     strategy:
       matrix:
         device: ["desktop", "mobile"]
-        shard: ["1_20", "2_20", "3_20", "4_20", "5_20", "6_20", "7_20", "8_20", "9_20", "10_20", "11_20", "12_20", "13_20", "14_20", "15_20", "16_20", "17_20", "18_20", "19_20", "20_20"]
+        shard: ["1_24", "2_24", "3_24", "4_24", "5_24", "6_24", "7_24", "8_24", "9_24", "10_24", "11_24", "12_24", "13_24", "14_24", "15_24", "16_24", "17_24", "18_24", "19_24", "20_24", "21_24", "22_24", "23_24", "24_24"]
         include:
           - device: "chrome-extension"
             shard: "1_1"
@@ -521,13 +519,16 @@ jobs:
       - name: Set up e2e stacks
         run: scripts/dev-e2e-setup --skip-build
 
+      # The runner is discarded after the job, so the stacks are not torn down.
       - name: Run Playwright tests
+        env:
+          DEVICE: ${{ matrix.device }}
+          SHARD: ${{ matrix.shard }}
         run: |
-          npx playwright test --project ${{ matrix.device }} --shard=$(tr <<<'${{ matrix.shard }}' -s _ /) --reporter=line,html
-
-      - name: Tear down e2e stacks
-        if: ${{ always() }}
-        run: scripts/dev-e2e-setup --teardown
+          # Without locations, Playwright would run every test of the project.
+          shard_locations=$(scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}")
+          mapfile -t locations <<<"$shard_locations"
+          npx playwright test --project="$DEVICE" --reporter=line,html "${locations[@]}"
 
       - name: Archive e2e stack logs
         if: ${{ always() }}
