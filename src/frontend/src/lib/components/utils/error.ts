@@ -44,21 +44,24 @@ export const handleError = (error: unknown) => {
     return;
   }
 
-  // The WebAuthn ceremony returned no passkey without reporting an error. Log
-  // the diagnostic context (origins, user agent — no user data) and show a
-  // non-technical message naming the step that failed, rather than letting the
-  // raw error reach the generic branch below.
+  // The WebAuthn ceremony returned no passkey without reporting an error. This
+  // is a rare, hard-to-reproduce edge case, so put a compact diagnostic in the
+  // toast itself (origins and user agent — II's own config, no user data) that
+  // the user can screenshot for support, and log the error with its full
+  // context for a report that includes the dev console.
   if (error instanceof WebAuthnCredentialMissingError) {
     // Log the error itself (keeping its stack) alongside the context, so the
     // failing step can be told apart across registration, migration, access-
     // method management and sign-in.
     console.error(error, error.context);
+    const { ceremony, origin, rpId, primaryOrigin, userAgent } = error.context;
+    const diagnosticDetails = `${ceremony} · ${origin} · rp ${rpId ?? "default"} · primary ${primaryOrigin ?? "none"} · ${userAgent}`;
     toaster.error({
       title:
-        error.context.ceremony === "create"
+        ceremony === "create"
           ? t`Couldn't add your passkey`
           : t`Couldn't sign in with your passkey`,
-      description: t`Your browser didn't return a passkey. Please try again.`,
+      description: t`Your browser didn't return a passkey. Please try again, and if it keeps happening, share these details with support: ${diagnosticDetails}`,
     });
     return;
   }
