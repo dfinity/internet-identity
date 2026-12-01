@@ -37,5 +37,6 @@ paths:
 - `test/constructors-on-type` Put constructors on the type (`Notification::new`) instead of local test factories, and name helper arguments for what they mean.
 - `test/shared-init-args` Build canister init args on the shared base helpers (`arg_with_captcha_disabled()`), and keep each test focused on one thing.
 - `test/tick-until` PocketIC is deterministic, but loop (with a cap) on `tick()` until the awaited state is reached rather than ticking a fixed number of times.
+- `test/tick-before-query-after-advance-time` A PocketIC query reads the time of the last executed round, so after `env.advance_time(...)` it still sees the old clock. Run one round (`env.tick()`, or any update call) before a query that must see the new time, as `mcp_query_methods_reject_expired_grant` does. An update call needs no tick: it runs in a round at the new time.
 - `test/restore-globals` Restore patched globals by descriptor; give blocking clients timeouts.
 - `test/sentence-names` Name tests as sentences describing the behaviour.
