@@ -297,7 +297,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        partition: ["1/3", "2/3", "3/3"]
+        partition: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     steps:
       - uses: actions/checkout@v4
 
@@ -422,7 +422,7 @@ jobs:
     strategy:
       matrix:
         device: ["desktop", "mobile"]
-        shard: ["1_6", "2_6", "3_6", "4_6", "5_6", "6_6"]
+        shard: ["1_20", "2_20", "3_20", "4_20", "5_20", "6_20", "7_20", "8_20", "9_20", "10_20", "11_20", "12_20", "13_20", "14_20", "15_20", "16_20", "17_20", "18_20", "19_20", "20_20"]
         include:
           - device: "chrome-extension"
             shard: "1_1"
@@ -433,8 +433,9 @@ jobs:
       # Suffix used for tagging artifacts
       artifact_suffix: next-${{ matrix.device }}-${{ matrix.shard }}
       # Playwright workers per shard, each against its own stack that
-      # scripts/dev-e2e-setup sets up.
-      E2E_WORKERS: 4
+      # scripts/dev-e2e-setup sets up. A runner has 4 vCPUs, and more than one
+      # stack on it makes canister-bound expectations time out.
+      E2E_WORKERS: 1
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-node
@@ -508,12 +509,40 @@ jobs:
           path: playwright-report/
           if-no-files-found: ignore
 
-  # Aggregate all e2e matrix jobs, used in branch protection
+  # Aggregate all e2e matrix jobs, used in branch protection. It runs even when
+  # a job it needs fails, because GitHub counts a skipped required check as
+  # passed.
   e2e-all:
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     needs: [e2e-playwright]
     steps:
-      - run: echo e2e ok
+      - env:
+          E2E_RESULT: ${{ needs.e2e-playwright.result }}
+        run: |
+          echo "e2e-playwright: $E2E_RESULT"
+          test "$E2E_RESULT" = success
+
+  # Aggregate all canister test partitions, used in branch protection. The
+  # partitions are skipped only when canister-tests-needed decides the tests
+  # need not run; any other skip, failure or cancellation fails this job.
+  canister-tests-all:
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    needs: [canister-tests-needed, canister-tests-run]
+    steps:
+      - env:
+          NEEDED_RESULT: ${{ needs.canister-tests-needed.result }}
+          TESTS_NEEDED: ${{ needs.canister-tests-needed.outputs.run }}
+          TESTS_RESULT: ${{ needs.canister-tests-run.result }}
+        run: |
+          echo "canister-tests-needed: $NEEDED_RESULT (run=$TESTS_NEEDED), canister-tests-run: $TESTS_RESULT"
+          test "$NEEDED_RESULT" = success
+          if [ "$TESTS_NEEDED" = true ]; then
+            test "$TESTS_RESULT" = success
+          else
+            test "$TESTS_RESULT" = skipped
+          fi
 
   # This prepares all the files necessary for a release (all flavors of Wasm, release notes).
   # On release tags, a new release is created and the assets are uploaded.
