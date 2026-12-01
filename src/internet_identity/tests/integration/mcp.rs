@@ -2621,18 +2621,27 @@ fn filter_live_sessions(
     .live_sessions
 }
 
-/// A live session is reported with its grant's expiration. A principal holding
-/// no session is left out, the answer follows the request order, and a repeated
+/// A live session is reported with its grant's expiration, both for an identity
+/// on the deployment's official connector (its default config, which names no
+/// server URL) and for one trusting a server of its own. A principal holding no
+/// session is left out, the answer follows the request order, and a repeated
 /// principal is reported once.
 #[test]
 fn mcp_filter_live_sessions_reports_live_sessions_with_their_grant_expiry(
 ) -> Result<(), RejectResponse> {
     let env = env();
-    let canister_id = install_with_mcp(&env);
+    let canister_id = install_with_official_mcp(&env);
+    // Anchor 1 keeps the official connector it was registered with.
     let anchor_1 = flows::register_anchor(&env, canister_id);
     let anchor_2 = flows::register_anchor_with(&env, canister_id, principal_2(), &device_data_2());
-    trust_mcp_server(&env, canister_id, principal_1(), anchor_1);
     trust_mcp_server(&env, canister_id, principal_2(), anchor_2);
+    assert_eq!(
+        mcp_get_config(&env, canister_id, principal_1(), anchor_1).unwrap(),
+        Some(McpConfig {
+            enabled: true,
+            url: None,
+        })
+    );
     let (session_1, expiration_1) = register_session(
         &env,
         canister_id,

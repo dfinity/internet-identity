@@ -3831,6 +3831,9 @@ export interface _SERVICE {
    * session (replacing it), or when the identity disables MCP or changes its
    * trusted server. Lets an MCP server learn which of its sessions have
    * ended. A principal that is not a live session is left out.
+   * Being a query, the reply is signed by a single node, which may lag
+   * behind or misreport. Before ending a session the reply left out, confirm
+   * by making the same call as an update call.
    */
   'mcp_filter_live_sessions' : ActorMethod<
     [McpFilterLiveSessionsRequest],
