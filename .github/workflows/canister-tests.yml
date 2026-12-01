@@ -208,6 +208,29 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
 
+  # The latest release's wasm, for the upgrade and rollback canister tests,
+  # downloaded once for all partitions: GitHub refuses some of the downloads
+  # when every partition fetches it at once.
+  # NOTE: Here we download changing assets (i.e. the latest release) meaning that in some rare cases (after a new release)
+  # PRs that used to be green may become red (if the new release broke something). While this is not CI best practice, it's
+  # a relatively small price to pay to make sure PRs are always tested against the latest release.
+  fetch-previous-release-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the latest release wasm
+        run: |
+          release_url=https://github.com/dfinity/internet-identity/releases/latest/download
+          curl --fail --retry 5 --retry-all-errors -sSL "$release_url/internet_identity_production.wasm.gz" -o internet_identity_previous.wasm.gz
+          curl --fail --retry 5 --retry-all-errors -sSL "$release_url/archive.wasm.gz" -o archive_previous.wasm.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: previous-release-wasm
+          path: |
+            internet_identity_previous.wasm.gz
+            archive_previous.wasm.gz
+          if-no-files-found: error
+
   wasm-size:
     runs-on: ubuntu-latest
     needs: docker-build-internet_identity
@@ -370,8 +393,8 @@ jobs:
 
       - uses: ./.github/actions/wait-for-artifacts
         with:
-          names: test-wasm-backend test-wasm-archive test-wasm-frontend
-          producer-prefix: build-test-wasm
+          names: test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
+          producer-prefixes: build-test-wasm fetch-previous-release-wasm
 
       - name: "Download test wasm"
         uses: actions/download-artifact@v4
@@ -380,18 +403,18 @@ jobs:
           merge-multiple: true
           path: .
 
+      - name: "Download previous release wasm"
+        uses: actions/download-artifact@v4
+        with:
+          name: previous-release-wasm
+          path: .
+
       - name: Run PocketIc
         run: |
           "${POCKET_IC_BIN}" --port-file pocket-ic-port &
 
       - name: Run Tests
         run: |
-          # NOTE: Here we download changing assets (i.e. the latest release) meaning that in some rare cases (after a new release)
-          # PRs that used to be green may become red (if the new release broke something). While this is not CI best practice, it's
-          # a relatively small price to pay to make sure PRs are always tested against the latest release.
-          curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/internet_identity_production.wasm.gz -o internet_identity_previous.wasm.gz
-          curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/archive.wasm.gz -o archive_previous.wasm.gz
-
           # --partition count deals the tests out round-robin, so slow neighbouring tests land in different partitions.
           # Using the CI profile which includes retries, delays, and longer timeouts
           ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition count:${{ matrix.partition }}
@@ -513,7 +536,7 @@ jobs:
       - uses: ./.github/actions/wait-for-artifacts
         with:
           names: test-wasm-backend test-wasm-frontend
-          producer-prefix: build-test-wasm
+          producer-prefixes: build-test-wasm
 
       - name: "Download test wasm"
         uses: actions/download-artifact@v4
