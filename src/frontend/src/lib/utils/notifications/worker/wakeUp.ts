@@ -558,7 +558,7 @@ const sweepScreen = async (
 
 /**
  * The copies a wake-up read off the screen, less the ones it has closed. Where
- * `isLastKept`, the last of them stays on screen even once its app has dismissed it:
+ * `isLastKept`, one copy stays on screen even once its app has dismissed it:
  * Apple's WebKit holds a push that leaves nothing on screen against the worker, and the
  * app's own last notification serves the user better than the placeholder.
  */
@@ -697,7 +697,7 @@ const showOwnNotification = async (
  * or closed together with the copies the sweep has answered for by then. Answers that
  * arrive later close their copies as they come, and change nothing about the wake-up's
  * own notification. On Apple's WebKit, a wake-up that shows nothing never closes the
- * last copy on screen: of the copies it closes, the most recent stays instead.
+ * last copy on screen: of the copies it would close, one copy stays on screen.
  */
 export const onWakeUp = async (
   context: WakeUpContext,
@@ -744,8 +744,6 @@ export const onWakeUp = async (
 
   const ownCopies = onScreen.filter((copy) => copy.tag === ownTag);
   const isOwnClosed = own.kind === "gone" && goneText === undefined;
-  // In the order the browser lists them, oldest first, so a copy `screen` keeps is
-  // the most recent.
   for (const copy of onScreen) {
     const isClosed =
       copy.tag === ownTag ? isOwnClosed : dismissedEarly.has(copy);

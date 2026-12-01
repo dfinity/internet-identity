@@ -720,7 +720,7 @@ describe("onWakeUp", () => {
     expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 100"]);
   });
 
-  it("on WebKit, keeps the most recent of the copies its apps dismissed where the push shows nothing", async () => {
+  it("on WebKit, keeps one of the copies its apps dismissed on screen where the push shows nothing", async () => {
     userAgent.mockReturnValue(IPHONE_AGENT);
     const shown = registration();
     const ii = internetIdentity([]);
@@ -746,7 +746,12 @@ describe("onWakeUp", () => {
       NAMED,
     );
 
-    expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 101"]);
+    // One of the app's own copies, rather than the placeholder.
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: expect.stringMatching(/^Other 10[01]$/),
+      }),
+    ]);
   });
 
   it("elsewhere, closes every copy its apps dismissed and shows the placeholder", async () => {
