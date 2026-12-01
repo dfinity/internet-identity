@@ -45,16 +45,17 @@ export interface WebAuthnCredentialMissingContext {
 /** Raised when `navigator.credentials.create()`/`.get()` resolves to `null`
  *  instead of a credential or a `DOMException`. This is distinct from a user
  *  cancellation, which rejects with `NotAllowedError`/`AbortError` (see
- *  {@link isWebAuthnCancelError}): a `null` result is a rare browser/embedding
- *  edge case, e.g. a cross-origin ceremony blocked by Permissions Policy or a
- *  non-conforming WebAuthn provider. Carries {@link WebAuthnCredentialMissingContext}
- *  so the condition can be diagnosed from logs rather than guessed at. */
+ *  {@link isWebAuthnCancelError}): a `null` result is a rare edge case where a
+ *  browser, OS WebAuthn layer or password-manager provider returns no credential
+ *  without raising an error. Carries {@link WebAuthnCredentialMissingContext} so
+ *  the condition can be diagnosed from logs rather than guessed at. */
 export class WebAuthnCredentialMissingError extends Error {
   readonly context: WebAuthnCredentialMissingContext;
 
   constructor(context: WebAuthnCredentialMissingContext) {
     super(`WebAuthn ${context.ceremony} ceremony returned no credential`);
     Object.setPrototypeOf(this, WebAuthnCredentialMissingError.prototype);
+    this.name = "WebAuthnCredentialMissingError";
     this.context = context;
   }
 }
