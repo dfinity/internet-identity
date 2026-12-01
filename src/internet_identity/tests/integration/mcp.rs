@@ -2723,6 +2723,9 @@ fn mcp_filter_live_sessions_leaves_out_ended_sessions() -> Result<(), RejectResp
         GRANT_TTL_NS,
     );
     env.advance_time(Duration::from_secs(11 * 60));
+    // Queries read the certified time of the last executed round, so tick once
+    // for the query below to see the advanced clock.
+    env.tick();
     let live_sessions = filter_live_sessions(
         &env,
         canister_id,
