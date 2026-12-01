@@ -440,6 +440,9 @@ jobs:
   # (note: this runs _all_ cargo tests)
   # canister-tests-run needs this job, so it is skipped along with it.
   canister-tests-build:
+    # One word, so that each canister-tests-run partition can tell its own OS's
+    # build apart in download-run-artifacts.
+    name: canister-tests-build-${{ matrix.os }}
     needs: canister-tests-needed
     if: needs.canister-tests-needed.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
@@ -514,9 +517,12 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # The wasm comes from build-test-wasm, which this job downloads in a step
-    # rather than through `needs`, so that it sets up while the build runs.
-    needs: [canister-tests-build]
+    # The wasm and the test archive come from build-test-wasm and
+    # canister-tests-build, which this job downloads in a step rather than
+    # through `needs`: it sets up while they build, and each OS waits for its
+    # own archive only, not the slower macOS one.
+    needs: [canister-tests-needed]
+    if: needs.canister-tests-needed.outputs.run == 'true'
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -527,7 +533,7 @@ jobs:
       - uses: ./.github/actions/download-run-artifacts
         with:
           names: test-tools-canister-${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }} canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
-          producer-prefixes: fetch-test-tools canister-tests-build build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
+          producer-prefixes: fetch-test-tools canister-tests-build-${{ matrix.os }} build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
 
       # PocketIC and nextest from fetch-test-tools; the tests find the server at
       # the repository root.
