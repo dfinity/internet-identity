@@ -618,10 +618,6 @@ jobs:
     env:
       # Suffix used for tagging artifacts
       artifact_suffix: next-${{ matrix.device }}-${{ matrix.shard }}
-      # Playwright workers per shard, each against its own stack that
-      # scripts/dev-e2e-setup sets up. A runner has 4 vCPUs, and more than one
-      # stack on it makes canister-bound expectations time out.
-      E2E_WORKERS: 1
     steps:
       - uses: actions/checkout@v4
 
@@ -677,7 +673,7 @@ jobs:
           names: test-wasm-backend test-wasm-frontend
           producer-prefixes: build-test-wasm build-test-frontend-assets
 
-      # Installs the canisters and starts the dev server of every worker, with
+      # Installs the canisters and starts the dev server, with
       # the wasm downloaded above.
       - name: Set up e2e stacks
         run: scripts/dev-e2e-setup --skip-build
@@ -695,7 +691,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e2e-stack-logs-${{ env.artifact_suffix }}
-          path: .icp/cache/dev-e2e/worker-*/logs/
+          path: .icp/cache/dev-e2e/logs/
           # The logs live under .icp/, which upload-artifact skips by default.
           include-hidden-files: true
           if-no-files-found: ignore
