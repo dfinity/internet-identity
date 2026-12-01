@@ -41,9 +41,30 @@ runs:
         poll_interval_seconds=10
         # The GitHub API now and then answers a poll with a truncated response.
         max_consecutive_poll_errors=5
+        # A request to the GitHub API can hang for minutes before the server
+        # cancels it.
+        poll_timeout_seconds=30
         download_timeout_seconds=60
         download_attempts=3
         run_url="repos/$REPOSITORY/actions/runs/$RUN_ID"
+
+        # Runs the command after the timeout (seconds, the first argument) in a
+        # child and kills it once the timeout passes, exiting with the child's
+        # status, or 124 on a timeout.
+        # A parent does the killing because gh, a Go program, ignores the
+        # SIGALRM an `alarm` before `exec` would send it. macOS runners have
+        # no `timeout`.
+        run_with_timeout() {
+          perl -e '
+            my $timeout = shift;
+            my $pid = fork() // die "fork: $!";
+            if ($pid == 0) { exec @ARGV or die "exec: $!" }
+            local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 124 };
+            alarm $timeout;
+            waitpid($pid, 0);
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+          ' "$@"
+        }
 
         deadline=$((SECONDS + TIMEOUT_SECONDS))
         consecutive_poll_errors=0
@@ -56,7 +77,7 @@ runs:
           sleep "$poll_interval_seconds"
         }
         while true; do
-          if ! uploaded=$(gh api --paginate "$run_url/artifacts?per_page=100" --jq '.artifacts[].name'); then
+          if ! uploaded=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$run_url/artifacts?per_page=100" --jq '.artifacts[].name'); then
             poll_failed
             continue
           fi
@@ -69,7 +90,7 @@ runs:
             break
           fi
 
-          if ! unsuccessful_jobs=$(gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+          if ! unsuccessful_jobs=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name'); then
             poll_failed
             continue
@@ -93,27 +114,10 @@ runs:
           sleep "$poll_interval_seconds"
         done
 
-        # Runs the command after the timeout in a child and kills it once the
-        # timeout passes, exiting with the child's status, or 124 on a timeout.
-        # A parent does the killing because gh, a Go program, ignores the
-        # SIGALRM an `alarm` before `exec` would send it. macOS runners have
-        # no `timeout`.
-        run_with_timeout() {
-          perl -e '
-            my $timeout = shift;
-            my $pid = fork() // die "fork: $!";
-            if ($pid == 0) { exec @ARGV or die "exec: $!" }
-            local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 124 };
-            alarm $timeout;
-            waitpid($pid, 0);
-            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
-          ' "$download_timeout_seconds" "$@"
-        }
-
         for name in $ARTIFACT_NAMES; do
           for ((attempt = 1; ; attempt++)); do
             download_dir=$(mktemp -d)
-            if run_with_timeout gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
+            if run_with_timeout "$download_timeout_seconds" gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
               mkdir -p "$DESTINATION"
               cp -R "$download_dir"/. "$DESTINATION"
               echo "Downloaded $name"
