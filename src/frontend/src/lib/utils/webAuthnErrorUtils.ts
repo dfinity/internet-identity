@@ -31,12 +31,12 @@ export interface WebAuthnCredentialMissingContext {
   ceremony: WebAuthnCeremony;
   /** The page origin the ceremony ran on, e.g. `https://identity.ic0.app`. */
   origin: string;
-  /** The relying-party id passed to the ceremony, or `undefined` when it
-   *  defaulted to the page origin (same-origin ceremony). */
+  /** The relying-party id (a hostname) passed to the ceremony, or `undefined`
+   *  when it defaulted to the page's effective domain (same-origin ceremony). */
   rpId: string | undefined;
   /** The configured primary origin, e.g. `https://id.ai`, or `undefined` when
-   *  none is configured. A `rpId` that differs from `origin` means the ceremony
-   *  ran cross-origin against this primary origin. */
+   *  none is configured. A `primaryOrigin` that differs from `origin` means the
+   *  ceremony ran cross-origin against this primary origin. */
   primaryOrigin: string | undefined;
   /** The browser user agent, to identify browser/OS-specific `null` behavior. */
   userAgent: string;

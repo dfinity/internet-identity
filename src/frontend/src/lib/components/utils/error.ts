@@ -37,7 +37,10 @@ export const handleError = (error: unknown) => {
   // non-technical message naming the step that failed, rather than letting the
   // raw error reach the generic branch below.
   if (error instanceof WebAuthnCredentialMissingError) {
-    console.error(error.message, error.context);
+    // Log the error itself (keeping its stack) alongside the context, so the
+    // failing step can be told apart across registration, migration, access-
+    // method management and sign-in.
+    console.error(error, error.context);
     toaster.error({
       title:
         error.context.ceremony === "create"
