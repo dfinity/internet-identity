@@ -1,7 +1,7 @@
 name: "download-run-artifacts"
 description: >
   Wait until this workflow run has uploaded every named artifact, then extract
-  each into the working directory. A job can then set itself up while the jobs
+  each into `path`. A job can then set itself up while the jobs
   it depends on are still running, instead of starting only once they finish.
   Fails as soon as a job whose name starts with one of `producer-prefixes`
   fails or is cancelled, and after `timeout-seconds`. Each download is retried
@@ -14,6 +14,9 @@ inputs:
   producer-prefixes:
     description: Space-separated name prefixes of the jobs that upload the artifacts.
     required: true
+  path:
+    description: The directory to extract the artifacts into.
+    default: "."
   timeout-seconds:
     description: How long to wait for the artifacts before failing.
     default: "1800"
@@ -27,6 +30,7 @@ runs:
         ARTIFACT_NAMES: ${{ inputs.names }}
         PRODUCER_PREFIXES: ${{ inputs.producer-prefixes }}
         TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        DESTINATION: ${{ inputs.path }}
         REPOSITORY: ${{ github.repository }}
         RUN_ID: ${{ github.run_id }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -75,7 +79,8 @@ runs:
             # perl's alarm kills the download once it stalls: macOS runners
             # have no `timeout`.
             if perl -e 'alarm shift; exec @ARGV' "$download_timeout_seconds" gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
-              cp -R "$download_dir"/. .
+              mkdir -p "$DESTINATION"
+              cp -R "$download_dir"/. "$DESTINATION"
               echo "Downloaded $name"
               break
             fi

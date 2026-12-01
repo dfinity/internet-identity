@@ -17,14 +17,15 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 /**
- * The tag of a test that runs for minutes rather than seconds, declared as
- * `{ tag: "@slow" }`. The JSON listing reports tags without the `@`.
+ * The tag of a test that runs for 40s or more, declared by ending its title
+ * with ` @slow`. The JSON listing reports tags without the `@`.
  */
 const SLOW_TEST_TAG = "slow";
 
 /**
- * How many ordinary tests a `SLOW_TEST_TAG` test weighs: the slowest one runs
- * for about 160s, the others for about 10 to 15s.
+ * How many ordinary tests a `SLOW_TEST_TAG` test weighs. The typical test runs
+ * for about 10s and the slow ones for 40 to 160s; weighing every slow test as
+ * the slowest leaves each with a shard almost to itself.
  */
 const SLOW_TEST_WEIGHT = 10;
 

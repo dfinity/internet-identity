@@ -10,6 +10,9 @@
 #   scripts/dev-e2e-setup                set up; exit 0 when everything is ready
 #   scripts/dev-e2e-setup --skip-build   set up with the wasm files already in
 #                                        the repo root instead of building them
+#   scripts/dev-e2e-setup --prepare      start what needs no wasm (networks,
+#                                        OpenID providers, empty canisters), so a
+#                                        later --skip-build finishes sooner
 #   scripts/dev-e2e-setup --teardown     stop everything this script started
 #
 # E2E_WORKERS sets the number of stacks (DEFAULT_E2E_WORKERS when unset); Playwright
@@ -541,6 +544,10 @@ setup_worker() {
   # After creation: the install args name the canisters, including the origin
   # the test app is served at locally.
   create_canisters
+  if [[ "$PREPARE_ONLY" == 1 ]]; then
+    save_state
+    return
+  fi
   write_install_args
   write_fe_install_args
   install_canisters
@@ -568,6 +575,10 @@ do_setup() {
     setup_worker "$worker_index"
   done
 
+  if [[ "$PREPARE_ONLY" == 1 ]]; then
+    log "Prepared $E2E_WORKERS stacks; run --skip-build once the wasm files are in the repo root"
+    return
+  fi
   log "Setup complete: $E2E_WORKERS stacks, dev servers from https://localhost:$BASE_DEV_SERVER_PORT"
   log "II canister id: $II_CANISTER_ID"
   log "Run tests: npx playwright test --project=desktop [--grep <name>]"
@@ -601,6 +612,7 @@ do_teardown() {
 }
 
 SKIP_BUILD=0
+PREPARE_ONLY=0
 case "${1:-}" in
   --teardown) do_teardown ;;
   -h|--help)
@@ -609,6 +621,9 @@ Usage:
   scripts/dev-e2e-setup                set up the e2e stacks; exits when ready
   scripts/dev-e2e-setup --skip-build   set up with the wasm files already in
                                        the repo root instead of building them
+  scripts/dev-e2e-setup --prepare      start what needs no wasm (networks,
+                                       OpenID providers, empty canisters), so a
+                                       later --skip-build finishes sooner
   scripts/dev-e2e-setup --teardown     stop everything this script started
 
 Sets up one stack per Playwright worker: E2E_WORKERS of them (default
@@ -625,6 +640,7 @@ State is kept under .icp/cache/dev-e2e/ (gitignored via .icp/).
 EOF
     ;;
   --skip-build) SKIP_BUILD=1; do_setup ;;
+  --prepare) SKIP_BUILD=1; PREPARE_ONLY=1; do_setup ;;
   "") do_setup ;;
   *) die "Unknown argument: $1 (see --help)" ;;
 esac

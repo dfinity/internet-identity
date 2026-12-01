@@ -172,9 +172,6 @@ jobs:
           - canisters: archive
             build_args: --archive
             files: archive.wasm.gz
-          - canisters: frontend
-            build_args: --frontend
-            files: internet_identity_frontend.wasm.gz
     steps:
       - uses: actions/checkout@v4
 
@@ -188,16 +185,8 @@ jobs:
             target
           key: ${{ runner.os }}-test-wasm-${{ matrix.canisters }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
 
-      # scripts/build checks the node version for every canister. Not
-      # ./.github/actions/setup-node: these builds need no wasm-pack.
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
-
-      - name: Install npm deps
-        if: matrix.canisters == 'frontend'
-        run: npm ci --no-audit --no-fund
+      # scripts/build checks the node version for every canister.
+      - uses: ./.github/actions/install-node
 
       - name: Build ${{ matrix.canisters }} wasm
         run: ./scripts/build ${{ matrix.build_args }}
@@ -206,6 +195,73 @@ jobs:
         with:
           name: test-wasm-${{ matrix.canisters }}
           path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  # The first half of the frontend test wasm: the assets, which need node but
+  # no Rust, so build-test-wasm-frontend sets Rust up meanwhile.
+  build-test-frontend-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/install-node
+
+      - name: Install npm deps
+        run: npm ci --no-audit --no-fund
+
+      - name: Build frontend assets
+        run: ./scripts/build --frontend-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-frontend-assets
+          path: dist/
+          if-no-files-found: error
+
+  # The second half of the frontend test wasm: the canister, which embeds the
+  # assets of build-test-frontend-assets.
+  build-test-wasm-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/bootstrap
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-wasm-frontend-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
+
+      # scripts/build checks the node version for every canister.
+      - uses: ./.github/actions/install-node
+
+      # Compiles the canister's dependencies while the assets build. The crate
+      # embeds dist when it compiles, so it needs one, even an empty one.
+      - name: Build frontend canister dependencies
+        run: |
+          mkdir -p dist
+          ./scripts/build --only-dependencies --frontend-canister
+
+      - uses: ./.github/actions/download-run-artifacts
+        with:
+          names: test-frontend-assets
+          producer-prefixes: build-test-frontend-assets
+          path: dist
+
+      # Cargo does not know the crate embeds dist, so it would keep the build
+      # above, with its empty dist, unless the crate's source looks changed.
+      - name: Build frontend canister
+        run: |
+          touch src/internet_identity_frontend/src/main.rs
+          ./scripts/build --frontend-canister
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-wasm-frontend
+          path: internet_identity_frontend.wasm.gz
           if-no-files-found: error
 
   # The latest release's wasm, for the upgrade and rollback canister tests,
@@ -389,7 +445,7 @@ jobs:
       - uses: ./.github/actions/download-run-artifacts
         with:
           names: canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
-          producer-prefixes: canister-tests-build build-test-wasm fetch-previous-release-wasm
+          producer-prefixes: canister-tests-build build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
 
       - name: Run PocketIc
         run: |
@@ -487,10 +543,7 @@ jobs:
 
       # Not ./.github/actions/setup-node: this job builds nothing, so it needs
       # no wasm-pack, whose download fails when many shards fetch it at once.
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: npm
+      - uses: ./.github/actions/install-node
 
       - name: Install npm deps
         run: npm ci --no-audit --no-fund
@@ -515,13 +568,25 @@ jobs:
       - name: "Fetch test app"
         uses: ./.github/actions/fetch-test-app
 
+      # Without locations, Playwright would run every test of the project.
+      - name: Pick this shard's tests
+        env:
+          DEVICE: ${{ matrix.device }}
+          SHARD: ${{ matrix.shard }}
+        run: scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}" > "$RUNNER_TEMP/shard-locations"
+
+      # Starts what needs no wasm (the test OpenID providers, the icp network,
+      # empty canisters) while the wasm builds.
+      - name: Prepare e2e stacks
+        run: scripts/dev-e2e-setup --prepare
+
       - uses: ./.github/actions/download-run-artifacts
         with:
           names: test-wasm-backend test-wasm-frontend
-          producer-prefixes: build-test-wasm
+          producer-prefixes: build-test-wasm build-test-frontend-assets
 
-      # Starts the test OpenID providers, the icp network, the canisters and
-      # the dev server of every worker, with the wasm downloaded above.
+      # Installs the canisters and starts the dev server of every worker, with
+      # the wasm downloaded above.
       - name: Set up e2e stacks
         run: scripts/dev-e2e-setup --skip-build
 
@@ -529,11 +594,8 @@ jobs:
       - name: Run Playwright tests
         env:
           DEVICE: ${{ matrix.device }}
-          SHARD: ${{ matrix.shard }}
         run: |
-          # Without locations, Playwright would run every test of the project.
-          shard_locations=$(scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}")
-          mapfile -t locations <<<"$shard_locations"
+          mapfile -t locations < "$RUNNER_TEMP/shard-locations"
           npx playwright test --project="$DEVICE" --reporter=line,html "${locations[@]}"
 
       - name: Archive e2e stack logs
