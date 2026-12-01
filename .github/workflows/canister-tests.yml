@@ -184,8 +184,8 @@ jobs:
             target
           key: ${{ runner.os }}-test-wasm-${{ matrix.canisters }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
 
+      # scripts/build checks the node version for every canister.
       - uses: ./.github/actions/setup-node
-        if: matrix.canisters == 'frontend'
 
       - name: Install npm deps
         if: matrix.canisters == 'frontend'
