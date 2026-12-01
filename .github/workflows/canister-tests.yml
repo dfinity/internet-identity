@@ -155,6 +155,51 @@ jobs:
           # downloaded file
           path: internet_identity_frontend.wasm.gz
 
+  # The wasm the canister and e2e tests install, built outside docker with
+  # cached toolchains and dependencies so the tests start sooner. The docker
+  # builds above produce the release wasm from the same sources.
+  build-test-wasm:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - canisters: backend
+            build_args: --internet-identity --archive
+            files: |
+              internet_identity.wasm.gz
+              archive.wasm.gz
+          - canisters: frontend
+            build_args: --frontend
+            files: internet_identity_frontend.wasm.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/bootstrap
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-wasm-${{ matrix.canisters }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
+
+      - uses: ./.github/actions/setup-node
+        if: matrix.canisters == 'frontend'
+
+      - name: Install npm deps
+        if: matrix.canisters == 'frontend'
+        run: npm ci --no-audit --no-fund
+
+      - name: Build ${{ matrix.canisters }} wasm
+        run: ./scripts/build ${{ matrix.build_args }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-wasm-${{ matrix.canisters }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
   wasm-size:
     runs-on: ubuntu-latest
     needs: docker-build-internet_identity
@@ -287,13 +332,9 @@ jobs:
 
   canister-tests-run:
     runs-on: ${{ matrix.os }}
-    needs:
-      [
-        canister-tests-build,
-        docker-build-internet_identity,
-        docker-build-archive,
-        docker-build-internet_identity_frontend,
-      ]
+    # The wasm comes from build-test-wasm, which this job waits for in a step
+    # rather than through `needs`, so that it sets up while the build runs.
+    needs: [canister-tests-build]
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -319,22 +360,16 @@ jobs:
           # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
           pocket-ic-server-version: "16.1.0"
 
-      - name: "Download II wasm"
-        uses: actions/download-artifact@v4
+      - uses: ./.github/actions/wait-for-artifacts
         with:
-          name: internet_identity_backend.wasm.gz
-          path: .
+          names: test-wasm-backend test-wasm-frontend
+          producer-prefix: build-test-wasm
 
-      - name: "Download archive wasm"
+      - name: "Download test wasm"
         uses: actions/download-artifact@v4
         with:
-          name: archive.wasm.gz
-          path: .
-
-      - name: "Download II frontend wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_frontend.wasm.gz
+          pattern: test-wasm-*
+          merge-multiple: true
           path: .
 
       - name: Run PocketIc
@@ -343,7 +378,6 @@ jobs:
 
       - name: Run Tests
         run: |
-          mv internet_identity_backend.wasm.gz internet_identity.wasm.gz
           # NOTE: Here we download changing assets (i.e. the latest release) meaning that in some rare cases (after a new release)
           # PRs that used to be green may become red (if the new release broke something). While this is not CI best practice, it's
           # a relatively small price to pay to make sure PRs are always tested against the latest release.
@@ -418,7 +452,8 @@ jobs:
 
   e2e-playwright:
     runs-on: ubuntu-latest
-    needs: [docker-build-internet_identity, docker-build-internet_identity_frontend]
+    # The wasm comes from build-test-wasm, which this job waits for in a step
+    # rather than through `needs`, so that it sets up while the build runs.
     strategy:
       matrix:
         device: ["desktop", "mobile"]
@@ -438,7 +473,13 @@ jobs:
       E2E_WORKERS: 1
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-node
+
+      # Not ./.github/actions/setup-node: this job builds nothing, so it needs
+      # no wasm-pack, whose download fails when many shards fetch it at once.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
 
       - name: Install npm deps
         run: npm ci --no-audit --no-fund
@@ -457,26 +498,23 @@ jobs:
           echo node --version
           node --version
 
-      - name: "Download II backend wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_backend.wasm.gz
-          path: .
-
-      - name: "Download II frontend wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_frontend.wasm.gz
-          path: .
-
-      # scripts/dev-e2e-setup installs the wasm under the name scripts/build gives it.
-      - run: mv internet_identity_backend.wasm.gz internet_identity.wasm.gz
-
       # Puts the wasm at .test-app/test_app.wasm and the frontend (which the
       # chrome-extension project loads as an unpacked extension) at
       # .test-app/dist.
       - name: "Fetch test app"
         uses: ./.github/actions/fetch-test-app
+
+      - uses: ./.github/actions/wait-for-artifacts
+        with:
+          names: test-wasm-backend test-wasm-frontend
+          producer-prefix: build-test-wasm
+
+      - name: "Download test wasm"
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-wasm-*
+          merge-multiple: true
+          path: .
 
       # Starts the test OpenID providers, the icp network, the canisters and
       # the dev server of every worker, with the wasm downloaded above.

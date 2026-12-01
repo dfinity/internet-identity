@@ -1,0 +1,56 @@
+name: "wait-for-artifacts"
+description: >
+  Wait until this workflow run has uploaded every named artifact, so a job can
+  set itself up while the builds it depends on are still running instead of
+  starting only once they finish. Fails as soon as a job whose name starts
+  with `producer-prefix` fails or is cancelled, and after `timeout-seconds`.
+inputs:
+  names:
+    description: Space-separated names of the artifacts to wait for.
+    required: true
+  producer-prefix:
+    description: Name prefix of the jobs that upload the artifacts.
+    required: true
+  timeout-seconds:
+    description: How long to wait before failing.
+    default: "1800"
+runs:
+  using: "composite"
+  steps:
+    - name: Wait for artifacts
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAMES: ${{ inputs.names }}
+        PRODUCER_PREFIX: ${{ inputs.producer-prefix }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        RUN_URL: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        poll_interval_seconds=5
+        deadline=$((SECONDS + TIMEOUT_SECONDS))
+        while true; do
+          uploaded=$(gh api --paginate "$RUN_URL/artifacts" --jq '.artifacts[].name')
+          missing=()
+          for name in $ARTIFACT_NAMES; do
+            grep -qxF "$name" <<<"$uploaded" || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "All artifacts uploaded: $ARTIFACT_NAMES"
+            exit 0
+          fi
+
+          failed=$(gh api --paginate "$RUN_URL/attempts/$RUN_ATTEMPT/jobs" \
+            --jq ".jobs[] | select(.name | startswith(\"$PRODUCER_PREFIX\")) | select(.conclusion == \"failure\" or .conclusion == \"cancelled\") | .name")
+          if [ -n "$failed" ]; then
+            echo "::error::A job producing the artifacts did not succeed: $failed"
+            exit 1
+          fi
+
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error::Timed out after ${TIMEOUT_SECONDS}s waiting for: ${missing[*]}"
+            exit 1
+          fi
+          sleep "$poll_interval_seconds"
+        done
