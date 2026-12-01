@@ -160,6 +160,8 @@ jobs:
   # builds above produce the release wasm from the same sources.
   build-test-wasm:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       # The test jobs fail on either build failing, so let the other one finish
       # to show whether it fails too.
@@ -201,6 +203,8 @@ jobs:
   # no Rust, so build-test-wasm-frontend sets Rust up meanwhile.
   build-test-frontend-assets:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -222,6 +226,9 @@ jobs:
   # assets of build-test-frontend-assets.
   build-test-wasm-frontend:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -272,6 +279,7 @@ jobs:
   # a relatively small price to pay to make sure PRs are always tested against the latest release.
   fetch-previous-release-wasm:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Download the latest release wasm
         run: |
@@ -294,6 +302,8 @@ jobs:
   # executable bit.
   fetch-test-tools:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       # 16.1.0 or newer: the first server holding a threshold key over secp256r1,
       # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
@@ -491,6 +501,9 @@ jobs:
 
   canister-tests-run:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     # The wasm comes from build-test-wasm, which this job downloads in a step
     # rather than through `needs`, so that it sets up while the build runs.
     needs: [canister-tests-build]
@@ -587,6 +600,9 @@ jobs:
 
   e2e-playwright:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     # The wasm comes from build-test-wasm, which this job downloads in a step
     # rather than through `needs`, so that it sets up while the build runs.
     strategy:
@@ -698,6 +714,7 @@ jobs:
   e2e-all:
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions: {}
     needs: [e2e-playwright]
     steps:
       - env:
@@ -712,6 +729,7 @@ jobs:
   canister-tests-all:
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions: {}
     needs: [canister-tests-needed, canister-tests-run]
     steps:
       - env:
