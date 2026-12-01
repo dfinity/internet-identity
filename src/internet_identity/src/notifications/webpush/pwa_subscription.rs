@@ -188,7 +188,7 @@ fn start_pwa_subscription(
         minted_at_ns: now_ns,
     };
     let subscription = PwaSubscription {
-        subscription: WebPushSubscription::Pending(pending_transport),
+        subscription: Some(WebPushSubscription::Pending(pending_transport)),
         account_principal,
         disabled_at_ns: None,
     };
@@ -223,7 +223,8 @@ pub fn set_pwa_subscription(
         return Err(SetPwaSubscriptionError::NotificationsNotAllowed);
     }
     let Some(pending_transport) = read_pwa_subscription(holder)
-        .and_then(|held_subscription| held_subscription.subscription.pending().cloned())
+        .and_then(|held_subscription| held_subscription.subscription)
+        .and_then(|held_subscription| held_subscription.pending().cloned())
     else {
         return Err(SetPwaSubscriptionError::TransportKeyExpired);
     };
@@ -263,7 +264,7 @@ pub fn set_pwa_subscription(
         }
     }
 
-    let subscription = WebPushSubscription::Ready(ready_subscription);
+    let subscription = Some(WebPushSubscription::Ready(ready_subscription));
     let subscription = PwaSubscription {
         subscription,
         account_principal,
@@ -283,11 +284,13 @@ pub enum DisablePwaSubscriptionError {
 
 /// Disables `holder`'s slot as of `now_ns` where it delivers for the account
 /// `account_principal` names: nothing is sent to it from then on, while it keeps counting
-/// as the way its device is notified. A slot already disabled keeps the time it was
-/// disabled at. One that holds nothing, or delivers for another account, is left as it
-/// is. Preparing or setting a subscription on the slot again writes it enabled; removing
-/// the slot's subscription leaves it disabled, and so do a lapsed session and a push
-/// service that answers its endpoint gone.
+/// as the way its device is notified. A slot that holds nothing is written disabled for
+/// that account, with no subscription, so its status reads disabled before the app has
+/// subscribed there. A slot already disabled keeps the time it was disabled at, and one
+/// that delivers for another account is left as it is. Preparing or setting a
+/// subscription on the slot again writes it enabled; removing the slot's subscription
+/// leaves it disabled, and so do a lapsed session and a push service that answers its
+/// endpoint gone.
 pub fn disable_pwa_subscription(
     holder: PwaSubscriptionHolder,
     account_principal: Principal,
@@ -295,17 +298,20 @@ pub fn disable_pwa_subscription(
 ) -> Result<(), DisablePwaSubscriptionError> {
     use SetPwaSubscriptionError::*;
 
-    let Some(held_subscription) = read_pwa_subscription(holder) else {
-        return Ok(());
+    let subscription = match read_pwa_subscription(holder) {
+        Some(held_subscription) => {
+            let PwaSubscription {
+                subscription,
+                account_principal: held_account_principal,
+                disabled_at_ns,
+            } = held_subscription;
+            if held_account_principal != account_principal || disabled_at_ns.is_some() {
+                return Ok(());
+            }
+            subscription
+        }
+        None => None,
     };
-    let PwaSubscription {
-        subscription,
-        account_principal: held_account_principal,
-        disabled_at_ns,
-    } = held_subscription;
-    if held_account_principal != account_principal || disabled_at_ns.is_some() {
-        return Ok(());
-    }
 
     let disabled_at_ns = Some(now_ns);
     let subscription = PwaSubscription {
@@ -360,7 +366,9 @@ fn find_endpoint_holder(
         return None;
     }
     let held_subscription = read_pwa_subscription(indexed_holder)?;
-    let ready_subscription = held_subscription.subscription.into_ready()?;
+    let ready_subscription = held_subscription
+        .subscription
+        .and_then(WebPushSubscription::into_ready)?;
     if ready_subscription.endpoint != *endpoint {
         return None;
     }
@@ -381,7 +389,10 @@ pub(crate) fn clear_gone_pwa_subscription(
     if held_subscription.disabled_at_ns.is_some() {
         return Ok(());
     }
-    let Some(registered_subscription) = held_subscription.subscription.into_ready() else {
+    let Some(registered_subscription) = held_subscription
+        .subscription
+        .and_then(WebPushSubscription::into_ready)
+    else {
         return Ok(());
     };
     if registered_subscription.endpoint.as_str() != endpoint {
@@ -412,7 +423,7 @@ pub fn read_pwa_subscription_status(
     if disabled_at_ns.is_some() {
         return PwaWebPushSubscriptionStatus::Disabled;
     }
-    let Some(ready_subscription) = subscription.into_ready() else {
+    let Some(ready_subscription) = subscription.and_then(WebPushSubscription::into_ready) else {
         return PwaWebPushSubscriptionStatus::NotSubscribed;
     };
     PwaWebPushSubscriptionStatus::Subscribed(subscription::status_of(&ready_subscription, now_ns))

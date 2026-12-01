@@ -239,7 +239,8 @@ pub(super) fn read_registration(registration_id: RegistrationId) -> Option<Ready
             .and_then(WebPushSubscription::ready)
             .cloned(),
         RegistrationId::Pwa(holder) => pwa_subscription::read_pwa_subscription(holder)
-            .and_then(|held_subscription| held_subscription.subscription.into_ready()),
+            .and_then(|held_subscription| held_subscription.subscription)
+            .and_then(WebPushSubscription::into_ready),
     }
 }
 

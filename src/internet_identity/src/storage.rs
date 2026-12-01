@@ -3463,7 +3463,7 @@ impl<M: Memory + Clone> Storage<M> {
         else {
             return Ok(());
         };
-        let subscription = WebPushSubscription::Ready(subscription);
+        let subscription = Some(WebPushSubscription::Ready(subscription));
         let PwaSubscription {
             subscription: _,
             account_principal,
@@ -5850,8 +5850,9 @@ fn collect_pwa_subscription_holders(
     let mut holders = BTreeSet::new();
     for (slot, held_subscription) in subscriptions.into_iter().flatten() {
         let endpoint = match &held_subscription.subscription {
-            StorableWebPushSubscription::Ready { endpoint, .. } => endpoint,
-            StorableWebPushSubscription::Pending { .. } => continue,
+            Some(StorableWebPushSubscription::Ready { endpoint, .. }) => endpoint,
+            Some(StorableWebPushSubscription::Pending { .. }) => continue,
+            None => continue,
         };
         let StorablePwaSlot {
             browser_id,

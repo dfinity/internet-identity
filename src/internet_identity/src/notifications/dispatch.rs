@@ -1306,7 +1306,9 @@ fn find_installed_app_delivery(
     if held_subscription.account_principal != route.account_principal {
         return None;
     }
-    let subscription = held_subscription.subscription.into_ready()?;
+    let subscription = held_subscription
+        .subscription
+        .and_then(WebPushSubscription::into_ready)?;
     if held_subscription.disabled_at_ns.is_some() {
         return Some(InstalledAppDelivery::Disabled { subscription });
     }

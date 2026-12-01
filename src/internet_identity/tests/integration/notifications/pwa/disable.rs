@@ -452,6 +452,55 @@ fn should_read_disabled_for_an_installed_app_disabled_while_awaiting_its_set() {
 }
 
 #[test]
+fn should_read_disabled_for_an_installed_app_disabled_before_it_subscribed() {
+    let env = env();
+    let phone = phone_with(&env, |_, _, _| {});
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.pwa),
+        PwaWebPushSubscriptionStatus::NotSubscribed
+    );
+
+    assert_eq!(disable(&env, &phone), Ok(()));
+
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.pwa),
+        PwaWebPushSubscriptionStatus::Disabled
+    );
+    let other_account_session = another_accounts_installed_app_session(&env, &phone);
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, other_account_session),
+        PwaWebPushSubscriptionStatus::NotSubscribed
+    );
+}
+
+#[test]
+fn should_read_subscribed_once_an_installed_app_disabled_before_it_subscribed_subscribes() {
+    let env = env();
+    let phone = phone_with(&env, |_, _, _| {});
+    assert_eq!(disable(&env, &phone), Ok(()));
+
+    subscribe_pwa_webpush(
+        &env,
+        phone.canister_id,
+        phone.pwa,
+        PWA_ENDPOINT,
+        p256dh(9),
+        &TEST_AUTH_SECRET,
+    )
+    .expect("subscribe rejected")
+    .expect("subscribe refused");
+
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.pwa),
+        PwaWebPushSubscriptionStatus::Subscribed(WebPushSubscriptionStatus {
+            endpoint: PWA_ENDPOINT.to_string(),
+            unanswered_pushes: None,
+            probe_sent_at_ns: None,
+        })
+    );
+}
+
+#[test]
 fn should_read_not_subscribed_for_another_account_on_the_disabled_installed_apps_browser() {
     let env = env();
     let phone = linked_phone(&env);
