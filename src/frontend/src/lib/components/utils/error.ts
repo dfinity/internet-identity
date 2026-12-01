@@ -45,10 +45,10 @@ export const handleError = (error: unknown) => {
   }
 
   // The WebAuthn ceremony returned no passkey without reporting an error. This
-  // is a rare, hard-to-reproduce edge case, so put a compact diagnostic in the
-  // toast itself (origins and user agent — II's own config, no user data) that
-  // the user can screenshot for support, and log the error with its full
-  // context for a report that includes the dev console.
+  // is a rare, hard-to-reproduce edge case, so keep the toast message itself
+  // non-technical but offer a "copy details" action that puts the full
+  // diagnostic (origins and user agent — II's own config, no user data) on the
+  // clipboard for a support report, and log the error with its full context.
   if (error instanceof WebAuthnCredentialMissingError) {
     // Log the error itself (keeping its stack) alongside the context, so the
     // failing step can be told apart across registration, migration, access-
@@ -61,7 +61,17 @@ export const handleError = (error: unknown) => {
         ceremony === "create"
           ? t`Couldn't add your passkey`
           : t`Couldn't sign in with your passkey`,
-      description: t`Your browser didn't return a passkey. Please try again, and if it keeps happening, share these details with support: ${diagnosticDetails}`,
+      description: t`Your browser didn't return a passkey. Please try again.`,
+      action: {
+        label: t`Copy details`,
+        onClick: () => {
+          void navigator.clipboard.writeText(diagnosticDetails).catch(() => {
+            // Best-effort copy for a support report; the details are also in
+            // the console, so there's nothing to recover if the clipboard
+            // write is blocked or unavailable.
+          });
+        },
+      },
     });
     return;
   }
