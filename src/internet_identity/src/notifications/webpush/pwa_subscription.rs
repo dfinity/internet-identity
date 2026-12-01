@@ -28,11 +28,13 @@ use crate::origin::OriginSha256;
 use crate::state::{storage_borrow, storage_borrow_mut};
 use crate::storage::account::Session;
 use crate::storage::anchor::{PendingTransport, WebPushSubscription};
+use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
 use crate::storage::storable::anchor_application_config::PwaSubscription;
 use crate::storage::PwaSubscriptionHolder;
+use crate::storage::StorageError;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::{
-    ApplicationNumber, FrontendHostname, PrepareWebPushSubscriptionResponse,
+    AnchorNumber, ApplicationNumber, FrontendHostname, PrepareWebPushSubscriptionResponse,
     PwaWebPushSubscription, PwaWebPushSubscriptionStatus, SetWebPushSubscriptionError, Timestamp,
 };
 use serde_bytes::ByteBuf;
@@ -276,42 +278,62 @@ pub fn set_pwa_subscription(
 /// Why an installed web app's subscription was not disabled.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DisablePwaSubscriptionError {
-    /// The app's cached alternative origins no longer name the frontend of the slot.
+    /// The app's alternative origins do not name the frontend of the slot.
     FrontendNotListed,
+    /// The app's alternative origins are not read yet, so a slot that holds nothing cannot
+    /// be written for a frontend other than the app's own origin. Asking again shortly
+    /// finds them read.
+    FrontendNotReadYet,
     /// Nothing the caller can act on: a storage failure, and why.
     Internal(String),
 }
 
-/// Disables `holder`'s slot as of `now_ns` where it delivers for the account
-/// `account_principal` names: nothing is sent to it from then on, while it keeps counting
-/// as the way its device is notified. A slot that holds nothing is written disabled for
-/// that account, with no subscription, so its status reads disabled before the app has
-/// subscribed there. A slot already disabled keeps the time it was disabled at, and one
-/// that delivers for another account is left as it is. Preparing or setting a
-/// subscription on the slot again writes it enabled; removing the slot's subscription
-/// leaves it disabled, and so do a lapsed session and a push service that answers its
-/// endpoint gone.
+/// Disables the slot of `session`'s installed web app at `frontend_origin` (the app's own
+/// origin where `None`) as of `now_ns`, where it delivers for the session's account:
+/// nothing is sent to it from then on, while it keeps counting as the way its device is
+/// notified. A slot already disabled keeps the time it was disabled at, and one that
+/// delivers for another account is left as it is. A slot that holds nothing is written
+/// disabled for the session's account, with no subscription, so its status reads
+/// disabled before the app has subscribed there: only for a frontend the app accepts, as
+/// preparing a subscription checks it, and starting the identity's config for the app
+/// where it has none. Preparing or setting a subscription on the slot again writes it
+/// enabled; removing the slot's subscription leaves it disabled, and so do a lapsed
+/// session and a push service that answers its endpoint gone.
 pub fn disable_pwa_subscription(
-    holder: PwaSubscriptionHolder,
-    account_principal: Principal,
+    session: &AuthorizedSession,
+    frontend_origin: Option<&ApplicationOrigin>,
     now_ns: Timestamp,
 ) -> Result<(), DisablePwaSubscriptionError> {
-    use SetPwaSubscriptionError::*;
+    let holder = resolve_pwa_holder(session, frontend_origin)
+        .map_err(DisablePwaSubscriptionError::Internal)?;
+    match read_pwa_subscription(holder) {
+        Some(held_subscription) => disable_held_pwa_subscription(
+            holder,
+            session.account_principal,
+            held_subscription,
+            now_ns,
+        ),
+        None => disable_empty_pwa_slot(session, frontend_origin, holder, now_ns),
+    }
+}
 
-    let subscription = match read_pwa_subscription(holder) {
-        Some(held_subscription) => {
-            let PwaSubscription {
-                subscription,
-                account_principal: held_account_principal,
-                disabled_at_ns,
-            } = held_subscription;
-            if held_account_principal != account_principal || disabled_at_ns.is_some() {
-                return Ok(());
-            }
-            subscription
-        }
-        None => None,
-    };
+/// Disables `holder`'s slot, which holds `held_subscription`, as of `now_ns` where it
+/// delivers for the account `account_principal` names and is not disabled yet. Single
+/// use: the held branch of [`disable_pwa_subscription`].
+fn disable_held_pwa_subscription(
+    holder: PwaSubscriptionHolder,
+    account_principal: Principal,
+    held_subscription: PwaSubscription,
+    now_ns: Timestamp,
+) -> Result<(), DisablePwaSubscriptionError> {
+    let PwaSubscription {
+        subscription,
+        account_principal: held_account_principal,
+        disabled_at_ns,
+    } = held_subscription;
+    if held_account_principal != account_principal || disabled_at_ns.is_some() {
+        return Ok(());
+    }
 
     let disabled_at_ns = Some(now_ns);
     let subscription = PwaSubscription {
@@ -319,7 +341,87 @@ pub fn disable_pwa_subscription(
         account_principal,
         disabled_at_ns,
     };
-    write_pwa_subscription(holder, Some(subscription), None, now_ns).map_err(|err| match err {
+    write_pwa_subscription(holder, Some(subscription), None, now_ns)
+        .map_err(map_disable_write_error)
+}
+
+/// Writes `holder`'s slot, which holds nothing, disabled as of `now_ns` for `session`'s
+/// account with no subscription, where `session`'s app accepts `frontend_origin` (see
+/// [`authorize_frontend`]). The identity's config for the app is started where it has
+/// none. Single use: the empty branch of [`disable_pwa_subscription`].
+fn disable_empty_pwa_slot(
+    session: &AuthorizedSession,
+    frontend_origin: Option<&ApplicationOrigin>,
+    holder: PwaSubscriptionHolder,
+    now_ns: Timestamp,
+) -> Result<(), DisablePwaSubscriptionError> {
+    use FrontendAuthorization::*;
+
+    let frontend_authorization =
+        authorize_frontend(session, frontend_origin, now_ns).map_err(map_frontend_refusal)?;
+    match frontend_authorization {
+        Accepted => {}
+        Pending => return Err(DisablePwaSubscriptionError::FrontendNotReadYet),
+    }
+
+    ensure_application_config(session.anchor_number, &session.origin, now_ns)
+        .map_err(|err| DisablePwaSubscriptionError::Internal(format!("{err}")))?;
+    let subscription = PwaSubscription {
+        subscription: None,
+        account_principal: session.account_principal,
+        disabled_at_ns: Some(now_ns),
+    };
+    write_pwa_subscription(holder, Some(subscription), None, now_ns)
+        .map_err(map_disable_write_error)
+}
+
+/// Starts an empty config for the app at `origin` where the identity `anchor_number` has
+/// none, as recording a notifications decision does: a session at an account the
+/// identity never stored anything for has no config behind it. `now_ns` is the call's
+/// time.
+fn ensure_application_config(
+    anchor_number: AnchorNumber,
+    origin: &FrontendHostname,
+    now_ns: Timestamp,
+) -> Result<(), StorageError> {
+    storage_borrow_mut(|storage| {
+        if storage
+            .read_anchor_application_config(anchor_number, origin)
+            .is_some()
+        {
+            return Ok(());
+        }
+        storage.write_anchor_application_config(
+            anchor_number,
+            origin,
+            AnchorApplicationConfig::default(),
+            now_ns,
+        )
+    })
+}
+
+/// What refusing a frontend answers when disabling. Checking a frontend never refuses
+/// for consent, so that one is a broken invariant.
+fn map_frontend_refusal(err: PreparePwaSubscriptionError) -> DisablePwaSubscriptionError {
+    match err {
+        PreparePwaSubscriptionError::NoSuchFrontend => {
+            DisablePwaSubscriptionError::FrontendNotListed
+        }
+        PreparePwaSubscriptionError::Internal(reason) => {
+            DisablePwaSubscriptionError::Internal(reason)
+        }
+        PreparePwaSubscriptionError::NotificationsNotAllowed => {
+            DisablePwaSubscriptionError::Internal("notifications are not allowed".to_string())
+        }
+    }
+}
+
+/// What a failed write of a disabled slot answers. A disabled slot spends no transport
+/// key and claims no endpoint, so those refusals are broken invariants.
+fn map_disable_write_error(err: SetPwaSubscriptionError) -> DisablePwaSubscriptionError {
+    use SetPwaSubscriptionError::*;
+
+    match err {
         FrontendNotListed => DisablePwaSubscriptionError::FrontendNotListed,
         Internal(reason) => DisablePwaSubscriptionError::Internal(reason),
         NotificationsNotAllowed => {
@@ -329,7 +431,7 @@ pub fn disable_pwa_subscription(
             DisablePwaSubscriptionError::Internal("a transport key expired".to_string())
         }
         EndpointInUse => DisablePwaSubscriptionError::Internal("an endpoint is in use".to_string()),
-    })
+    }
 }
 
 /// Empties `holder`'s slot where it delivers for `account_principal`'s account.

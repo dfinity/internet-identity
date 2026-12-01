@@ -3521,7 +3521,8 @@ impl<M: Memory + Clone> Storage<M> {
     }
 
     /// Whether `browser_id`'s entry of `anchor_number` holds an installed web app
-    /// subscription for any app and any of its frontends.
+    /// subscription for any app and any of its frontends. A slot its app disabled before
+    /// any subscribe holds none.
     pub fn holds_pwa_webpush_subscription(
         &self,
         anchor_number: AnchorNumber,
@@ -3529,9 +3530,10 @@ impl<M: Memory + Clone> Storage<M> {
     ) -> bool {
         self.anchor_application_configs(anchor_number)
             .any(|(_, config)| {
-                !config
+                config
                     .pwa_webpush_subscriptions_of_browser(browser_id)
-                    .is_empty()
+                    .iter()
+                    .any(|(_, held_subscription)| held_subscription.subscription.is_some())
             })
     }
 

@@ -309,6 +309,33 @@ fn count(unanswered: &[Option<UnansweredPushes>]) -> Vec<Option<(u32, bool)>> {
 // ---- Linking ----
 
 #[test]
+fn should_link_to_a_safari_entry_whose_app_disabled_notifications_there_before_subscribing() {
+    let env = env();
+    let phone = phone(&env);
+    assert_eq!(
+        app_disable_pwa_webpush_subscription(
+            &env,
+            phone.canister_id,
+            phone.safari_session,
+            AppDisablePwaWebPushSubscriptionRequest {
+                frontend_origin: None,
+            },
+        )
+        .expect("disable rejected"),
+        Ok(())
+    );
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.safari_session),
+        PwaWebPushSubscriptionStatus::Disabled
+    );
+
+    prepare_link(&env, &phone);
+
+    assert_eq!(claim(&env, &phone, safari(), &link_key()), Ok(()));
+    assert_eq!(link_status(&env, &phone), SameDeviceLinkStatus::Linked);
+}
+
+#[test]
 fn should_link_the_installed_apps_entry_to_the_safari_entry_that_claims_its_key() {
     let env = env();
     let phone = phone(&env);

@@ -1399,12 +1399,13 @@ fn app_disable_pwa_webpush_subscription(
     let AppDisablePwaWebPushSubscriptionRequest { frontend_origin } = request;
     let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
         .map_err(InternalCanisterError)?;
-    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
-        .map_err(InternalCanisterError)?;
 
-    pwa_subscription::disable_pwa_subscription(holder, session.account_principal, now).map_err(
+    pwa_subscription::disable_pwa_subscription(&session, frontend_origin.as_ref(), now).map_err(
         |err| match err {
             FrontendNotListed => NoSuchFrontend,
+            FrontendNotReadYet => InternalCanisterError(
+                "the app's alternative origins are not read yet; call again shortly".to_string(),
+            ),
             Internal(reason) => InternalCanisterError(reason),
         },
     )

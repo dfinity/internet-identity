@@ -501,6 +501,29 @@ fn should_read_subscribed_once_an_installed_app_disabled_before_it_subscribed_su
 }
 
 #[test]
+fn should_read_disabled_for_a_session_whose_identity_stored_nothing_for_the_app() {
+    let env = env();
+    let canister_id =
+        install_ii_canister_with_arg(&env, II_WASM.clone(), arg_with_notifications_enabled());
+    let anchor = flows::register_anchor(&env, canister_id);
+    // Signed in at the default account, with no consent and no subscription stored for
+    // the app.
+    let session = session_of(&sign_in(
+        &env,
+        canister_id,
+        principal_1(),
+        session_request(anchor, APP, &BrowserKey::new(5)),
+    ));
+
+    assert_eq!(disable_as(&env, canister_id, session), Ok(Ok(())));
+
+    assert_eq!(
+        pwa_status(&env, canister_id, session),
+        PwaWebPushSubscriptionStatus::Disabled
+    );
+}
+
+#[test]
 fn should_read_not_subscribed_for_another_account_on_the_disabled_installed_apps_browser() {
     let env = env();
     let phone = linked_phone(&env);
