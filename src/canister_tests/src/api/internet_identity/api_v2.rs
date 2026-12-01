@@ -592,6 +592,41 @@ pub fn mcp_get_accounts(
     .map(|(x,)| x)
 }
 
+pub fn mcp_filter_live_sessions(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    sender: Principal,
+    request: McpFilterLiveSessionsRequest,
+) -> Result<Result<McpFilterLiveSessionsResponse, McpFilterLiveSessionsError>, RejectResponse> {
+    query_candid_as(
+        env,
+        canister_id,
+        sender,
+        "mcp_filter_live_sessions",
+        (request,),
+    )
+    .map(|(x,)| x)
+}
+
+/// [`mcp_filter_live_sessions`] sent as an update call, so the reply reflects
+/// the subnet's agreed state rather than one replica's.
+pub fn mcp_filter_live_sessions_replicated(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    sender: Principal,
+    request: McpFilterLiveSessionsRequest,
+) -> Result<Result<McpFilterLiveSessionsResponse, McpFilterLiveSessionsError>, RejectResponse> {
+    call_candid_as(
+        env,
+        canister_id,
+        RawEffectivePrincipal::None,
+        sender,
+        "mcp_filter_live_sessions",
+        (request,),
+    )
+    .map(|(x,)| x)
+}
+
 pub fn mcp_set_config(
     env: &PocketIc,
     canister_id: CanisterId,
