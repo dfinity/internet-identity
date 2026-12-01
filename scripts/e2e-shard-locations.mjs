@@ -6,13 +6,27 @@
  *
  * Playwright's own `--shard` hands each shard a contiguous run of tests, so
  * the slow tests of one spec file all land on the same shard and it finishes
- * minutes after the others. This deals the locations out round-robin instead,
- * so every spec file is spread across all shards.
+ * minutes after the others. This spreads the locations instead: each goes, in
+ * listing order and heaviest first, to the shard with the least weight so far.
+ * A location weighs 1, or `SLOW_TEST_WEIGHT` when a test at it is tagged
+ * `SLOW_TEST_TAG`, so a shard holding a slow test gets fewer others.
  *
  * Usage: scripts/e2e-shard-locations.mjs <project> <current> <total>
  */
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+
+/**
+ * The tag of a test that runs for minutes rather than seconds, declared as
+ * `{ tag: "@slow" }`. The JSON listing reports tags without the `@`.
+ */
+const SLOW_TEST_TAG = "slow";
+
+/**
+ * How many ordinary tests a `SLOW_TEST_TAG` test weighs: the slowest one runs
+ * for about 160s, the others for about 10 to 15s.
+ */
+const SLOW_TEST_WEIGHT = 10;
 
 const [project, currentArg, totalArg] = process.argv.slice(2);
 const current = Number(currentArg);
@@ -50,14 +64,19 @@ if (projectConfig === undefined) {
   process.exit(1);
 }
 
-/** Every distinct `file:line` in listing order; tests generated in a loop share one. */
-const locations = [];
+/**
+ * The weight of every distinct `file:line`, in listing order; tests generated
+ * in a loop share one.
+ */
+const locationWeights = new Map();
 const collectLocations = (suite) => {
   for (const spec of suite.specs) {
     const location = `${path.join(projectConfig.testDir, spec.file)}:${spec.line}`;
-    if (!locations.includes(location)) {
-      locations.push(location);
-    }
+    const specWeight = spec.tags.includes(SLOW_TEST_TAG) ? SLOW_TEST_WEIGHT : 1;
+    locationWeights.set(
+      location,
+      Math.max(locationWeights.get(location) ?? 0, specWeight),
+    );
   }
   for (const childSuite of suite.suites ?? []) {
     collectLocations(childSuite);
@@ -67,12 +86,21 @@ for (const suite of report.suites) {
   collectLocations(suite);
 }
 
-const shardLocations = locations.filter(
-  (_, locationIndex) => locationIndex % total === current - 1,
+const shardWeights = Array.from({ length: total }, () => 0);
+const shardLocations = [];
+const locationsHeaviestFirst = [...locationWeights].sort(
+  ([, firstWeight], [, secondWeight]) => secondWeight - firstWeight,
 );
+for (const [location, weight] of locationsHeaviestFirst) {
+  const lightestShardIndex = shardWeights.indexOf(Math.min(...shardWeights));
+  shardWeights[lightestShardIndex] += weight;
+  if (lightestShardIndex === current - 1) {
+    shardLocations.push(location);
+  }
+}
 if (shardLocations.length === 0) {
   console.error(
-    `Shard ${current} of ${total} has no tests: ${project} has ${locations.length} test locations`,
+    `Shard ${current} of ${total} has no tests: ${project} has ${locationWeights.size} test locations`,
   );
   process.exit(1);
 }

@@ -60,6 +60,7 @@ The `e2e-playwright` job in `.github/workflows/canister-tests.yml` is the CI ref
 - `e2e/web-first-assertions` Rely on auto-waiting, web-first assertions (`toHaveText`, `toHaveCount`, `toBeEnabled`). Don't read `textContent()` or `.count()` straight after an action, and never wait on a fixed timeout to make a test pass.
 - `e2e/listen-before-acting` Start `waitForEvent` before the action that triggers it. Install `page.clock` before navigating.
 - `e2e/canister-timeouts` Give canister-bound expectations an explicit, longer timeout, and keep the sum of waits under the test timeout.
+- `e2e/tag-slow-tests` Tag a test that runs for minutes rather than seconds with `{ tag: "@slow" }`. CI deals tests out to its shards with `scripts/e2e-shard-locations.mjs`, which counts a slow test as several, so the shard that runs it gets fewer others.
 - `e2e/optimistic-toggle-wait` After clicking an optimistic toggle, wait for `toBeEnabled` before asserting its state.
 - `e2e/contexts-for-devices` Model another device with a new browser context, not a new page. Close every context you create in `finally`, and attach the virtual authenticator to the page where WebAuthn runs.
 - `e2e/shared-urls` Use the shared `II_URL` constant; never hardcode origins, ports or URLs without a named constant.

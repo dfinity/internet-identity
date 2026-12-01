@@ -167,10 +167,11 @@ jobs:
       matrix:
         include:
           - canisters: backend
-            build_args: --internet-identity --archive
-            files: |
-              internet_identity.wasm.gz
-              archive.wasm.gz
+            build_args: --internet-identity
+            files: internet_identity.wasm.gz
+          - canisters: archive
+            build_args: --archive
+            files: archive.wasm.gz
           - canisters: frontend
             build_args: --frontend
             files: internet_identity_frontend.wasm.gz
@@ -369,7 +370,7 @@ jobs:
 
       - uses: ./.github/actions/wait-for-artifacts
         with:
-          names: test-wasm-backend test-wasm-frontend
+          names: test-wasm-backend test-wasm-archive test-wasm-frontend
           producer-prefix: build-test-wasm
 
       - name: "Download test wasm"
