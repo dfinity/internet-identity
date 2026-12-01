@@ -161,6 +161,9 @@ jobs:
   build-test-wasm:
     runs-on: ubuntu-latest
     strategy:
+      # The test jobs fail on either build failing, so let the other one finish
+      # to show whether it fails too.
+      fail-fast: false
       matrix:
         include:
           - canisters: backend
@@ -184,8 +187,12 @@ jobs:
             target
           key: ${{ runner.os }}-test-wasm-${{ matrix.canisters }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
 
-      # scripts/build checks the node version for every canister.
-      - uses: ./.github/actions/setup-node
+      # scripts/build checks the node version for every canister. Not
+      # ./.github/actions/setup-node: these builds need no wasm-pack.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
 
       - name: Install npm deps
         if: matrix.canisters == 'frontend'
