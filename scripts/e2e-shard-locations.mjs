@@ -66,8 +66,9 @@ if (projectConfig === undefined) {
 }
 
 /**
- * The weight of every distinct `file:line`, in listing order; tests generated
- * in a loop share one.
+ * The weight of every distinct `file:line`, in listing order: the sum of the
+ * weights of its tests, since the tests a loop generates share one location
+ * and all run with it.
  */
 const locationWeights = new Map();
 const collectLocations = (suite) => {
@@ -76,7 +77,7 @@ const collectLocations = (suite) => {
     const specWeight = spec.tags.includes(SLOW_TEST_TAG) ? SLOW_TEST_WEIGHT : 1;
     locationWeights.set(
       location,
-      Math.max(locationWeights.get(location) ?? 0, specWeight),
+      (locationWeights.get(location) ?? 0) + specWeight,
     );
   }
   for (const childSuite of suite.suites ?? []) {

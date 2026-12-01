@@ -300,9 +300,17 @@ function build_internet_identity_frontend_assets() {
   fi
 }
 
+# The frontend canister embeds dist with include_dir!, which Cargo does not
+# track, so a dist that changed since the last build would not be picked up
+# unless the crate's source looks changed too.
+function build_internet_identity_frontend_canister() {
+  touch "$SCRIPTS_DIR/../src/internet_identity_frontend/src/main.rs"
+  build_canister "internet_identity_frontend"
+}
+
 function build_internet_identity_frontend() {
   build_internet_identity_frontend_assets
-  build_canister "internet_identity_frontend"
+  build_internet_identity_frontend_canister
 }
 
 for canister in "${CANISTERS[@]}"
@@ -318,7 +326,7 @@ do
     build_internet_identity_frontend_assets
   elif [ "$canister" == "frontend_canister" ]
   then
-    build_canister "internet_identity_frontend"
+    build_internet_identity_frontend_canister
   else
     build_canister "$canister"
   fi

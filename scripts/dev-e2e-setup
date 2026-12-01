@@ -501,11 +501,14 @@ do_setup() {
   REBUILT_FE=0
   REBUILT_TEST_APP=0
   if [[ "$SKIP_BUILD" == 1 ]]; then
+    # Nothing tells whether the supplied wasm files differ from the installed
+    # modules, so they are always installed.
     log "Skipping the canister builds, installing the wasm files in the repo root"
+    REBUILT_II=1
+    REBUILT_FE=1
   else
     build_canisters
   fi
-  fetch_test_app
   start_openid_providers
   start_network
   # After creation: the install args name the canisters, including the origin
@@ -516,6 +519,9 @@ do_setup() {
     log "Prepared the stack; run --skip-build once the wasm files are in the repo root"
     return
   fi
+  # Here rather than in --prepare, which would fetch a new test app pin but
+  # never install it.
+  fetch_test_app
   write_install_args
   write_fe_install_args
   install_canisters

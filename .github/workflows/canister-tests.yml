@@ -16,6 +16,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The nextest that builds the canister test archive and the one that runs it
+  # must agree.
+  NEXTEST_VERSION: "0.9.152"
+
 jobs:
   #####################
   # The docker builds #
@@ -258,12 +263,8 @@ jobs:
           producer-prefixes: build-test-frontend-assets
           path: dist
 
-      # Cargo does not know the crate embeds dist, so it would keep the build
-      # above, with its empty dist, unless the crate's source looks changed.
       - name: Build frontend canister
-        run: |
-          touch src/internet_identity_frontend/src/main.rs
-          ./scripts/build --frontend-canister
+        run: ./scripts/build --frontend-canister
 
       - uses: actions/upload-artifact@v4
         with:
@@ -309,7 +310,10 @@ jobs:
       # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
       # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
       POCKET_IC_VERSION: "16.1.0"
-      NEXTEST_VERSION: "0.9.152"
+      POCKET_IC_LINUX_SHA256: 131219d90dcf9bf6f3ed8ee02d8f55504ea24a6db382f5680675b7bd6b7ed3bf
+      POCKET_IC_MACOS_SHA256: 9ae843fbb7ae6c6eb30137671c8629a80ef53b3a3652eb85b344847ac39f9fcd
+      NEXTEST_LINUX_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+      NEXTEST_MACOS_SHA256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
     steps:
       - uses: actions/checkout@v4
 
@@ -318,8 +322,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Downloads $1 to $2 and checks it against the SHA-256 digest $3.
           download() {
             curl --fail --retry 5 --retry-all-errors -sSL "$1" -o "$2"
+            echo "$3  $2" | sha256sum --check --strict -
           }
           mkdir -p test-tools
 
@@ -335,17 +341,21 @@ jobs:
             case "$platform" in
               linux)
                 pocket_ic_asset=pocket-ic-x86_64-linux.gz
+                pocket_ic_sha256="$POCKET_IC_LINUX_SHA256"
                 nextest_asset="cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+                nextest_sha256="$NEXTEST_LINUX_SHA256"
                 ;;
               macos)
                 pocket_ic_asset=pocket-ic-arm64-darwin.gz
+                pocket_ic_sha256="$POCKET_IC_MACOS_SHA256"
                 nextest_asset="cargo-nextest-$NEXTEST_VERSION-universal-apple-darwin.tar.gz"
+                nextest_sha256="$NEXTEST_MACOS_SHA256"
                 ;;
             esac
-            download "$pocket_ic_url/$pocket_ic_asset" "$platform_dir/pocket-ic.gz"
+            download "$pocket_ic_url/$pocket_ic_asset" "$platform_dir/pocket-ic.gz" "$pocket_ic_sha256"
             gzip -d "$platform_dir/pocket-ic.gz"
             chmod +x "$platform_dir/pocket-ic"
-            download "$nextest_url/$nextest_asset" "$platform_dir/nextest.tar.gz"
+            download "$nextest_url/$nextest_asset" "$platform_dir/nextest.tar.gz" "$nextest_sha256"
             tar -xzf "$platform_dir/nextest.tar.gz" -C "$platform_dir"
             rm "$platform_dir/nextest.tar.gz"
             tar -czf "test-tools/canister-$platform.tar.gz" -C "$platform_dir" pocket-ic cargo-nextest
@@ -447,7 +457,7 @@ jobs:
         id: cache-test-archive
         with:
           path: /tmp/test-archive
-          key: ${{ runner.os }}-rust-test-archive-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-test-archive-nextest-${{ env.NEXTEST_VERSION }}-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
 
       - uses: ./.github/actions/bootstrap
         if: steps.cache-test-archive.outputs.cache-hit != 'true'
@@ -463,7 +473,7 @@ jobs:
       - name: Install nextest
         if: steps.cache-test-archive.outputs.cache-hit != 'true'
         run: |
-          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}  | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
+          curl --fail --retry 5 --retry-all-errors -LsS "https://get.nexte.st/$NEXTEST_VERSION/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}" | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
 
       # Rustup only installs cargo on the first call, so we use a dedicated step to get a good idea of how
       # time is spent in each step separately

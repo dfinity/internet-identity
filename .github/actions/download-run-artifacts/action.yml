@@ -1,12 +1,12 @@
 name: "download-run-artifacts"
 description: >
   Wait until this workflow run has uploaded every named artifact, then extract
-  each into `path`. A job can then set itself up while the jobs
-  it depends on are still running, instead of starting only once they finish.
-  Fails as soon as a job whose name starts with one of `producer-prefixes`
-  fails or is cancelled, and after `timeout-seconds`. Each download is retried
-  when it stalls, which actions/download-artifact does now and then for
-  minutes after the files are already on disk.
+  each into `path`. A job can then set itself up while the jobs it depends on
+  are still running, instead of starting only once they finish. Fails as soon
+  as a job whose name starts with one of `producer-prefixes` fails or is
+  cancelled, and after `timeout-seconds`. Each download is retried when it
+  stalls, which actions/download-artifact does now and then for minutes after
+  the files are already on disk.
 inputs:
   names:
     description: Space-separated names of the artifacts to download.
@@ -36,7 +36,9 @@ runs:
         RUN_ATTEMPT: ${{ github.run_attempt }}
       run: |
         set -euo pipefail
-        poll_interval_seconds=5
+        # A hundred jobs wait at once, and they share the repository's API rate
+        # limit, so they poll every 10s with full pages.
+        poll_interval_seconds=10
         # The GitHub API now and then answers a poll with a truncated response.
         max_consecutive_poll_errors=5
         download_timeout_seconds=60
@@ -45,20 +47,19 @@ runs:
 
         deadline=$((SECONDS + TIMEOUT_SECONDS))
         consecutive_poll_errors=0
+        poll_failed() {
+          consecutive_poll_errors=$((consecutive_poll_errors + 1))
+          if [ "$consecutive_poll_errors" -ge "$max_consecutive_poll_errors" ]; then
+            echo "::error::Polling the run failed $consecutive_poll_errors times in a row"
+            exit 1
+          fi
+          sleep "$poll_interval_seconds"
+        }
         while true; do
-          if ! uploaded=$(gh api --paginate "$run_url/artifacts" --jq '.artifacts[].name') ||
-            ! unsuccessful_jobs=$(gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs" \
-              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name'); then
-            consecutive_poll_errors=$((consecutive_poll_errors + 1))
-            if [ "$consecutive_poll_errors" -ge "$max_consecutive_poll_errors" ]; then
-              echo "::error::Polling the run failed $consecutive_poll_errors times in a row"
-              exit 1
-            fi
-            sleep "$poll_interval_seconds"
+          if ! uploaded=$(gh api --paginate "$run_url/artifacts?per_page=100" --jq '.artifacts[].name'); then
+            poll_failed
             continue
           fi
-          consecutive_poll_errors=0
-
           missing=()
           for name in $ARTIFACT_NAMES; do
             grep -qxF "$name" <<<"$uploaded" || missing+=("$name")
@@ -68,6 +69,12 @@ runs:
             break
           fi
 
+          if ! unsuccessful_jobs=$(gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name'); then
+            poll_failed
+            continue
+          fi
+          consecutive_poll_errors=0
           failed_producers=()
           while IFS= read -r job_name; do
             for prefix in $PRODUCER_PREFIXES; do
@@ -86,12 +93,27 @@ runs:
           sleep "$poll_interval_seconds"
         done
 
+        # Runs the command after the timeout in a child and kills it once the
+        # timeout passes, exiting with the child's status, or 124 on a timeout.
+        # A parent does the killing because gh, a Go program, ignores the
+        # SIGALRM an `alarm` before `exec` would send it. macOS runners have
+        # no `timeout`.
+        run_with_timeout() {
+          perl -e '
+            my $timeout = shift;
+            my $pid = fork() // die "fork: $!";
+            if ($pid == 0) { exec @ARGV or die "exec: $!" }
+            local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 124 };
+            alarm $timeout;
+            waitpid($pid, 0);
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+          ' "$download_timeout_seconds" "$@"
+        }
+
         for name in $ARTIFACT_NAMES; do
           for ((attempt = 1; ; attempt++)); do
             download_dir=$(mktemp -d)
-            # perl's alarm kills the download once it stalls: macOS runners
-            # have no `timeout`.
-            if perl -e 'alarm shift; exec @ARGV' "$download_timeout_seconds" gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
+            if run_with_timeout gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
               mkdir -p "$DESTINATION"
               cp -R "$download_dir"/. "$DESTINATION"
               echo "Downloaded $name"
