@@ -8,10 +8,24 @@ runs:
       id: read-node-version
       run: echo "version=$(cat .node-version)" >> "$GITHUB_OUTPUT"
 
+    # Downloaded directly rather than through wasm-pack's installer, which tries
+    # once: GitHub refuses some release downloads when many jobs run at once.
     - name: Install wasm-pack
       shell: bash
+      env:
+        WASM_PACK_VERSION: "0.13.1"
+        WASM_PACK_SHA256: c539d91ccab2591a7e975bcf82c82e1911b03335c80aa83d67ad25ed2ad06539
       run: |
-        curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        set -euo pipefail
+        archive_name="wasm-pack-v$WASM_PACK_VERSION-x86_64-unknown-linux-musl"
+        download_dir=$(mktemp -d)
+        curl --fail --retry 5 --retry-all-errors -sSL \
+          "https://github.com/rustwasm/wasm-pack/releases/download/v$WASM_PACK_VERSION/$archive_name.tar.gz" \
+          -o "$download_dir/wasm-pack.tar.gz"
+        echo "$WASM_PACK_SHA256  $download_dir/wasm-pack.tar.gz" | sha256sum --check --strict -
+        tar -xzf "$download_dir/wasm-pack.tar.gz" -C "$download_dir"
+        mkdir -p "$HOME/.cargo/bin"
+        install "$download_dir/$archive_name/wasm-pack" "$HOME/.cargo/bin/wasm-pack"
         cargo --version
         wasm-pack --version
 
