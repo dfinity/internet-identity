@@ -18,8 +18,10 @@ concurrency:
 
 env:
   # The nextest that builds the canister test archive and the one that runs it
-  # must agree.
+  # must agree. The digests are those of its Linux and macOS release archives.
   NEXTEST_VERSION: "0.9.152"
+  NEXTEST_LINUX_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+  NEXTEST_MACOS_SHA256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
 
 jobs:
   #####################
@@ -92,6 +94,9 @@ jobs:
           path: internet_identity_backend.wasm.gz
 
   docker-build-archive:
+    # NOTE: the display name must contain the asset filename so that the release
+    # action can map assets to job IDs (see .github/actions/release/run.sh).
+    name: docker-build-archive (archive.wasm.gz)
     runs-on: ubuntu-latest
     needs: docker-build-base
     steps:
@@ -164,6 +169,9 @@ jobs:
   # cached toolchains and dependencies so the tests start sooner. The docker
   # builds above produce the release wasm from the same sources.
   build-test-wasm:
+    # No asset filenames in the name, which would make the release action take
+    # this job for the docker one that built the asset.
+    name: build-test-wasm (${{ matrix.canisters }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -312,8 +320,6 @@ jobs:
       POCKET_IC_VERSION: "16.1.0"
       POCKET_IC_LINUX_SHA256: 131219d90dcf9bf6f3ed8ee02d8f55504ea24a6db382f5680675b7bd6b7ed3bf
       POCKET_IC_MACOS_SHA256: 9ae843fbb7ae6c6eb30137671c8629a80ef53b3a3652eb85b344847ac39f9fcd
-      NEXTEST_LINUX_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
-      NEXTEST_MACOS_SHA256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
     steps:
       - uses: actions/checkout@v4
 
@@ -446,6 +452,8 @@ jobs:
     needs: canister-tests-needed
     if: needs.canister-tests-needed.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -475,8 +483,17 @@ jobs:
 
       - name: Install nextest
         if: steps.cache-test-archive.outputs.cache-hit != 'true'
+        env:
+          NEXTEST_ASSET: ${{ matrix.os == 'macos-latest' && 'universal-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+          NEXTEST_SHA256: ${{ matrix.os == 'macos-latest' && env.NEXTEST_MACOS_SHA256 || env.NEXTEST_LINUX_SHA256 }}
         run: |
-          curl --fail --retry 5 --retry-all-errors -LsS "https://get.nexte.st/$NEXTEST_VERSION/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}" | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
+          set -euo pipefail
+          download_dir=$(mktemp -d)
+          curl --fail --retry 5 --retry-all-errors -sSL \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-$NEXTEST_ASSET.tar.gz" \
+            -o "$download_dir/nextest.tar.gz"
+          echo "$NEXTEST_SHA256  $download_dir/nextest.tar.gz" | shasum -a 256 --check --strict -
+          tar -xzf "$download_dir/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
 
       # Rustup only installs cargo on the first call, so we use a dedicated step to get a good idea of how
       # time is spent in each step separately
