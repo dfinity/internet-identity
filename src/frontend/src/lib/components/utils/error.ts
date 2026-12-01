@@ -65,11 +65,13 @@ export const handleError = (error: unknown) => {
       action: {
         label: t`Copy details`,
         onClick: () => {
-          void navigator.clipboard.writeText(diagnosticDetails).catch(() => {
-            // Best-effort copy for a support report; the details are also in
-            // the console, so there's nothing to recover if the clipboard
-            // write is blocked or unavailable.
-          });
+          // Best-effort copy for a support report; the details are also in the
+          // console. Running the write inside a promise lets the one handler
+          // swallow both a rejected clipboard and a synchronous throw when the
+          // Clipboard API is unavailable (e.g. an insecure context).
+          void Promise.resolve()
+            .then(() => navigator.clipboard.writeText(diagnosticDetails))
+            .catch(() => {});
         },
       },
     });
