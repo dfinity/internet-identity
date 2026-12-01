@@ -568,17 +568,19 @@ jobs:
       - name: "Fetch test app"
         uses: ./.github/actions/fetch-test-app
 
-      # Without locations, Playwright would run every test of the project.
+      # Starts what needs no wasm (the test OpenID providers, the icp network,
+      # empty canisters) while the wasm builds.
+      - name: Prepare e2e stacks
+        run: scripts/dev-e2e-setup --prepare
+
+      # Listing the tests reads the canister ids, so it follows the canisters'
+      # creation. Without locations, Playwright would run every test of the
+      # project.
       - name: Pick this shard's tests
         env:
           DEVICE: ${{ matrix.device }}
           SHARD: ${{ matrix.shard }}
         run: scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}" > "$RUNNER_TEMP/shard-locations"
-
-      # Starts what needs no wasm (the test OpenID providers, the icp network,
-      # empty canisters) while the wasm builds.
-      - name: Prepare e2e stacks
-        run: scripts/dev-e2e-setup --prepare
 
       - uses: ./.github/actions/download-run-artifacts
         with:

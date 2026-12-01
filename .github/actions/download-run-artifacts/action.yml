@@ -37,13 +37,28 @@ runs:
       run: |
         set -euo pipefail
         poll_interval_seconds=5
+        # The GitHub API now and then answers a poll with a truncated response.
+        max_consecutive_poll_errors=5
         download_timeout_seconds=60
         download_attempts=3
         run_url="repos/$REPOSITORY/actions/runs/$RUN_ID"
 
         deadline=$((SECONDS + TIMEOUT_SECONDS))
+        consecutive_poll_errors=0
         while true; do
-          uploaded=$(gh api --paginate "$run_url/artifacts" --jq '.artifacts[].name')
+          if ! uploaded=$(gh api --paginate "$run_url/artifacts" --jq '.artifacts[].name') ||
+            ! unsuccessful_jobs=$(gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name'); then
+            consecutive_poll_errors=$((consecutive_poll_errors + 1))
+            if [ "$consecutive_poll_errors" -ge "$max_consecutive_poll_errors" ]; then
+              echo "::error::Polling the run failed $consecutive_poll_errors times in a row"
+              exit 1
+            fi
+            sleep "$poll_interval_seconds"
+            continue
+          fi
+          consecutive_poll_errors=0
+
           missing=()
           for name in $ARTIFACT_NAMES; do
             grep -qxF "$name" <<<"$uploaded" || missing+=("$name")
@@ -53,8 +68,6 @@ runs:
             break
           fi
 
-          unsuccessful_jobs=$(gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name')
           failed_producers=()
           while IFS= read -r job_name; do
             for prefix in $PRODUCER_PREFIXES; do
