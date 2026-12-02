@@ -1,0 +1,34 @@
+name: "install-node"
+description: >
+  Install the node version in .node-version on a Linux x64 runner, checked
+  against nodejs.org's published SHA-256 sums, and restore npm's download
+  cache. actions/setup-node copies a node it downloads into the runner's tool
+  cache, which takes up to 15s for a version the runner image lacks.
+runs:
+  using: "composite"
+  steps:
+    - name: Install node
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" != Linux ] || [ "$RUNNER_ARCH" != X64 ]; then
+          echo "::error::install-node supports Linux x64 runners only, not $RUNNER_OS $RUNNER_ARCH"
+          exit 1
+        fi
+        node_version=$(tr -d '[:space:]' < .node-version)
+        dist_url="https://nodejs.org/dist/v$node_version"
+        archive="node-v$node_version-linux-x64.tar.gz"
+        download_dir=$(mktemp -d)
+        curl --fail --retry 5 --retry-all-errors -sSL "$dist_url/$archive" -o "$download_dir/$archive"
+        curl --fail --retry 5 --retry-all-errors -sSL "$dist_url/SHASUMS256.txt" -o "$download_dir/SHASUMS256.txt"
+        (cd "$download_dir" && grep " $archive\$" SHASUMS256.txt | sha256sum --check --strict -)
+        install_dir="$RUNNER_TEMP/node-v$node_version"
+        mkdir -p "$install_dir"
+        tar -xzf "$download_dir/$archive" -C "$install_dir" --strip-components 1
+        echo "$install_dir/bin" >> "$GITHUB_PATH"
+
+    - uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+        restore-keys: npm-${{ runner.os }}-

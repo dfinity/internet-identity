@@ -2035,6 +2035,18 @@ fn mcp_get_accounts(
     mcp::authorize_mcp_session()?.get_accounts(target_origin)
 }
 
+/// Public, unauthenticated: which of the requested MCP session principals hold
+/// a live session (see `mcp::filter_live_sessions`), so an MCP server can tell
+/// which of its sessions have ended.
+#[query]
+fn mcp_filter_live_sessions(
+    request: McpFilterLiveSessionsRequest,
+) -> Result<McpFilterLiveSessionsResponse, McpFilterLiveSessionsError> {
+    let McpFilterLiveSessionsRequest { session_principals } = request;
+    let live_sessions = mcp::filter_live_sessions(&session_principals, time())?;
+    Ok(McpFilterLiveSessionsResponse { live_sessions })
+}
+
 #[update]
 fn prepare_session_delegation(
     anchor_number: AnchorNumber,
