@@ -14,7 +14,7 @@ import { continueAs, listedBrowserRows, openSettings } from "./helpers";
  * browser can reach.
  */
 test.describe("using many apps and browsers", () => {
-  test("signing in from more browsers than the list holds drops the oldest", async ({
+  test("signing in from more browsers than the list holds drops the oldest @slow", async ({
     browser,
     openTestApp,
     identities,

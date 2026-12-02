@@ -14,10 +14,10 @@ use crate::v2_api::authn_method_test_helpers::{
 use candid::Principal;
 use canister_tests::{
     api::internet_identity::api_v2::{
-        create_account, get_mcp_registration_delegation, identity_info, mcp_get_accounts,
-        mcp_get_config, mcp_get_delegation, mcp_prepare_delegation, mcp_register_v2,
-        mcp_set_config, prepare_account_delegation, prepare_mcp_registration_delegation,
-        set_default_account, AccountDelegationParams,
+        create_account, get_mcp_registration_delegation, identity_info, mcp_filter_live_sessions,
+        mcp_filter_live_sessions_replicated, mcp_get_accounts, mcp_get_config, mcp_get_delegation,
+        mcp_prepare_delegation, mcp_register_v2, mcp_set_config, prepare_account_delegation,
+        prepare_mcp_registration_delegation, set_default_account, AccountDelegationParams,
     },
     flows,
     framework::{
@@ -27,8 +27,9 @@ use canister_tests::{
     },
 };
 use internet_identity_interface::internet_identity::types::{
-    AccountDelegationError, AnchorNumber, InternetIdentityInit, McpConfig, McpPrepareDelegation,
-    Permissions,
+    AccountDelegationError, AnchorNumber, InternetIdentityInit, McpConfig,
+    McpFilterLiveSessionsError, McpFilterLiveSessionsRequest, McpFilterLiveSessionsResponse,
+    McpLiveSession, McpPrepareDelegation, Permissions,
 };
 use pocket_ic::{PocketIc, RejectResponse};
 use pretty_assertions::assert_eq;
@@ -2598,5 +2599,306 @@ fn mcp_nonrevoking_config_write_keeps_inflight_registration() -> Result<(), Reje
     .unwrap()
     .expect("a non-revoking config rewrite must keep the in-flight registration redeemable");
 
+    Ok(())
+}
+
+/// Look up `session_principals` with `mcp_filter_live_sessions` as `sender`,
+/// expecting the call to succeed.
+fn filter_live_sessions(
+    env: &PocketIc,
+    canister_id: Principal,
+    sender: Principal,
+    session_principals: Vec<Principal>,
+) -> Vec<McpLiveSession> {
+    mcp_filter_live_sessions(
+        env,
+        canister_id,
+        sender,
+        McpFilterLiveSessionsRequest { session_principals },
+    )
+    .unwrap()
+    .unwrap()
+    .live_sessions
+}
+
+/// A live session is reported with its grant's expiration, both for an identity
+/// on the deployment's official connector (its default config, which names no
+/// server URL) and for one trusting a server of its own. A principal holding no
+/// session is left out, the answer follows the request order, and a repeated
+/// principal is reported once.
+#[test]
+fn mcp_filter_live_sessions_reports_live_sessions_with_their_grant_expiry(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_with_official_mcp(&env);
+    // Anchor 1 keeps the official connector it was registered with.
+    let anchor_1 = flows::register_anchor(&env, canister_id);
+    let anchor_2 = flows::register_anchor_with(&env, canister_id, principal_2(), &device_data_2());
+    trust_mcp_server(&env, canister_id, principal_2(), anchor_2);
+    assert_eq!(
+        mcp_get_config(&env, canister_id, principal_1(), anchor_1).unwrap(),
+        Some(McpConfig {
+            enabled: true,
+            url: None,
+        })
+    );
+    let (session_1, expiration_1) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor_1,
+        &ByteBuf::from("session key of anchor 1"),
+        GRANT_TTL_NS,
+    );
+    let (session_2, expiration_2) = register_session(
+        &env,
+        canister_id,
+        principal_2(),
+        anchor_2,
+        &ByteBuf::from("session key of anchor 2"),
+        GRANT_MIN_TTL_NS,
+    );
+    let never_registered = Principal::self_authenticating(b"never registered session key");
+
+    let live_sessions = filter_live_sessions(
+        &env,
+        canister_id,
+        Principal::anonymous(),
+        vec![session_2, never_registered, session_1, session_2],
+    );
+
+    assert_eq!(
+        live_sessions,
+        vec![
+            McpLiveSession {
+                session_principal: session_2,
+                expiration: expiration_2,
+            },
+            McpLiveSession {
+                session_principal: session_1,
+                expiration: expiration_1,
+            },
+        ]
+    );
+    Ok(())
+}
+
+/// A session stops being live the moment it can no longer call the
+/// server-facing methods: when the identity registers a new session in its
+/// place, when its grant expires, when the identity disables MCP, and when it
+/// switches to another trusted server.
+#[test]
+fn mcp_filter_live_sessions_leaves_out_ended_sessions() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_with_mcp(&env);
+    let anchor_1 = flows::register_anchor(&env, canister_id);
+    let anchor_2 = flows::register_anchor_with(&env, canister_id, principal_2(), &device_data_2());
+    trust_mcp_server(&env, canister_id, principal_1(), anchor_1);
+    trust_mcp_server(&env, canister_id, principal_2(), anchor_2);
+    let (replaced, _) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor_1,
+        &ByteBuf::from("replaced session key"),
+        GRANT_TTL_NS,
+    );
+    let (expiring, _) = register_session(
+        &env,
+        canister_id,
+        principal_2(),
+        anchor_2,
+        &ByteBuf::from("expiring session key"),
+        GRANT_MIN_TTL_NS,
+    );
+    assert_eq!(
+        filter_live_sessions(
+            &env,
+            canister_id,
+            Principal::anonymous(),
+            vec![replaced, expiring]
+        )
+        .len(),
+        2
+    );
+
+    // Anchor 1 replaces its session; anchor 2's 10-minute grant runs out.
+    let (replacement, _) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor_1,
+        &ByteBuf::from("replacement session key"),
+        GRANT_TTL_NS,
+    );
+    env.advance_time(Duration::from_secs(11 * 60));
+    // Queries read the certified time of the last executed round, so tick once
+    // for the query below to see the advanced clock.
+    env.tick();
+    let live_sessions = filter_live_sessions(
+        &env,
+        canister_id,
+        Principal::anonymous(),
+        vec![replaced, expiring, replacement],
+    );
+    assert_eq!(
+        live_sessions
+            .iter()
+            .map(|live_session| live_session.session_principal)
+            .collect::<Vec<Principal>>(),
+        vec![replacement]
+    );
+
+    // Disabling MCP ends anchor 1's session.
+    mcp_set_config(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor_1,
+        McpConfig {
+            enabled: false,
+            url: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        filter_live_sessions(&env, canister_id, Principal::anonymous(), vec![replacement]),
+        vec![]
+    );
+
+    // Switching to another trusted server ends anchor 2's fresh session.
+    let (switched_away, _) = register_session(
+        &env,
+        canister_id,
+        principal_2(),
+        anchor_2,
+        &ByteBuf::from("session key before the server switch"),
+        GRANT_TTL_NS,
+    );
+    mcp_set_config(
+        &env,
+        canister_id,
+        principal_2(),
+        anchor_2,
+        McpConfig {
+            enabled: true,
+            url: Some("https://other-mcp.example.com/mcp".to_string()),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        filter_live_sessions(
+            &env,
+            canister_id,
+            Principal::anonymous(),
+            vec![switched_away]
+        ),
+        vec![]
+    );
+    Ok(())
+}
+
+/// The method is public: the anonymous principal, the identity itself, a
+/// session principal and any other caller all get the same answer, and an
+/// update call (the subnet's agreed state) answers the same as the query.
+#[test]
+fn mcp_filter_live_sessions_answers_every_caller_alike() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_with_mcp(&env);
+    let anchor = flows::register_anchor(&env, canister_id);
+    trust_mcp_server(&env, canister_id, principal_1(), anchor);
+    let (replaced, _) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor,
+        &ByteBuf::from("replaced session key"),
+        GRANT_TTL_NS,
+    );
+    let (live, expiration) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor,
+        &ByteBuf::from("live session key"),
+        GRANT_TTL_NS,
+    );
+    let request = McpFilterLiveSessionsRequest {
+        session_principals: vec![replaced, live],
+    };
+    let expected = Ok(McpFilterLiveSessionsResponse {
+        live_sessions: vec![McpLiveSession {
+            session_principal: live,
+            expiration,
+        }],
+    });
+
+    for sender in [Principal::anonymous(), principal_1(), live, principal_2()] {
+        assert_eq!(
+            mcp_filter_live_sessions(&env, canister_id, sender, request.clone())?,
+            expected,
+            "query as {sender}"
+        );
+        assert_eq!(
+            mcp_filter_live_sessions_replicated(&env, canister_id, sender, request.clone())?,
+            expected,
+            "update call as {sender}"
+        );
+    }
+    Ok(())
+}
+
+/// One call looks up at most 1000 session principals; a longer request is
+/// refused as a whole, naming the limit.
+#[test]
+fn mcp_filter_live_sessions_looks_up_at_most_1000_principals() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_with_mcp(&env);
+    let anchor = flows::register_anchor(&env, canister_id);
+    trust_mcp_server(&env, canister_id, principal_1(), anchor);
+    let (live, _) = register_session(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor,
+        &ByteBuf::from("live session key"),
+        GRANT_TTL_NS,
+    );
+    let session_principals = |count: u64| -> Vec<Principal> {
+        let mut principals: Vec<Principal> = (1..count)
+            .map(|index| Principal::self_authenticating(index.to_be_bytes()))
+            .collect();
+        principals.push(live);
+        principals
+    };
+
+    let at_limit = filter_live_sessions(
+        &env,
+        canister_id,
+        Principal::anonymous(),
+        session_principals(1000),
+    );
+    assert_eq!(
+        at_limit
+            .iter()
+            .map(|live_session| live_session.session_principal)
+            .collect::<Vec<Principal>>(),
+        vec![live]
+    );
+
+    let over_limit = mcp_filter_live_sessions(
+        &env,
+        canister_id,
+        Principal::anonymous(),
+        McpFilterLiveSessionsRequest {
+            session_principals: session_principals(1001),
+        },
+    )?;
+    assert_eq!(
+        over_limit,
+        Err(McpFilterLiveSessionsError::TooManySessions { limit: 1000 })
+    );
     Ok(())
 }
