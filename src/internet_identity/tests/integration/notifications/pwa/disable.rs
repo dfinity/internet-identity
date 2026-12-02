@@ -191,10 +191,14 @@ fn should_refuse_to_disable_while_notifications_are_disabled() -> Result<(), Rej
 // ---- Disabling ----
 
 #[test]
-fn should_answer_ok_and_leave_the_browser_woken_where_nothing_is_subscribed(
-) -> Result<(), RejectResponse> {
+fn should_answer_ok_and_mute_the_browser_where_nothing_is_subscribed() -> Result<(), RejectResponse>
+{
     let env = env();
     let (canister_id, _, account_session) = install_signed_in(&env, None, None);
+    assert_eq!(
+        deliver(&env, canister_id, account_session.account_principal, 1, 201),
+        vec![BROWSER_ENDPOINT.to_string()]
+    );
 
     assert_eq!(
         disable_as(&env, canister_id, session_of(&account_session))?,
@@ -202,8 +206,8 @@ fn should_answer_ok_and_leave_the_browser_woken_where_nothing_is_subscribed(
     );
 
     assert_eq!(
-        deliver(&env, canister_id, account_session.account_principal, 1, 201),
-        vec![BROWSER_ENDPOINT.to_string()]
+        send_refusal(&env, canister_id, account_session.account_principal, 2),
+        Some(NotAcceptedReason::NoChannel)
     );
     Ok(())
 }
@@ -259,6 +263,43 @@ fn should_send_nothing_to_a_disabled_linked_installed_app_or_to_safari() {
     );
 
     assert_eq!(answer_outcalls(&env, 201), Vec::<String>::new());
+}
+
+#[test]
+fn should_send_nothing_to_safari_once_a_linked_installed_app_disables_before_it_subscribed() {
+    let env = env();
+    let phone = linked_phone_with(&env, |_, _, _| {});
+    assert_eq!(
+        deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
+        vec![BROWSER_ENDPOINT.to_string()]
+    );
+    send_accepted(&env, phone.canister_id, phone.account_principal, 2, 201);
+
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert_eq!(answer_outcalls(&env, 201), Vec::<String>::new());
+}
+
+#[test]
+fn should_send_nothing_to_the_browser_sharing_an_installed_apps_entry_disabled_before_it_subscribed(
+) {
+    let env = env();
+    let phone = phone(&env);
+    assert!(
+        deliver(&env, phone.canister_id, phone.account_principal, 1, 201)
+            .contains(&BROWSER_ENDPOINT.to_string())
+    );
+    send_accepted(&env, phone.canister_id, phone.account_principal, 2, 201);
+
+    assert_eq!(
+        disable_as(&env, phone.canister_id, phone.safari_session).expect("disable rejected"),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert!(!answer_outcalls(&env, 201).contains(&BROWSER_ENDPOINT.to_string()));
 }
 
 #[test]

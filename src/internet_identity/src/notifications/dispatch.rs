@@ -1050,8 +1050,7 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
         );
         let state = match find_installed_app_delivery(browser, &route, now_ns) {
             Some(Wakes { subscription, .. }) => PathState::Wakes(subscription),
-            Some(Disabled { subscription }) => PathState::Disabled(Some(subscription)),
-            None if held_subscription.disabled_at_ns.is_some() => PathState::Disabled(None),
+            Some(Disabled { subscription }) => PathState::Disabled(subscription),
             None => continue,
         };
         installed_app_subscriptions.push(InstalledAppSubscription {
@@ -1295,15 +1294,20 @@ enum InstalledAppDelivery {
         relay_origin: String,
         target: DeliveryTarget,
     },
-    /// It could be woken at `subscription`, but its app disabled it: nothing is sent to it,
-    /// and the device it is on is not notified another way.
-    Disabled { subscription: ReadySubscription },
+    /// Its app disabled it: nothing is sent to it, and the device it is on is not notified
+    /// another way. `subscription` is where it could be woken, `None` where it holds no
+    /// subscription that can be woken: its app disabled it before it subscribed, or while
+    /// its subscription awaited its set.
+    Disabled {
+        subscription: Option<ReadySubscription>,
+    },
 }
 
-/// The entry's installed web app of the route's frontend, where it subscribed for the
+/// The entry's installed web app of the route's frontend, where its slot is held for the
 /// recipient account, and whether it is woken or its app disabled it. A disabled one is
-/// found whatever its sessions; one that is woken needs a session of that account on this
-/// entry that stays live past [`PWA_SESSION_MARGIN_NS`].
+/// found whatever its sessions and whether or not it holds a subscription that can be
+/// woken; one that is woken needs a ready subscription and a session of that account on
+/// this entry that stays live past [`PWA_SESSION_MARGIN_NS`].
 fn find_installed_app_delivery(
     browser: &Browser,
     route: &PwaRoute,
@@ -1317,10 +1321,11 @@ fn find_installed_app_delivery(
     }
     let subscription = held_subscription
         .subscription
-        .and_then(WebPushSubscription::into_ready)?;
+        .and_then(WebPushSubscription::into_ready);
     if held_subscription.disabled_at_ns.is_some() {
         return Some(InstalledAppDelivery::Disabled { subscription });
     }
+    let subscription = subscription?;
     if browser.session_count == 0 {
         return None;
     }
