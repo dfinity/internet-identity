@@ -307,7 +307,7 @@ test.describe("notifications on a Home Screen app", () => {
       },
     });
 
-    test("reach a second identity through the app the first one installed", async ({
+    test("reach a second identity through the app the first one installed @slow", async ({
       browser,
       context,
       page,
@@ -437,7 +437,7 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
-  test("come back after being turned off and on again", async ({
+  test("come back after being turned off and on again @slow", async ({
     browser,
     context,
     page,
@@ -577,7 +577,7 @@ test.describe("notifications on a Home Screen app", () => {
    * notify, and the steps were never offered. The press now asks the app to answer for
    * itself, and the steps are what is left when it does not.
    */
-  test("offer the install from sign-in once the app has been deleted", async ({
+  test("offer the install from sign-in once the app has been deleted @slow", async ({
     browser,
     context,
     testApp,
@@ -674,7 +674,7 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
-  test("keep the install steps up until a new app delivers", async ({
+  test("keep the install steps up until a new app delivers @slow", async ({
     browser,
     context,
     testApp,
