@@ -42,22 +42,19 @@ jobs:
           set -euo pipefail
           dapps_json=src/frontend/src/lib/legacy/flows/dappsExplorer/dapps.json
           icons_dir=src/frontend/src/lib/icons
-          # jq runs in a command substitution so that its failure fails the
-          # step; inside a process substitution its exit status is discarded.
-          logos=$(jq -r '.[] | .logo' "$dapps_json")
-          if [ -z "$logos" ]
-          then
-            echo "No dapps found in $dapps_json"
-            exit 1
-          fi
-          while read -r logo
-          do
-            if [ ! -f "$icons_dir/$logo" ]
-            then
-              echo "Logo not found: $logo"
-              exit 1
-            fi
-          done <<<"$logos"
+
+          # dapps.ts looks a logo up by the name of a file in the icons
+          # directory, so jq compares each logo with those names as whole
+          # strings. A logo that only leads to a file (padded with spaces,
+          # behind a path, split over lines) is not a match.
+          find "$icons_dir" -maxdepth 1 -type f | jq --raw-input --null-input \
+            --arg icons_dir "$icons_dir" --slurpfile dapps "$dapps_json" '
+            [inputs | ltrimstr($icons_dir + "/")] as $icon_names
+            | $dapps[0]
+            | if length == 0 then error("No dapps found") else . end
+            | map(.logo) - $icon_names
+            | if length > 0 then error("Logos not found: \(tojson)") else empty end
+          '
       - name: Commit type interfaces
         uses: EndBug/add-and-commit@v9
         # Push only fires on `main` now, so this is inert. Preserved for
