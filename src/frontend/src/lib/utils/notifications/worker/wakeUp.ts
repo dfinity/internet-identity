@@ -558,9 +558,9 @@ const sweepScreen = async (
 
 /**
  * The copies a wake-up read off the screen, less the ones it has closed. Where
- * `isLastKept`, one copy stays on screen even once its app has dismissed it:
- * Apple's WebKit holds a push that leaves nothing on screen against the worker, and the
- * app's own last notification serves the user better than the placeholder.
+ * `isLastKept`, one copy stays on screen even once its app has dismissed it, so a
+ * wake-up with nothing of its own to show has an app's notification to show again
+ * rather than the placeholder.
  */
 interface Screen {
   remaining: Set<Notification>;
@@ -581,8 +581,9 @@ const closeOnScreen = (screen: Screen, copy: Notification): void => {
   copy.close();
 };
 
-/** `userVisibleOnly`: a wake-up that leaves nothing on screen owes the user something.
- *  Our own stamp covers iOS before 17.0, which answered an empty array. */
+/** `userVisibleOnly`, on a browser that replaces by tag: a wake-up that leaves nothing
+ *  on screen and has shown nothing within the stamp of `shownRecently` owes the user
+ *  something. */
 const showPlaceholderWhereNothingStays = async (
   context: WakeUpContext,
   screen: Screen,
@@ -591,6 +592,36 @@ const showPlaceholderWhereNothingStays = async (
     return;
   }
   await showPlaceholder(context.registration);
+};
+
+/**
+ * On Apple's WebKit, for a wake-up with nothing of its own to show: once `sweeping`, the
+ * sweep of the screen, has settled, shows the copy `screen` keeps again, silently and
+ * under its own tag, or the placeholder where `screen` holds no copy. WebKit counts every
+ * push event that calls `showNotification` nowhere as silent, whatever is on screen,
+ * and removes all the origin's push subscriptions after three of them, a count it
+ * never resets.
+ */
+const showAgainWhatStays = async (
+  context: WakeUpContext,
+  screen: Screen,
+  sweeping: Promise<void>,
+): Promise<void> => {
+  await sweeping;
+  const keptCopy = [...screen.remaining].at(-1);
+  if (keptCopy === undefined) {
+    await showPlaceholder(context.registration);
+    return;
+  }
+  keptCopy.close();
+  await context.registration.showNotification(keptCopy.title, {
+    body: keptCopy.body,
+    icon: keptCopy.icon !== "" ? keptCopy.icon : undefined,
+    tag: keptCopy.tag,
+    data: keptCopy.data,
+    silent: true,
+  });
+  await recordShown();
 };
 
 /** Shows what the mint that missed its deadline led to, in place of the placeholder
@@ -640,8 +671,9 @@ const goneTextOf = async (
 /**
  * Puts the wake-up's own notification on screen as `own` says, given `goneText`, the
  * text {@link goneTextOf} found for it, `ownCopies`, the copies on screen under its
- * tag, and `screen`, the copies the wake-up has not closed. A `gone` notification
- * without `goneText` has had its copies closed already.
+ * tag, `screen`, the copies the wake-up has not closed, and `sweeping`, the sweep of the
+ * screen. A `gone` notification without `goneText` has had its copies closed already.
+ * On Apple's WebKit, every outcome calls `showNotification`.
  */
 const showOwnNotification = async (
   context: WakeUpContext,
@@ -649,6 +681,7 @@ const showOwnNotification = async (
   goneText: NotificationText | undefined,
   ownCopies: Notification[],
   screen: Screen,
+  sweeping: Promise<void>,
 ): Promise<void> => {
   // The placeholder an earlier wake-up showed carries a tag of its own.
   const placeholders = [...screen.remaining].filter(
@@ -679,11 +712,15 @@ const showOwnNotification = async (
         return;
       }
       if (!replacesByTag()) {
-        await showPlaceholderWhereNothingStays(context, screen);
+        await showAgainWhatStays(context, screen, sweeping);
       }
       return;
     case "unknown":
-      await showPlaceholderWhereNothingStays(context, screen);
+      if (replacesByTag()) {
+        await showPlaceholderWhereNothingStays(context, screen);
+        return;
+      }
+      await showAgainWhatStays(context, screen, sweeping);
       return;
   }
 };
@@ -696,8 +733,10 @@ const showOwnNotification = async (
  * whether they still need attention. Once the own notification is resolved, it is shown
  * or closed together with the copies the sweep has answered for by then. Answers that
  * arrive later close their copies as they come, and change nothing about the wake-up's
- * own notification. On Apple's WebKit, a wake-up that shows nothing never closes the
- * last copy on screen: of the copies it would close, one copy stays on screen.
+ * own notification. On Apple's WebKit, every wake-up calls `showNotification`. One
+ * with nothing of its own to show never closes the last copy on screen: of the copies
+ * it would close, one stays, and once the sweep has settled that copy is shown again
+ * silently, or the placeholder where the screen holds none.
  */
 export const onWakeUp = async (
   context: WakeUpContext,
@@ -719,17 +758,16 @@ export const onWakeUp = async (
 
   const dismissedEarly = new Set<Notification>();
   let decision: { ownTag?: string; screen: Screen } | undefined = undefined;
-  background.start(
-    sweepScreen(onScreen, (copy) => {
-      if (decision === undefined) {
-        dismissedEarly.add(copy);
-        return;
-      }
-      if (copy.tag !== decision.ownTag) {
-        closeOnScreen(decision.screen, copy);
-      }
-    }),
-  );
+  const sweeping = sweepScreen(onScreen, (copy) => {
+    if (decision === undefined) {
+      dismissedEarly.add(copy);
+      return;
+    }
+    if (copy.tag !== decision.ownTag) {
+      closeOnScreen(decision.screen, copy);
+    }
+  });
+  background.start(sweeping);
 
   const own = await resolving;
   const goneText = await goneTextOf(own);
@@ -751,7 +789,14 @@ export const onWakeUp = async (
       closeOnScreen(screen, copy);
     }
   }
-  await showOwnNotification(context, own, goneText, ownCopies, screen);
+  await showOwnNotification(
+    context,
+    own,
+    goneText,
+    ownCopies,
+    screen,
+    sweeping,
+  );
 
   await background.settled();
 };
