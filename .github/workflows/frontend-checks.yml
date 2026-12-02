@@ -43,13 +43,15 @@ jobs:
           dapps_json=src/frontend/src/lib/legacy/flows/dappsExplorer/dapps.json
           icons_dir=src/frontend/src/lib/icons
 
-          # dapps.ts looks a logo up by the name of a file in the icons
-          # directory, so jq compares each logo with those names as whole
-          # strings. A logo that only leads to a file (padded with spaces,
-          # behind a path, split over lines) is not a match.
-          find "$icons_dir" -maxdepth 1 -type f | jq --raw-input --null-input \
+          # dapps.ts looks a logo up by the name of a file that its glob
+          # loads from the icons directory, so jq compares each logo with
+          # those names as whole strings. A logo that only leads to a file
+          # (padded with spaces, behind a path, split over lines) is not a
+          # match. The glob skips dotfiles, and the names are separated by
+          # NUL because a file name can contain a newline.
+          find "$icons_dir" -maxdepth 1 -type f ! -name '.*' -print0 | jq --raw-input --slurp \
             --arg icons_dir "$icons_dir" --slurpfile dapps "$dapps_json" '
-            [inputs | ltrimstr($icons_dir + "/")] as $icon_names
+            (split("\u0000") | map(select(. != "") | ltrimstr($icons_dir + "/"))) as $icon_names
             | $dapps[0]
             | if length == 0 then error("No dapps found") else . end
             | map(.logo) - $icon_names
