@@ -990,17 +990,27 @@ pub(crate) fn routed_subscription<M: Memory + Clone>(
 pub(crate) struct InstalledAppSubscription {
     /// The hash of the origin of the frontend it was subscribed from.
     pub(crate) frontend_origin_hash: OriginSha256,
-    pub(crate) subscription: ReadySubscription,
     /// The principal of the account it delivers for.
     pub(crate) account_principal: Principal,
-    /// Whether the app disabled it, so nothing is sent to it.
-    pub(crate) is_disabled: bool,
+    pub(crate) state: PathState,
+}
+
+/// Whether a subscription on one of a device's notification paths is woken or its app
+/// disabled it.
+pub(crate) enum PathState {
+    /// It can be woken right now at this subscription.
+    Wakes(ReadySubscription),
+    /// Its app disabled it, so nothing is sent to it. It holds the subscription it could
+    /// be woken at, or `None` where it holds none that can be woken: its app disabled it
+    /// before it subscribed, or while its subscription awaited its set.
+    Disabled(Option<ReadySubscription>),
 }
 
 /// The subscriptions `browser`'s installed web apps of the app numbered
 /// `application_number`, one per frontend, can be woken at right now, and the ones the
-/// app disabled. Leaves out each one that is not disabled and whose account has no session
-/// on `browser` live past [`PWA_SESSION_MARGIN_NS`].
+/// app disabled, whether or not they hold a subscription that can be woken. Leaves out
+/// each one that is not disabled and whose account has no session on `browser` live past
+/// [`PWA_SESSION_MARGIN_NS`].
 pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor_number: AnchorNumber,
@@ -1038,17 +1048,16 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
             frontend_origin_hash,
             account_principal,
         );
-        let (subscription, is_disabled) = match find_installed_app_delivery(browser, &route, now_ns)
-        {
-            Some(Wakes { subscription, .. }) => (subscription, false),
-            Some(Disabled { subscription }) => (subscription, true),
+        let state = match find_installed_app_delivery(browser, &route, now_ns) {
+            Some(Wakes { subscription, .. }) => PathState::Wakes(subscription),
+            Some(Disabled { subscription }) => PathState::Disabled(Some(subscription)),
+            None if held_subscription.disabled_at_ns.is_some() => PathState::Disabled(None),
             None => continue,
         };
         installed_app_subscriptions.push(InstalledAppSubscription {
             frontend_origin_hash,
-            subscription,
             account_principal,
-            is_disabled,
+            state,
         });
     }
 

@@ -3,7 +3,7 @@
 //! on that device sees it on its installed apps path, where removing it unmutes the device.
 
 use super::same_device::{
-    installed_apps, linked_phone, path_status, phone, phone_with, probe,
+    installed_apps, linked_phone, linked_phone_with, path_status, phone, phone_with, probe,
     remove_unanswered_of_frontend, shared_entry_phone, Phone,
 };
 use super::*;
@@ -729,6 +729,46 @@ fn should_remove_the_disabled_installed_app_sharing_the_callers_entry_and_wake_i
     assert_eq!(
         deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
         vec![BROWSER_ENDPOINT.to_string()]
+    );
+}
+
+#[test]
+fn should_list_and_remove_a_linked_installed_app_disabled_before_it_subscribed() {
+    let env = env();
+    let phone = linked_phone_with(&env, |_, _, _| {});
+    assert_eq!(disabled_on_path(&env, &phone), Vec::<Option<bool>>::new());
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+    assert_eq!(disabled_on_path(&env, &phone), vec![Some(true)]);
+
+    remove_unanswered_of_frontend(&env, &phone, None);
+
+    assert_eq!(disabled_on_path(&env, &phone), Vec::<Option<bool>>::new());
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.pwa),
+        PwaWebPushSubscriptionStatus::NotSubscribed
+    );
+}
+
+#[test]
+fn should_list_and_remove_an_installed_app_sharing_the_callers_entry_disabled_before_it_subscribed()
+{
+    let env = env();
+    let phone = phone(&env);
+    assert_eq!(
+        disable_as(&env, phone.canister_id, phone.safari_session).expect("disable rejected"),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+    assert_eq!(disabled_on_path(&env, &phone), vec![Some(true)]);
+
+    remove_unanswered_of_frontend(&env, &phone, None);
+
+    assert_eq!(disabled_on_path(&env, &phone), Vec::<Option<bool>>::new());
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.safari_session),
+        PwaWebPushSubscriptionStatus::NotSubscribed
     );
 }
 

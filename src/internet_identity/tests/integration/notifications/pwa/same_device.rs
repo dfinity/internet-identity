@@ -52,7 +52,7 @@ pub(super) struct Phone {
     /// The installed web app's session.
     pub(super) pwa: Principal,
     /// Safari's session at [`APP`].
-    safari_session: Principal,
+    pub(super) safari_session: Principal,
 }
 
 pub(super) fn phone(env: &PocketIc) -> Phone {
