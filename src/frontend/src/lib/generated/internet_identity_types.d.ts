@@ -1853,6 +1853,33 @@ export type LookupByRegistrationIdError = { 'InvalidRegistrationId' : string };
  * origin.
  */
 export interface McpConfig { 'url' : [] | [string], 'enabled' : boolean }
+export type McpFilterLiveSessionsError = {
+    /**
+     * The request named more session principals than one call may look up.
+     */
+    'TooManySessions' : { 'limit' : bigint }
+  };
+export interface McpFilterLiveSessionsRequest {
+  /**
+   * The MCP session principals to look up: the self-authenticating principals
+   * of MCP servers' session keys. At most 1000.
+   */
+  'session_principals' : Array<Principal>,
+}
+export interface McpFilterLiveSessionsResponse {
+  /**
+   * The requested session principals that hold a live MCP session, in
+   * request order and without repeats.
+   */
+  'live_sessions' : Array<McpLiveSession>,
+}
+export interface McpLiveSession {
+  /**
+   * When the session's grant expires, in ns since the epoch.
+   */
+  'expiration' : Timestamp,
+  'session_principal' : Principal,
+}
 /**
  * Result of mcp_prepare_delegation. Carries the account_number the canister
  * used (the one named in the request, or the anchor's default account at
@@ -3133,13 +3160,18 @@ export interface _SERVICE {
   /**
    * Disables the subscription of the session's browser, account and frontend: nothing
    * is sent to it, and the device it is on is not notified another way. Already
-   * disabled or nothing subscribed is Ok. It stays disabled until a subscription is
-   * prepared or set again, or the user allows notifications on the device again.
+   * disabled is Ok. With nothing subscribed, the frontend is recorded as disabled for
+   * the session's account, so its status reads Disabled. It stays disabled until a
+   * subscription is prepared or set again, or the user allows notifications on the
+   * device again.
+   * Pending: II is fetching the app's alternative origins, which a frontend other than
+   * the app's own origin with nothing subscribed is checked against. Call again shortly.
    */
   'app_disable_pwa_webpush_subscription' : ActorMethod<
     [AppDisablePwaWebPushSubscriptionRequest],
     { 'Ok' : null } |
-      { 'Err' : AppDisablePwaWebPushSubscriptionError }
+      { 'Err' : AppDisablePwaWebPushSubscriptionError } |
+      { 'Pending' : null }
   >,
   'app_get_delegation' : ActorMethod<
     [AppGetDelegationRequest],
@@ -3796,6 +3828,22 @@ export interface _SERVICE {
   'lookup_device_key' : ActorMethod<
     [Uint8Array | number[]],
     [] | [DeviceKeyWithAnchor]
+  >,
+  /**
+   * Public: which of the given MCP session principals hold a live MCP session,
+   * one that can still call the server-facing mcp_* methods. A session stops
+   * being live when its grant expires, when the identity registers a new
+   * session (replacing it), or when the identity disables MCP or changes its
+   * trusted server. Lets an MCP server learn which of its sessions have
+   * ended. A principal that is not a live session is left out.
+   * Being a query, the reply is signed by a single node, which may lag
+   * behind or misreport. Before ending a session the reply left out, confirm
+   * by making the same call as an update call.
+   */
+  'mcp_filter_live_sessions' : ActorMethod<
+    [McpFilterLiveSessionsRequest],
+    { 'Ok' : McpFilterLiveSessionsResponse } |
+      { 'Err' : McpFilterLiveSessionsError }
   >,
   /**
    * Called by the MCP server (anchor recovered from caller()'s grant): list

@@ -1057,6 +1057,19 @@ export const idlFactory = ({ IDL }) => {
     'pubkey' : DeviceKey,
     'anchor_number' : UserNumber,
   });
+  const McpFilterLiveSessionsRequest = IDL.Record({
+    'session_principals' : IDL.Vec(IDL.Principal),
+  });
+  const McpLiveSession = IDL.Record({
+    'expiration' : Timestamp,
+    'session_principal' : IDL.Principal,
+  });
+  const McpFilterLiveSessionsResponse = IDL.Record({
+    'live_sessions' : IDL.Vec(McpLiveSession),
+  });
+  const McpFilterLiveSessionsError = IDL.Variant({
+    'TooManySessions' : IDL.Record({ 'limit' : IDL.Nat64 }),
+  });
   const McpPrepareDelegation = IDL.Record({
     'user_key' : UserKey,
     'account_number' : IDL.Opt(AccountNumber),
@@ -1402,6 +1415,7 @@ export const idlFactory = ({ IDL }) => {
           IDL.Variant({
             'Ok' : IDL.Null,
             'Err' : AppDisablePwaWebPushSubscriptionError,
+            'Pending' : IDL.Null,
           }),
         ],
         [],
@@ -1985,6 +1999,16 @@ export const idlFactory = ({ IDL }) => {
     'lookup_device_key' : IDL.Func(
         [IDL.Vec(IDL.Nat8)],
         [IDL.Opt(DeviceKeyWithAnchor)],
+        ['query'],
+      ),
+    'mcp_filter_live_sessions' : IDL.Func(
+        [McpFilterLiveSessionsRequest],
+        [
+          IDL.Variant({
+            'Ok' : McpFilterLiveSessionsResponse,
+            'Err' : McpFilterLiveSessionsError,
+          }),
+        ],
         ['query'],
       ),
     'mcp_get_accounts' : IDL.Func(

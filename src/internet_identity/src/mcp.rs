@@ -27,18 +27,22 @@
 //! replaces the previous grant through the config's forward pointer — and a
 //! session ends by expiry, by replacement, or by revocation: disabling MCP or
 //! changing the trusted server URL in the synced config deletes the grant in
-//! the same update message ([`set_mcp_config`]). Which app account the server
-//! acts as is chosen per call against the *target app* origin (discover them
-//! with [`get_accounts`]); issued per-app delegations are capped at 5 minutes
-//! and never outlive the grant.
+//! the same update message ([`set_mcp_config`]). Whether a session is still
+//! live can be looked up publicly by its principal ([`filter_live_sessions`]),
+//! so a server learns which of its sessions have ended. Which app account the
+//! server acts as is chosen per call against the *target app* origin (discover
+//! them with [`get_accounts`]); issued per-app delegations are capped at 5
+//! minutes and never outlive the grant.
 
 use candid::Principal;
 use ic_cdk::api::time;
 use ic_cdk::caller;
 use internet_identity_interface::internet_identity::types::{
-    AccountInfo, AccountNumber, AnchorNumber, FrontendHostname, McpConfig, McpPrepareDelegation,
-    McpRegistration, SessionKey, SignedDelegation, Timestamp,
+    AccountInfo, AccountNumber, AnchorNumber, FrontendHostname, McpConfig,
+    McpFilterLiveSessionsError, McpLiveSession, McpPrepareDelegation, McpRegistration, SessionKey,
+    SignedDelegation, Timestamp,
 };
+use std::collections::BTreeSet;
 
 use crate::{
     account_management,
@@ -81,6 +85,12 @@ pub(crate) const MCP_TRUSTED_URL_MAX_BYTES: usize = 2048;
 /// is the effective one.
 pub(crate) const MCP_GRANT_MIN_TTL_NS: u64 = 10 * 60 * 1_000_000_000;
 pub(crate) const MCP_GRANT_MAX_TTL_NS: u64 = 30 * 24 * 60 * 60 * 1_000_000_000;
+
+/// Most session principals one [`filter_live_sessions`] call looks up. Bounds
+/// the call's grant and config lookups, and its reply, while letting an MCP
+/// server check a thousand sessions per call — a few calls cover a server at
+/// its busiest.
+const MCP_FILTER_LIVE_SESSIONS_MAX_PRINCIPALS: u64 = 1_000;
 
 /// The official MCP connector this deployment ships, if any.
 pub(crate) fn official_url() -> Option<String> {
@@ -392,20 +402,77 @@ pub struct McpSession {
 /// grant.
 pub fn authorize_mcp_session() -> Result<McpSession, AccountDelegationError> {
     let caller = caller();
-    let grant = storage_borrow(|storage| storage.lookup_mcp_grant(caller))
+    let official = official_url();
+    let now = time();
+    let grant = storage_borrow(|storage| live_grant(storage, official.as_deref(), caller, now))
         .ok_or(AccountDelegationError::Unauthorized(caller))?;
-    if grant.expires_at_ns <= time() {
-        return Err(AccountDelegationError::Unauthorized(caller));
+    Ok(McpSession { grant })
+}
+
+/// The grant `session_principal` holds at `now`, if it is live: present in
+/// `storage`'s grant map, not past its expiry, and still its identity's current
+/// session under a trusted-server config, given the deployment's `official`
+/// connector URL. These are exactly the conditions [`authorize_mcp_session`]
+/// admits a caller on, so a session is live precisely when it can still call
+/// the server-facing `mcp_*` methods.
+fn live_grant(
+    storage: &Storage<DefaultMemoryImpl>,
+    official: Option<&str>,
+    session_principal: Principal,
+    now: Timestamp,
+) -> Option<StorableMcpGrant> {
+    let grant = storage.lookup_mcp_grant(session_principal)?;
+    if grant.expires_at_ns <= now {
+        return None;
     }
-    let config = storage_borrow(|storage| storage.read_mcp_config(grant.anchor_number));
+    let config = storage.read_mcp_config(grant.anchor_number);
     let is_current_session = config
         .session_principal
         .as_deref()
-        .is_some_and(|bytes| bytes == caller.as_slice());
-    if trusted_url(&config).is_none() || !is_current_session {
-        return Err(AccountDelegationError::Unauthorized(caller));
+        .is_some_and(|bytes| bytes == session_principal.as_slice());
+    let trusted_url = trusted_url_with(&config, official.map(str::to_owned));
+    if trusted_url.is_none() || !is_current_session {
+        return None;
     }
-    Ok(McpSession { grant })
+    Some(grant)
+}
+
+/// `mcp_filter_live_sessions`: the entries of `session_principals` that are
+/// live at `now` (see [`live_grant`]), each with its grant's expiry, in request
+/// order and without repeats. Public: it reveals only whether a principal the
+/// caller already knows holds a live session, never which identity it serves.
+/// An MCP server learns from it which of its sessions have ended. Refuses a
+/// request naming more than [`MCP_FILTER_LIVE_SESSIONS_MAX_PRINCIPALS`].
+pub fn filter_live_sessions(
+    session_principals: &[Principal],
+    now: Timestamp,
+) -> Result<Vec<McpLiveSession>, McpFilterLiveSessionsError> {
+    let principal_count = u64::try_from(session_principals.len()).unwrap_or(u64::MAX);
+    if principal_count > MCP_FILTER_LIVE_SESSIONS_MAX_PRINCIPALS {
+        return Err(McpFilterLiveSessionsError::TooManySessions {
+            limit: MCP_FILTER_LIVE_SESSIONS_MAX_PRINCIPALS,
+        });
+    }
+
+    let official = official_url();
+    let mut seen_principals: BTreeSet<Principal> = BTreeSet::new();
+    let mut live_sessions: Vec<McpLiveSession> = Vec::new();
+    storage_borrow(|storage| {
+        for &session_principal in session_principals {
+            if !seen_principals.insert(session_principal) {
+                continue;
+            }
+            let Some(grant) = live_grant(storage, official.as_deref(), session_principal, now)
+            else {
+                continue;
+            };
+            live_sessions.push(McpLiveSession {
+                session_principal,
+                expiration: grant.expires_at_ns,
+            });
+        }
+    });
+    Ok(live_sessions)
 }
 
 /// [`authorize_mcp_session`] for the update path: identical authorization, but

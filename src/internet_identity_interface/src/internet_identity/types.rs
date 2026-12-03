@@ -870,6 +870,35 @@ pub struct McpRegistrationV2 {
     pub permissions: Permissions,
 }
 
+/// Argument of `mcp_filter_live_sessions`: the MCP session principals (the
+/// self-authenticating principals of MCP servers' session keys) to look up.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpFilterLiveSessionsRequest {
+    pub session_principals: Vec<Principal>,
+}
+
+/// One MCP session `mcp_filter_live_sessions` found live: its session
+/// principal and the expiration (ns since epoch) of its grant.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpLiveSession {
+    pub session_principal: Principal,
+    pub expiration: Timestamp,
+}
+
+/// Result of `mcp_filter_live_sessions`: the requested session principals that
+/// hold a live MCP session grant.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpFilterLiveSessionsResponse {
+    pub live_sessions: Vec<McpLiveSession>,
+}
+
+/// Error of `mcp_filter_live_sessions`.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum McpFilterLiveSessionsError {
+    /// The request named more session principals than one call may look up.
+    TooManySessions { limit: u64 },
+}
+
 #[derive(CandidType, Debug, Deserialize)]
 pub enum AccountNameValidationError {
     NameTooLong,
@@ -1897,6 +1926,15 @@ pub struct AppDisablePwaWebPushSubscriptionRequest {
     /// The frontend of the session's app the installed web app is served from, where it
     /// is not the app's own origin: one the app lists among its alternative origins.
     pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// What `app_disable_pwa_webpush_subscription` answers: disabled, `Pending` where II is
+/// still fetching the app's alternative origins, or why it refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppDisablePwaWebPushSubscriptionResult {
+    Ok,
+    Pending,
+    Err(AppDisablePwaWebPushSubscriptionError),
 }
 
 /// Why `app_disable_pwa_webpush_subscription` refused.

@@ -1385,29 +1385,42 @@ fn app_set_pwa_webpush_subscription(
 }
 
 /// Disables the installed web app subscription of the calling session's identity, app,
-/// browser entry and account, at the frontend the request names.
+/// browser entry and account, at the frontend the request names. `Pending` while the
+/// app's alternative origins are fetched, where that frontend has nothing subscribed.
 #[update]
 fn app_disable_pwa_webpush_subscription(
     request: AppDisablePwaWebPushSubscriptionRequest,
-) -> Result<(), AppDisablePwaWebPushSubscriptionError> {
-    use pwa_subscription::DisablePwaSubscriptionError::*;
+) -> AppDisablePwaWebPushSubscriptionResult {
     use AppDisablePwaWebPushSubscriptionError::*;
 
     let now = time();
-    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
-    check_notifications_enabled(InternalCanisterError)?;
+    let Ok(session) = check_app_authorization(now) else {
+        return AppDisablePwaWebPushSubscriptionResult::Err(NoSuchSession);
+    };
+    if let Err(err) = check_notifications_enabled(InternalCanisterError) {
+        return AppDisablePwaWebPushSubscriptionResult::Err(err);
+    }
     let AppDisablePwaWebPushSubscriptionRequest { frontend_origin } = request;
-    let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
-        .map_err(InternalCanisterError)?;
-    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
-        .map_err(InternalCanisterError)?;
+    let frontend_origin = match pwa_subscription::validate_frontend_origin(frontend_origin) {
+        Ok(frontend_origin) => frontend_origin,
+        Err(reason) => {
+            return AppDisablePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+        }
+    };
+    match pwa_subscription::disable_pwa_subscription(&session, frontend_origin.as_ref(), now) {
+        Ok(()) => AppDisablePwaWebPushSubscriptionResult::Ok,
+        Err(err) => {
+            use pwa_subscription::DisablePwaSubscriptionError::*;
 
-    pwa_subscription::disable_pwa_subscription(holder, session.account_principal, now).map_err(
-        |err| match err {
-            FrontendNotListed => NoSuchFrontend,
-            Internal(reason) => InternalCanisterError(reason),
-        },
-    )
+            match err {
+                FrontendNotReadYet => AppDisablePwaWebPushSubscriptionResult::Pending,
+                FrontendNotListed => AppDisablePwaWebPushSubscriptionResult::Err(NoSuchFrontend),
+                Internal(reason) => {
+                    AppDisablePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+                }
+            }
+        }
+    }
 }
 
 /// Whether the calling session's browser entry is subscribed for the session's account at
@@ -2033,6 +2046,18 @@ fn mcp_get_accounts(
     target_origin: FrontendHostname,
 ) -> Result<Vec<AccountInfo>, AccountDelegationError> {
     mcp::authorize_mcp_session()?.get_accounts(target_origin)
+}
+
+/// Public, unauthenticated: which of the requested MCP session principals hold
+/// a live session (see `mcp::filter_live_sessions`), so an MCP server can tell
+/// which of its sessions have ended.
+#[query]
+fn mcp_filter_live_sessions(
+    request: McpFilterLiveSessionsRequest,
+) -> Result<McpFilterLiveSessionsResponse, McpFilterLiveSessionsError> {
+    let McpFilterLiveSessionsRequest { session_principals } = request;
+    let live_sessions = mcp::filter_live_sessions(&session_principals, time())?;
+    Ok(McpFilterLiveSessionsResponse { live_sessions })
 }
 
 #[update]
