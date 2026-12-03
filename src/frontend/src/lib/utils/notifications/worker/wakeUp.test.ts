@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Principal } from "@icp-sdk/core/principal";
 import { RejectError, type Identity } from "@icp-sdk/core/agent";
 import type { NotificationEvent } from "$lib/generated/internet_identity_types";
+import { dataOf, tagOf } from "$lib/utils/notifications/worker/notificationRef";
 
 const signing =
   vi.fn<() => Promise<{ identityNumber: bigint; identity: Identity }[]>>();
@@ -13,6 +14,7 @@ const fetchAppMetadata = vi.fn((): Promise<{ name?: string } | undefined> =>
   Promise.resolve(undefined),
 );
 const fetchAlternativeOrigins = vi.fn(() => Promise.resolve([] as string[]));
+const shownRecently = vi.fn(() => Promise.resolve(false));
 
 const createSync = vi.fn((_options: unknown) => ({}));
 
@@ -52,6 +54,10 @@ vi.mock("$lib/utils/notifications/worker/appNotifications", () => ({
   reportNotificationReceived: (call: unknown) =>
     reportNotificationReceived(call),
 }));
+vi.mock("$lib/utils/notifications/worker/recentlyShown", () => ({
+  recordShown: () => Promise.resolve(),
+  shownRecently: () => shownRecently(),
+}));
 vi.mock("$lib/utils/appMetadata", () => ({
   fetchAppMetadata: () => fetchAppMetadata(),
   logoAsDataUrl: () => Promise.resolve("data:image/webp;base64,AA=="),
@@ -72,6 +78,14 @@ vi.mock(
 
 const { onWakeUp } = await import("$lib/utils/notifications/worker/wakeUp");
 
+/** Replaces a notification under the same tag. */
+const CHROME_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/** Apple's WebKit, which shows a second notification under the same tag. */
+const IPHONE_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
+const userAgent = vi.spyOn(navigator, "userAgent", "get");
+
 const IDENTITY = BigInt(10_000);
 const ORIGIN = "https://app.example";
 const SENDER = Principal.fromText("un4fu-tqaaa-aaaab-qadjq-cai");
@@ -85,7 +99,8 @@ const notification = {
   event: [] as [] | [NotificationEvent],
 };
 
-/** A registration that remembers what is on screen, as the browser would. */
+/** A registration that remembers what is on screen, as the browser would: one that
+ *  replaces by tag where the agent is not Apple's WebKit. */
 const registration = () => {
   const shown: {
     title: string;
@@ -98,10 +113,18 @@ const registration = () => {
       const entry = {
         title,
         options,
-        close: () => {
+        close: vi.fn(() => {
           shown.splice(shown.indexOf(entry), 1);
-        },
+        }),
       };
+      if (navigator.userAgent === CHROME_AGENT) {
+        const replaced = shown.findIndex(
+          (existing) => existing.options.tag === options.tag,
+        );
+        if (replaced !== -1) {
+          shown.splice(replaced, 1);
+        }
+      }
       shown.push(entry);
       return Promise.resolve();
     }),
@@ -110,6 +133,9 @@ const registration = () => {
         shown
           .filter((entry) => tag === undefined || entry.options.tag === tag)
           .map((entry) => ({
+            title: entry.title,
+            body: entry.options.body ?? "",
+            icon: entry.options.icon ?? "",
             tag: entry.options.tag,
             data: entry.options.data,
             close: entry.close,
@@ -152,11 +178,16 @@ const NAMED = {
   inboxNotificationId: BigInt(3),
 };
 
+/** The tag the notification of {@link NAMED} is shown under. */
+const TAG = `${IDENTITY}|${ORIGIN}||${SENDER.toText()}|42`;
+
 /** An entry this storage can sign for, as `signingIdentities` answers them. */
 const signs = (identityNumber: bigint) => ({ identityNumber, identity });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  userAgent.mockReturnValue(CHROME_AGENT);
+  shownRecently.mockResolvedValue(false);
   signing.mockResolvedValue([signs(IDENTITY)]);
   loadPullIdentity.mockResolvedValue(identity);
   mintPullIdentity.mockResolvedValue(identity);
@@ -164,6 +195,7 @@ beforeEach(() => {
     title: "New message",
     body: "See you at six",
     url: `${ORIGIN}/chats/7`,
+    dismissed: false,
   });
 });
 
@@ -427,7 +459,462 @@ describe("onWakeUp", () => {
 
     expect(ii.removed).toHaveLength(1);
     expect(reportNotificationReceived).not.toHaveBeenCalled();
+    expect(shown.shown).toEqual([]);
+  });
+
+  it("on WebKit, shows the placeholder for content the app no longer serves", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    fetchNotificationContent.mockResolvedValue(undefined);
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(ii.removed).toHaveLength(1);
+    expect(reportNotificationReceived).not.toHaveBeenCalled();
     // Nothing of the app's, and something to satisfy `userVisibleOnly`.
+    expect(shown.shown.map((entry) => entry.title)).toEqual([
+      "Internet Identity",
+    ]);
+  });
+
+  it("takes content the app marks dismissed as a dismissal", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    fetchNotificationContent.mockResolvedValue({
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: true,
+    });
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(ii.removed).toHaveLength(1);
+    expect(reportNotificationReceived).not.toHaveBeenCalled();
+    expect(shown.shown).toEqual([]);
+  });
+
+  it("on WebKit, shows a notification the app marks dismissed again, silently", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    fetchAppMetadata.mockResolvedValue({ name: "Example App" });
+    fetchNotificationContent.mockResolvedValue({
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: true,
+    });
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(ii.removed).toHaveLength(1);
+    expect(reportNotificationReceived).not.toHaveBeenCalled();
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: "Example App · New message",
+        options: expect.objectContaining({ tag: TAG, silent: true }),
+      }),
+    ]);
+  });
+
+  it("updates its notification on screen in place, without closing it first", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    const [firstCopy] = shown.shown;
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      NAMED,
+    );
+
+    expect(firstCopy.close).not.toHaveBeenCalled();
+    expect(shown.shown).toHaveLength(1);
+    expect(shown.shown[0]).not.toBe(firstCopy);
+  });
+
+  it("on WebKit, closes its notification on screen before showing it again", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    const [firstCopy] = shown.shown;
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      NAMED,
+    );
+
+    expect(firstCopy.close).toHaveBeenCalledOnce();
+    expect(shown.shown).toHaveLength(1);
+    expect(shown.shown[0]).not.toBe(firstCopy);
+  });
+
+  it("shows its own notification on time while slow apps hold up the sweep", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    for (let id = 100; id < 110; id++) {
+      const ref = {
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        appCanisterId: SENDER.toText(),
+        id: BigInt(id),
+      };
+      await shown.showNotification(`Other ${id}`, {
+        tag: tagOf(ref),
+        data: dataOf(ref, ORIGIN, false),
+      });
+    }
+    const ownContent = {
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: false,
+    };
+    // The apps behind the copies on screen never answer.
+    let sweepCalls = 0;
+    fetchNotificationContent.mockImplementation(({ id }: { id: bigint }) => {
+      if (id === BigInt(42)) {
+        return Promise.resolve(ownContent);
+      }
+      sweepCalls++;
+      return new Promise(() => undefined);
+    });
+
+    const wakeUp = onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    await vi.waitFor(
+      () =>
+        expect(shown.shown.map((entry) => entry.options.tag)).toContain(TAG),
+      { timeout: 500, interval: 20 },
+    );
+
+    expect(sweepCalls).toBe(4);
+    await wakeUp;
+    // An app that could not be asked closes nothing.
+    expect(shown.shown).toHaveLength(11);
+  }, 15_000);
+
+  it("closes a copy whose app answers after its own notification is shown", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    const otherRef = {
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      appCanisterId: SENDER.toText(),
+      id: BigInt(100),
+    };
+    await shown.showNotification("Other 100", {
+      tag: tagOf(otherRef),
+      data: dataOf(otherRef, ORIGIN, false),
+    });
+    const ownContent = {
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: false,
+    };
+    let answerOther = (_content: undefined) => undefined as void;
+    fetchNotificationContent.mockImplementation(({ id }: { id: bigint }) =>
+      id === BigInt(42)
+        ? Promise.resolve(ownContent)
+        : new Promise((resolve) => {
+            answerOther = resolve;
+          }),
+    );
+
+    const wakeUp = onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    await vi.waitFor(
+      () =>
+        expect(shown.shown.map((entry) => entry.options.tag)).toContain(TAG),
+      { timeout: 500, interval: 20 },
+    );
+    expect(shown.shown).toHaveLength(2);
+
+    answerOther(undefined);
+    await wakeUp;
+
+    expect(shown.shown.map((entry) => entry.options.tag)).toEqual([TAG]);
+  });
+
+  it("on WebKit, keeps the last copy on screen where its app answers late and the push shows nothing", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([]);
+    const otherRef = {
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      appCanisterId: SENDER.toText(),
+      id: BigInt(100),
+    };
+    await shown.showNotification("Other 100", {
+      tag: tagOf(otherRef),
+      data: dataOf(otherRef, ORIGIN, false),
+    });
+    let answerOther = (_content: undefined) => undefined as void;
+    fetchNotificationContent.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerOther = resolve;
+        }),
+    );
+
+    const wakeUp = onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    await vi.waitFor(
+      () => expect(ii.actor.browser_get_notification).toHaveBeenCalled(),
+      { timeout: 500, interval: 20 },
+    );
+    // Past the wake-up's own decision, which the copy on screen satisfied.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shown.shown.map((entry) => entry.title)).toEqual(["Other 100"]);
+
+    const [firstCopy] = shown.shown;
+
+    answerOther(undefined);
+    await wakeUp;
+
+    // Shown again under its own tag, silently, so the push called `showNotification`.
+    expect(firstCopy.close).toHaveBeenCalledOnce();
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: "Other 100",
+        options: expect.objectContaining({
+          tag: tagOf(otherRef),
+          silent: true,
+        }),
+      }),
+    ]);
+    expect(shown.shown[0]).not.toBe(firstCopy);
+  });
+
+  it("on WebKit, keeps one of the copies its apps dismissed on screen where the push shows nothing", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    const ii = internetIdentity([]);
+    for (const id of [100, 101]) {
+      const ref = {
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        appCanisterId: SENDER.toText(),
+        id: BigInt(id),
+      };
+      await shown.showNotification(`Other ${id}`, {
+        tag: tagOf(ref),
+        data: dataOf(ref, ORIGIN, false),
+      });
+    }
+    fetchNotificationContent.mockResolvedValue(undefined);
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    // One of the app's own copies, rather than the placeholder, shown again silently.
+    expect(shown.showNotification).toHaveBeenCalledTimes(3);
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: expect.stringMatching(/^Other 10[01]$/),
+        options: expect.objectContaining({ silent: true }),
+      }),
+    ]);
+  });
+
+  it("on WebKit, shows the notification still on screen again, silently, when a second push has nothing to show", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    fetchAppMetadata.mockResolvedValue({ name: "Example App" });
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      NAMED,
+    );
+    const [firstCopy] = shown.shown;
+    expect(firstCopy.title).toBe("Example App · New message");
+
+    // The second push names a notification its app no longer serves, while the app
+    // behind the first still serves it.
+    const secondNotification = { ...notification, id: BigInt(43) };
+    fetchNotificationContent.mockImplementation(({ id }: { id: bigint }) =>
+      Promise.resolve(
+        id === BigInt(42)
+          ? {
+              title: "New message",
+              body: "See you at six",
+              url: `${ORIGIN}/chats/7`,
+              dismissed: false,
+            }
+          : undefined,
+      ),
+    );
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([secondNotification]).factory,
+      },
+      { ...NAMED, inboxNotificationId: BigInt(4) },
+    );
+
+    expect(shown.showNotification).toHaveBeenCalledTimes(2);
+    expect(firstCopy.close).toHaveBeenCalledOnce();
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: "Example App · New message",
+        options: expect.objectContaining({ tag: TAG, silent: true }),
+      }),
+    ]);
+  });
+
+  it("on WebKit, shows the notification still on screen again, silently, when a second push finds the app unreachable", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    const shown = registration();
+    fetchAppMetadata.mockResolvedValue({ name: "Example App" });
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      NAMED,
+    );
+    const [firstCopy] = shown.shown;
+
+    fetchNotificationContent.mockRejectedValue(new Error("unreachable"));
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      NAMED,
+    );
+
+    expect(shown.showNotification).toHaveBeenCalledTimes(2);
+    expect(firstCopy.close).toHaveBeenCalledOnce();
+    expect(shown.shown).toEqual([
+      expect.objectContaining({
+        title: "Example App · New message",
+        options: expect.objectContaining({ tag: TAG, silent: true }),
+      }),
+    ]);
+  });
+
+  it("on WebKit, shows the placeholder on an empty screen even right after showing something", async () => {
+    userAgent.mockReturnValue(IPHONE_AGENT);
+    shownRecently.mockResolvedValue(true);
+    const shown = registration();
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      undefined,
+    );
+
+    expect(shown.shown).toEqual([
+      expect.objectContaining({ title: "Internet Identity" }),
+    ]);
+  });
+
+  it("elsewhere, shows nothing on an empty screen right after showing something", async () => {
+    shownRecently.mockResolvedValue(true);
+    const shown = registration();
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: internetIdentity([notification]).factory,
+      },
+      undefined,
+    );
+
+    expect(shown.showNotification).not.toHaveBeenCalled();
+  });
+
+  it("elsewhere, closes every copy its apps dismissed and shows the placeholder", async () => {
+    const shown = registration();
+    const ii = internetIdentity([]);
+    for (const id of [100, 101]) {
+      const ref = {
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        appCanisterId: SENDER.toText(),
+        id: BigInt(id),
+      };
+      await shown.showNotification(`Other ${id}`, {
+        tag: tagOf(ref),
+        data: dataOf(ref, ORIGIN, false),
+      });
+    }
+    fetchNotificationContent.mockResolvedValue(undefined);
+
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
     expect(shown.shown.map((entry) => entry.title)).toEqual([
       "Internet Identity",
     ]);
@@ -515,6 +1002,37 @@ describe("onWakeUp", () => {
     expect(shown.shown).toHaveLength(1);
 
     fetchNotificationContent.mockResolvedValue(undefined);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+
+    expect(shown.shown).toEqual([
+      expect.objectContaining({ title: "Internet Identity" }),
+    ]);
+  });
+
+  it("closes what an app has marked dismissed since it was shown", async () => {
+    const shown = registration();
+    const ii = internetIdentity([notification]);
+    await onWakeUp(
+      {
+        registration: shown,
+        internetIdentity: ii.factory,
+      },
+      NAMED,
+    );
+    expect(shown.shown).toHaveLength(1);
+
+    fetchNotificationContent.mockResolvedValue({
+      title: "New message",
+      body: "See you at six",
+      url: `${ORIGIN}/chats/7`,
+      dismissed: true,
+    });
     await onWakeUp(
       {
         registration: shown,

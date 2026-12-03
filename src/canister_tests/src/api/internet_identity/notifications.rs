@@ -2,7 +2,7 @@
 use candid::Principal;
 use ic_cdk::api::management_canister::main::CanisterId;
 use internet_identity_interface::internet_identity::types::{
-    AnchorNumber, AppDisablePwaWebPushSubscriptionError, AppDisablePwaWebPushSubscriptionRequest,
+    AnchorNumber, AppDisablePwaWebPushSubscriptionRequest, AppDisablePwaWebPushSubscriptionResult,
     AppGetPwaNotificationError, AppGetPwaNotificationRequest, AppGetPwaNotificationResponse,
     AppGetPwaWebPushSubscriptionStatusError, AppGetPwaWebPushSubscriptionStatusRequest,
     AppNotificationConsentStatusError, AppNotificationConsentStatusResponse,
@@ -616,7 +616,7 @@ pub fn app_disable_pwa_webpush_subscription(
     canister_id: CanisterId,
     sender: Principal,
     request: AppDisablePwaWebPushSubscriptionRequest,
-) -> Result<Result<(), AppDisablePwaWebPushSubscriptionError>, RejectResponse> {
+) -> Result<AppDisablePwaWebPushSubscriptionResult, RejectResponse> {
     call_candid_as(
         env,
         canister_id,
