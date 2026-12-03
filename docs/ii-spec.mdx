@@ -285,8 +285,19 @@ Requirements:
 - No more than 100 alternative origins can be listed in the `/.well-known/ii-alternative-origins` file.
 - Derivation Origin must expose the `/.well-known/ii-alternative-origins` file.
 - The `/.well-known/ii-alternative-origins` file must be hosted by an ICP canister that must implement the `http_request` query call.
-- The alternative origins must be present in the file `/.well-known/ii-alternative-origins` of the derivation origin requested.
+- The alternative origins must be present in the file `/.well-known/ii-alternative-origins` of the derivation origin requested, or be a custom domain that a listed canister claims in its `/.well-known/ic-domains` (see [Custom domains of listed canisters](#alternative-frontend-origins-custom-domains)).
 - The alternative origin's application must set the desired Derivation Origin when [logging in the user with AuthClient](https://github.com/dfinity/icp-js-core/blob/a6aa6e2eb58cf2cbae92156b957293e40f458323/packages/auth-client/src/index.ts#L132).
+
+### Custom domains of listed canisters {#alternative-frontend-origins-custom-domains}
+
+An alternative origin that is an [ICP custom domain](https://internetcomputer.org/docs/current/developer-docs/web-apps/custom-domains/using-custom-domains) is also accepted when the file lists the canister that serves it instead of the domain itself. Internet Identity checks the file in this order and stops at the first rule that accepts:
+
+1. The alternative origin is listed (after folding the `icp0.io` and `icp.net` gateway domains onto `ic0.app`). No further request is made.
+2. Otherwise Internet Identity resolves the canister that serves the alternative origin, the same way it resolves the canister of a custom domain used as `derivationOrigin`. If `https://<canister_id>.ic0.app` (or its `icp0.io` or `icp.net` spelling) is listed, Internet Identity fetches `https://<canister_id>.icp0.io/.well-known/ic-domains` with the same restrictions as `/.well-known/ii-alternative-origins` (certified asset, `200` status, no redirects, no credentials), reads at most 16 KiB of it, and accepts the alternative origin only if its hostname is one of the lines of that file.
+
+Everything else is rejected with the same error as an unlisted origin. The second rule only ever accepts an `https` origin on the default port, and never a `raw` domain, since a canister's `/.well-known/ic-domains` lists only custom domains. As with `/.well-known/ii-alternative-origins`, the canister must serve `/.well-known/ic-domains` with an `Access-Control-Allow-Origin` header that allows the Internet Identity origin.
+
+The reason is that a custom domain is attached to a canister by the canister's controllers and by the domain's DNS records, not by whoever maintains the derivation origin's file. When the derivation origin's file has to list every custom domain, two parties write one file: the developer who builds and deploys it, and the platform or operator that manages the domains, and every redeploy of the derivation origin can drop domains it did not know about. With this rule the derivation origin lists only the canisters that make up the service, and each canister vouches for its own domains in `/.well-known/ic-domains`, the file the HTTP gateway already requires before it serves a custom domain. The canister has to confirm the domain because the canister id of a custom domain is reported by the server at that domain, which on its own proves nothing.
 
 ### JSON Schema {#alternative-frontend-origins-schema}
 
