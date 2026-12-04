@@ -3160,13 +3160,18 @@ export interface _SERVICE {
   /**
    * Disables the subscription of the session's browser, account and frontend: nothing
    * is sent to it, and the device it is on is not notified another way. Already
-   * disabled or nothing subscribed is Ok. It stays disabled until a subscription is
-   * prepared or set again, or the user allows notifications on the device again.
+   * disabled is Ok. With nothing subscribed, the frontend is recorded as disabled for
+   * the session's account, so its status reads Disabled. It stays disabled until a
+   * subscription is prepared or set again, or the user allows notifications on the
+   * device again.
+   * Pending: II is fetching the app's alternative origins, which a frontend other than
+   * the app's own origin with nothing subscribed is checked against. Call again shortly.
    */
   'app_disable_pwa_webpush_subscription' : ActorMethod<
     [AppDisablePwaWebPushSubscriptionRequest],
     { 'Ok' : null } |
-      { 'Err' : AppDisablePwaWebPushSubscriptionError }
+      { 'Err' : AppDisablePwaWebPushSubscriptionError } |
+      { 'Pending' : null }
   >,
   'app_get_delegation' : ActorMethod<
     [AppGetDelegationRequest],

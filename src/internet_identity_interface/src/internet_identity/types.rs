@@ -1928,6 +1928,15 @@ pub struct AppDisablePwaWebPushSubscriptionRequest {
     pub frontend_origin: Option<FrontendHostname>,
 }
 
+/// What `app_disable_pwa_webpush_subscription` answers: disabled, `Pending` where II is
+/// still fetching the app's alternative origins, or why it refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppDisablePwaWebPushSubscriptionResult {
+    Ok,
+    Pending,
+    Err(AppDisablePwaWebPushSubscriptionError),
+}
+
 /// Why `app_disable_pwa_webpush_subscription` refused.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub enum AppDisablePwaWebPushSubscriptionError {
