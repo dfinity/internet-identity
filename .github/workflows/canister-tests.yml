@@ -867,9 +867,9 @@ jobs:
           LATEST_RELEASE_TAG: ${{ steps.latest-release-tag.outputs.result }}
           CHANGELOG: ${{ steps.changelog.outputs.result }}
         run: |
-          echo -e "pipeline jobs:\n$PIPELINE_JOBS"
-          echo "latest-release-tag: $LATEST_RELEASE_TAG"
-          echo -e "changelog:\n$CHANGELOG"
+          printf 'pipeline jobs:\n%s\n' "$PIPELINE_JOBS"
+          printf 'latest-release-tag: %s\n' "$LATEST_RELEASE_TAG"
+          printf 'changelog:\n%s\n' "$CHANGELOG"
 
       - name: Prepare release
         uses: ./.github/actions/release
