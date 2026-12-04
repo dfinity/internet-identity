@@ -12,15 +12,16 @@ use canister_tests::api::internet_identity::notifications::{
     remove_unanswered_pwa_webpush_subscriptions,
 };
 use internet_identity_interface::internet_identity::types::{
-    AppDisablePwaWebPushSubscriptionRequest, AppGetPwaNotificationResponse,
-    AppGetPwaWebPushSubscriptionStatusRequest, AppGetSameDeviceLinkStatusError,
-    AppPrepareSameDeviceLinkError, AppPrepareSameDeviceLinkRequest,
-    AppProbePwaWebPushSubscriptionError, AppProbePwaWebPushSubscriptionRequest,
-    ClaimSameDeviceLinkError, ClaimSameDeviceLinkRequest, GetNotificationPathStatusError,
-    GetNotificationPathStatusRequest, InstalledAppsPath, NotificationPath, NotificationPathStatus,
-    ProbeNotificationPathError, ProbeNotificationPathRequest, PwaNotificationEvent,
-    RemoveNotificationRequest, RemoveUnansweredPwaWebPushSubscriptionsError,
-    RemoveUnansweredPwaWebPushSubscriptionsRequest, SameDeviceLinkStatus, UnansweredPushes,
+    AppDisablePwaWebPushSubscriptionRequest, AppDisablePwaWebPushSubscriptionResult,
+    AppGetPwaNotificationResponse, AppGetPwaWebPushSubscriptionStatusRequest,
+    AppGetSameDeviceLinkStatusError, AppPrepareSameDeviceLinkError,
+    AppPrepareSameDeviceLinkRequest, AppProbePwaWebPushSubscriptionError,
+    AppProbePwaWebPushSubscriptionRequest, ClaimSameDeviceLinkError, ClaimSameDeviceLinkRequest,
+    GetNotificationPathStatusError, GetNotificationPathStatusRequest, InstalledAppsPath,
+    NotificationPath, NotificationPathStatus, ProbeNotificationPathError,
+    ProbeNotificationPathRequest, PwaNotificationEvent, RemoveNotificationRequest,
+    RemoveUnansweredPwaWebPushSubscriptionsError, RemoveUnansweredPwaWebPushSubscriptionsRequest,
+    SameDeviceLinkStatus, UnansweredPushes,
 };
 
 /// The entry [`install_signed_in`] signs in from: the first of the identity's.
@@ -51,7 +52,7 @@ pub(super) struct Phone {
     /// The installed web app's session.
     pub(super) pwa: Principal,
     /// Safari's session at [`APP`].
-    safari_session: Principal,
+    pub(super) safari_session: Principal,
 }
 
 pub(super) fn phone(env: &PocketIc) -> Phone {
@@ -309,6 +310,33 @@ fn count(unanswered: &[Option<UnansweredPushes>]) -> Vec<Option<(u32, bool)>> {
 // ---- Linking ----
 
 #[test]
+fn should_link_to_a_safari_entry_whose_app_disabled_notifications_there_before_subscribing() {
+    let env = env();
+    let phone = phone(&env);
+    assert_eq!(
+        app_disable_pwa_webpush_subscription(
+            &env,
+            phone.canister_id,
+            phone.safari_session,
+            AppDisablePwaWebPushSubscriptionRequest {
+                frontend_origin: None,
+            },
+        )
+        .expect("disable rejected"),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+    assert_eq!(
+        pwa_status(&env, phone.canister_id, phone.safari_session),
+        PwaWebPushSubscriptionStatus::Disabled
+    );
+
+    prepare_link(&env, &phone);
+
+    assert_eq!(claim(&env, &phone, safari(), &link_key()), Ok(()));
+    assert_eq!(link_status(&env, &phone), SameDeviceLinkStatus::Linked);
+}
+
+#[test]
 fn should_link_the_installed_apps_entry_to_the_safari_entry_that_claims_its_key() {
     let env = env();
     let phone = phone(&env);
@@ -527,7 +555,7 @@ fn should_unlink_a_removed_installed_app_once_a_new_install_of_its_frontend_link
             },
         )
         .expect("disable rejected"),
-        Ok(())
+        AppDisablePwaWebPushSubscriptionResult::Ok
     );
     // A new install of the same frontend signs in as another entry, subscribes and links.
     let new_install = Phone {

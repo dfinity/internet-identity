@@ -82,7 +82,11 @@ worker.addEventListener("notificationclick", (event) => {
           url,
           {
             title: event.notification.title,
-            body: event.notification.body,
+            // A notification shown without a body reads back as "".
+            body:
+              event.notification.body !== ""
+                ? event.notification.body
+                : undefined,
           },
           inTheAppOf(event.notification.data),
         )

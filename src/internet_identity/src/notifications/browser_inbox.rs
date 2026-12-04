@@ -101,7 +101,8 @@ fn read_posted_endpoint<M: Memory + Clone>(
                     .anchor_application_config(holder.anchor_number, holder.application_number)?;
                 config.pwa_webpush_subscription(holder.browser_id, holder.frontend_origin_hash)
             })
-            .and_then(|held_subscription| held_subscription.subscription.into_ready())
+            .and_then(|held_subscription| held_subscription.subscription)
+            .and_then(WebPushSubscription::into_ready)
             .map(|registered_subscription| registered_subscription.endpoint.into_string()),
         App(app_id) => {
             // The app's address stands for this entry only while the entry still

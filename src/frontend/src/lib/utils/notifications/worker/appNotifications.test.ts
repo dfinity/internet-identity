@@ -57,13 +57,37 @@ describe("fetchNotificationContent", () => {
 
   it("reads what the app answered", async () => {
     notificationContent.mockResolvedValue([
-      { title: "New message", body: "See you at six", url: ["/chats/7"] },
+      {
+        title: "New message",
+        body: ["See you at six"],
+        url: ["/chats/7"],
+        dismissed: false,
+      },
     ]);
 
     await expect(fetchNotificationContent(call)).resolves.toEqual({
       title: "New message",
       body: "See you at six",
       url: "/chats/7",
+      dismissed: false,
+    });
+  });
+
+  it("reads no body where the app sent a title alone", async () => {
+    notificationContent.mockResolvedValue([
+      {
+        title: "New message",
+        body: [],
+        url: [],
+        dismissed: false,
+      },
+    ]);
+
+    await expect(fetchNotificationContent(call)).resolves.toStrictEqual({
+      title: "New message",
+      body: undefined,
+      url: undefined,
+      dismissed: false,
     });
   });
 
