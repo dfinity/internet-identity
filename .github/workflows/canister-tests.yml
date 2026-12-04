@@ -861,13 +861,15 @@ jobs:
 
       - name: Print prepare-release-inputs
         env:
-          # use an env variable so that the GitHub templating does not cause issues with string escaping
+          # use env variables so that the GitHub templating does not cause issues with string escaping
           # see: https://github.com/orgs/community/discussions/32012
+          PIPELINE_JOBS: ${{ steps.pipeline-jobs.outputs.result }}
+          LATEST_RELEASE_TAG: ${{ steps.latest-release-tag.outputs.result }}
           CHANGELOG: ${{ steps.changelog.outputs.result }}
         run: |
-          echo -e 'pipeline jobs:\n${{ steps.pipeline-jobs.outputs.result }}'
-          echo "latest-release-tag: ${{ steps.latest-release-tag.outputs.result }}"
-          echo -e "changelog:\n$CHANGELOG"
+          printf 'pipeline jobs:\n%s\n' "$PIPELINE_JOBS"
+          printf 'latest-release-tag: %s\n' "$LATEST_RELEASE_TAG"
+          printf 'changelog:\n%s\n' "$CHANGELOG"
 
       - name: Prepare release
         uses: ./.github/actions/release
