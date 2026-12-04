@@ -57,6 +57,8 @@ export const handleError = (error: unknown) => {
     const { ceremony, origin, rpId, primaryOrigin, userAgent } = error.context;
     const diagnosticDetails = `${ceremony} · ${origin} · rp ${rpId ?? "default"} · primary ${primaryOrigin ?? "none"} · ${userAgent}`;
     toaster.error({
+      duration: Infinity,
+      closable: true,
       title:
         ceremony === "create"
           ? t`Couldn't add your passkey`
