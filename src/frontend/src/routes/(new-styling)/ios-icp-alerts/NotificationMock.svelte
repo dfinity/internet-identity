@@ -2,7 +2,7 @@
   import { t } from "$lib/stores/locale.store";
   import Logo from "$lib/components/ui/Logo.svelte";
 
-  const { title, body }: { title: string; body: string } = $props();
+  const { title, body }: { title: string; body?: string } = $props();
 
   const ghostRow =
     "flex h-[62px] items-center gap-3 rounded-3xl bg-fg-primary/6 pr-3.5 pl-3 ring ring-fg-primary/6 ring-inset";
@@ -59,7 +59,9 @@
         <span class="text-text-tertiary shrink-0 text-xs/[19px]">{$t`now`}</span
         >
       </div>
-      <span class="text-text-secondary truncate text-sm/[19px]">{body}</span>
+      {#if body !== undefined}
+        <span class="text-text-secondary truncate text-sm/[19px]">{body}</span>
+      {/if}
     </div>
   </div>
 </div>

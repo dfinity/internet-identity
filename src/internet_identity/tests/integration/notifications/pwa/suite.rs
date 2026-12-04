@@ -8,13 +8,16 @@ use super::same_device::{
     remove_unanswered_of_frontend, Phone, PROBE_ANSWER_TIME,
 };
 use super::*;
+use canister_tests::api::internet_identity::notifications::app_disable_pwa_webpush_subscription;
 use canister_tests::api::internet_identity::notifications::seal_auth;
 use canister_tests::api::internet_identity::notifications::subscribe_pwa_webpush_for_frontend;
 use canister_tests::framework::assert_metric;
 use internet_identity_interface::internet_identity::types::{
-    AppGetPwaWebPushSubscriptionStatusRequest, AppPreparePwaWebPushSubscriptionRequest,
-    AppSetPwaWebPushSubscriptionRequest, ClaimSameDeviceLinkError, NotificationPath,
-    PwaWebPushSubscription, SendNotificationError, SendNotificationResponse,
+    AppDisablePwaWebPushSubscriptionError, AppDisablePwaWebPushSubscriptionRequest,
+    AppDisablePwaWebPushSubscriptionResult, AppGetPwaWebPushSubscriptionStatusRequest,
+    AppPreparePwaWebPushSubscriptionRequest, AppSetPwaWebPushSubscriptionRequest,
+    ClaimSameDeviceLinkError, NotificationPath, PwaWebPushSubscription, SendNotificationError,
+    SendNotificationResponse,
 };
 
 /// A frontend [`APP`]'s alternative-origins list does not name.
@@ -1051,4 +1054,104 @@ fn fetched_urls(env: &PocketIc) -> Vec<String> {
         }
     }
     urls
+}
+
+/// `session` disables its installed web app at `frontend_origin`.
+fn disable_for_frontend(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    session: Principal,
+    frontend_origin: &str,
+) -> AppDisablePwaWebPushSubscriptionResult {
+    app_disable_pwa_webpush_subscription(
+        env,
+        canister_id,
+        session,
+        AppDisablePwaWebPushSubscriptionRequest {
+            frontend_origin: Some(frontend_origin.to_string()),
+        },
+    )
+    .expect("disable rejected")
+}
+
+/// What `session`'s installed web app at `frontend_origin` reads as.
+fn frontend_status(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    session: Principal,
+    frontend_origin: &str,
+) -> PwaWebPushSubscriptionStatus {
+    app_get_pwa_webpush_subscription_status(
+        env,
+        canister_id,
+        session,
+        AppGetPwaWebPushSubscriptionStatusRequest {
+            frontend_origin: Some(frontend_origin.to_string()),
+        },
+    )
+    .expect("status rejected")
+    .expect("status refused")
+}
+
+#[test]
+fn should_record_no_disabled_frontend_before_the_apps_alternative_origins_are_read() {
+    let env = env();
+    let (canister_id, _, account_session) = install_signed_in(&env, None, None);
+    let session = session_of(&account_session);
+
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
+
+    assert_eq!(
+        frontend_status(&env, canister_id, session, SUITE_FRONTEND),
+        PwaWebPushSubscriptionStatus::NotSubscribed
+    );
+}
+
+#[test]
+fn should_record_a_disabled_frontend_once_the_app_lists_it() {
+    let env = env();
+    let (canister_id, _, account_session) = install_signed_in(&env, None, None);
+    let session = session_of(&account_session);
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
+    answer_outcalls(&env, 200);
+
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, SUITE_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert_eq!(
+        frontend_status(&env, canister_id, session, SUITE_FRONTEND),
+        PwaWebPushSubscriptionStatus::Disabled
+    );
+}
+
+#[test]
+fn should_refuse_to_record_a_disabled_frontend_the_app_does_not_list() {
+    let env = env();
+    let (canister_id, _, account_session) = install_signed_in(&env, None, None);
+    let session = session_of(&account_session);
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, UNLISTED_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Pending
+    );
+    answer_outcalls(&env, 200);
+
+    assert_eq!(
+        disable_for_frontend(&env, canister_id, session, UNLISTED_FRONTEND),
+        AppDisablePwaWebPushSubscriptionResult::Err(
+            AppDisablePwaWebPushSubscriptionError::NoSuchFrontend
+        )
+    );
+
+    assert_eq!(
+        frontend_status(&env, canister_id, session, UNLISTED_FRONTEND),
+        PwaWebPushSubscriptionStatus::NotSubscribed
+    );
 }

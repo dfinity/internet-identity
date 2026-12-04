@@ -10,7 +10,7 @@
 //! its app disabled is on its path too, and is removed the same way, without a probe.
 
 use crate::notifications::backlog::identity::IdentityWakeUpPath;
-use crate::notifications::dispatch::{self, InstalledAppSubscription};
+use crate::notifications::dispatch::{self, InstalledAppSubscription, PathState};
 use crate::notifications::webpush;
 use crate::notifications::webpush::pwa_subscription;
 use crate::notifications::webpush::rotation::{Destination, RegistrationId};
@@ -18,7 +18,7 @@ use crate::notifications::webpush::unanswered;
 use crate::origin::ApplicationOrigin;
 use crate::origin::OriginSha256;
 use crate::state::storage_borrow;
-use crate::storage::anchor::{Anchor, Browser, ReadySubscription};
+use crate::storage::anchor::{Anchor, Browser};
 use crate::storage::PwaSubscriptionHolder;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::{
@@ -111,14 +111,24 @@ struct PathSubscription {
     browser_id: BrowserId,
     /// Which registration it is, which is what a probe is recorded on.
     registration: RegistrationId,
-    subscription: ReadySubscription,
+    /// Where it is woken, or that its app disabled it, so nothing, probes included, is
+    /// sent to it.
+    state: PathState,
     /// How a probe reaches it.
     wake_up_path: IdentityWakeUpPath,
-    /// Whether its app disabled it, so nothing, probes included, is sent to it.
-    is_disabled: bool,
 }
 
 impl PathSubscription {
+    /// Whether its app disabled it.
+    fn is_disabled(&self) -> bool {
+        use PathState::*;
+
+        match self.state {
+            Wakes(_) => false,
+            Disabled(_) => true,
+        }
+    }
+
     /// Whether this is an installed web app of the app numbered `application_number`, at
     /// its frontend whose origin hashes to `frontend_origin_hash`, that delivers for the
     /// account `account_principal` names.
@@ -156,19 +166,37 @@ pub(crate) fn read_path_status(
     NotificationPathStatus {
         subscriptions: path_subscriptions(anchor, browser_id, path, now_ns)
             .iter()
-            .map(|path_subscription| {
-                let subscription = &path_subscription.subscription;
-                SubscriptionDeliveryStatus {
-                    unanswered_pushes: webpush::unanswered_pushes_of(subscription, now_ns),
-                    probe_sent_at_ns: subscription.probe_sent_at_ns,
-                    has_probe_had_its_answer_time: unanswered::has_probe_had_its_answer_time(
-                        subscription,
-                        now_ns,
-                    ),
-                    is_disabled: Some(path_subscription.is_disabled),
-                }
-            })
+            .map(|path_subscription| delivery_status_of(&path_subscription.state, now_ns))
             .collect(),
+    }
+}
+
+/// What the browser is told about a subscription on a path in state `state`, as at
+/// `now_ns`. One its app disabled with no subscription that can be woken has no pushes and
+/// no probe to report.
+fn delivery_status_of(state: &PathState, now_ns: Timestamp) -> SubscriptionDeliveryStatus {
+    use PathState::*;
+
+    let (subscription, is_disabled) = match state {
+        Wakes(subscription) => (Some(subscription), false),
+        Disabled(subscription) => (subscription.as_ref(), true),
+    };
+    let Some(subscription) = subscription else {
+        return SubscriptionDeliveryStatus {
+            unanswered_pushes: None,
+            probe_sent_at_ns: None,
+            has_probe_had_its_answer_time: false,
+            is_disabled: Some(is_disabled),
+        };
+    };
+    SubscriptionDeliveryStatus {
+        unanswered_pushes: webpush::unanswered_pushes_of(subscription, now_ns),
+        probe_sent_at_ns: subscription.probe_sent_at_ns,
+        has_probe_had_its_answer_time: unanswered::has_probe_had_its_answer_time(
+            subscription,
+            now_ns,
+        ),
+        is_disabled: Some(is_disabled),
     }
 }
 
@@ -188,7 +216,7 @@ pub(crate) fn probe_device_path(
     let path_subscriptions: Vec<PathSubscription> =
         path_subscriptions(anchor, browser_id, path, now_ns)
             .into_iter()
-            .filter(|path_subscription| !path_subscription.is_disabled)
+            .filter(|path_subscription| !path_subscription.is_disabled())
             .collect();
     if path_subscriptions.is_empty() {
         return Err(ProbeRefusal::NotReachable);
@@ -231,7 +259,7 @@ pub(crate) fn probe_installed_app(
     .into_iter()
     .find(|path_subscription| {
         path_subscription.registration == RegistrationId::Pwa(holder)
-            && !path_subscription.is_disabled
+            && !path_subscription.is_disabled()
             && path_subscription.is_installed_app_for(
                 holder.application_number,
                 holder.frontend_origin_hash,
@@ -243,16 +271,20 @@ pub(crate) fn probe_installed_app(
     probe_path_subscription(holder.anchor_number, path_subscription, identity, now_ns)
 }
 
-/// Submits a probe through `path_subscription`, unless one is outstanding there. It is
-/// recorded there only once the push service accepts it: one still waiting for its pass,
-/// or refused, reached no device and is no evidence that nothing answers.
+/// Submits a probe through `path_subscription`, unless one is outstanding there or its
+/// app disabled it. It is recorded there only once the push service accepts it: one still
+/// waiting for its pass, or refused, reached no device and is no evidence that nothing
+/// answers.
 fn probe_path_subscription(
     anchor_number: AnchorNumber,
     path_subscription: PathSubscription,
     identity: &IdentityForNotification,
     now_ns: Timestamp,
 ) -> Result<(), ProbeRefusal> {
-    if unanswered::is_probe_outstanding(&path_subscription.subscription, now_ns) {
+    let PathState::Wakes(subscription) = &path_subscription.state else {
+        return Err(ProbeRefusal::NotReachable);
+    };
+    if unanswered::is_probe_outstanding(subscription, now_ns) {
         return Ok(());
     }
     let is_admitted = dispatch::probe_path(
@@ -286,6 +318,8 @@ pub(crate) fn remove_unanswered_installed_apps(
     account_principal: Principal,
     now_ns: Timestamp,
 ) {
+    use PathState::*;
+
     let path = DevicePath::InstalledApps {
         application_number,
         frontend_origin_hash,
@@ -295,9 +329,11 @@ pub(crate) fn remove_unanswered_installed_apps(
         // Only a probe nobody removed, in the time it takes to answer one, is evidence: a
         // count raised again by an ordinary push after the installed app answered its
         // probe is not, and neither is a probe the push service accepted a moment ago.
-        if !path_subscription.is_disabled
-            && !unanswered::has_probe_had_its_answer_time(&path_subscription.subscription, now_ns)
-        {
+        let is_removed = match &path_subscription.state {
+            Wakes(subscription) => unanswered::has_probe_had_its_answer_time(subscription, now_ns),
+            Disabled(_) => true,
+        };
+        if !is_removed {
             continue;
         }
         let RegistrationId::Pwa(holder) = path_subscription.registration else {
@@ -370,7 +406,7 @@ fn installed_apps_path_subscriptions(
         installed_apps_on_path(browser, anchor.anchor_number(), application_number, now_ns)
             .into_iter()
             .filter(|path_subscription| {
-                path_subscription.is_disabled && is_on_path(path_subscription)
+                path_subscription.is_disabled() && is_on_path(path_subscription)
             })
             .collect();
 
@@ -401,9 +437,8 @@ fn routed_on_path(
             target,
         }
         .registration(),
-        subscription,
+        state: PathState::Wakes(subscription),
         wake_up_path: IdentityWakeUpPath::Routed,
-        is_disabled: false,
     })
 }
 
@@ -430,9 +465,8 @@ fn installed_apps_on_path(
 
     for InstalledAppSubscription {
         frontend_origin_hash,
-        subscription,
         account_principal,
-        is_disabled,
+        state,
     } in installed_app_subscriptions
     {
         path_subscriptions.push(PathSubscription {
@@ -443,13 +477,12 @@ fn installed_apps_on_path(
                 browser_id: browser.id,
                 frontend_origin_hash,
             }),
-            subscription,
+            state,
             wake_up_path: IdentityWakeUpPath::InstalledApp {
                 application_number,
                 frontend_origin_hash,
                 account_principal,
             },
-            is_disabled,
         });
     }
 

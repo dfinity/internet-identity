@@ -3463,7 +3463,7 @@ impl<M: Memory + Clone> Storage<M> {
         else {
             return Ok(());
         };
-        let subscription = WebPushSubscription::Ready(subscription);
+        let subscription = Some(WebPushSubscription::Ready(subscription));
         let PwaSubscription {
             subscription: _,
             account_principal,
@@ -3521,7 +3521,8 @@ impl<M: Memory + Clone> Storage<M> {
     }
 
     /// Whether `browser_id`'s entry of `anchor_number` holds an installed web app
-    /// subscription for any app and any of its frontends.
+    /// subscription for any app and any of its frontends. A slot its app disabled before
+    /// any subscribe holds none.
     pub fn holds_pwa_webpush_subscription(
         &self,
         anchor_number: AnchorNumber,
@@ -3529,9 +3530,10 @@ impl<M: Memory + Clone> Storage<M> {
     ) -> bool {
         self.anchor_application_configs(anchor_number)
             .any(|(_, config)| {
-                !config
+                config
                     .pwa_webpush_subscriptions_of_browser(browser_id)
-                    .is_empty()
+                    .iter()
+                    .any(|(_, held_subscription)| held_subscription.subscription.is_some())
             })
     }
 
@@ -5850,8 +5852,9 @@ fn collect_pwa_subscription_holders(
     let mut holders = BTreeSet::new();
     for (slot, held_subscription) in subscriptions.into_iter().flatten() {
         let endpoint = match &held_subscription.subscription {
-            StorableWebPushSubscription::Ready { endpoint, .. } => endpoint,
-            StorableWebPushSubscription::Pending { .. } => continue,
+            Some(StorableWebPushSubscription::Ready { endpoint, .. }) => endpoint,
+            Some(StorableWebPushSubscription::Pending { .. }) => continue,
+            None => continue,
         };
         let StorablePwaSlot {
             browser_id,
