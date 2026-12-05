@@ -47,7 +47,7 @@ serde_cbor = "0.11"
 sha2 = "0.10"
 hkdf = "0.12"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
-rsa = "0.9.10"
+rsa = "0.10.0"
 minicbor = "1.0.0"
 
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "sha256", "pkcs8"] }
