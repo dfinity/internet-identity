@@ -322,8 +322,7 @@ confirm_release_from_head() {
   echo
   echo "To release upstream main instead: git switch --detach FETCH_HEAD"
   echo "To tag HEAD anyway, enter 'y':"
-  read -r input
-  if [[ ${input:-} != "y" ]]; then
+  if ! read -r input || [[ $input != "y" ]]; then
     echo "Aborting. After switching commits, resume with:" >&2
     echo "  ./scripts/make-upgrade-proposal --continue --name $(printf "%q" "$TAG_NAME")" >&2
     exit 1
