@@ -782,5 +782,15 @@
       "https://cicgv-7yaaa-aaaar-qca2a-cai.ic0.app"
     ],
     "logo": "liquidium_logo.svg"
+  },
+  {
+    "name": "Sudoku Challenge",
+    "oneLiner": "Free Classic Sudoku, seven variants and Sudoku for Kids, with daily challenges, tournaments and 1v1 duels.",
+    "website": "https://sudokuchallenge.com",
+    "authOrigins": [
+      "https://sudokuchallenge.com",
+      "https://xdsa3-gyaaa-aaaaj-qp2va-cai.icp0.io"
+    ],
+    "logo": "sudokuchallenge_logo.svg"
   }
 ]
