@@ -2586,6 +2586,47 @@ fn recovery_refuses_a_message_signed_to_the_setup_mailbox() {
 }
 
 #[test]
+fn recovery_refuses_a_message_signed_to_the_recovery_user_at_another_domain() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+
+    let challenge = api::email_recovery_prepare_delegation(
+        &env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![7u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge");
+
+    // The signed `To:` has the `recover` user-part at a domain that is not a
+    // configured mailbox domain; the envelope names `recover@id.ai`.
+    let mut signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: "recover@evil-id.ai",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "recover");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert_signed_recipient_refused(&status);
+}
+
+#[test]
 fn setup_refuses_a_message_signed_to_another_mailbox() {
     let env = env();
     let canister_id = setup_canister(&env);
