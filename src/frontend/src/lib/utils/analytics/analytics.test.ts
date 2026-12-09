@@ -131,4 +131,38 @@ describe("reported url", () => {
       url: `${window.location.origin}/ios-installed-app`,
     });
   });
+
+  it("never reports the pairing link's fragment, which holds a registration id", () => {
+    window.history.replaceState(null, "", "/activate#Ab3dE");
+    initAnalytics({
+      Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode: [true] },
+    } as unknown as AnalyticsConfig);
+    analytics.pageView();
+
+    expect(trackPageview).toHaveBeenCalledWith({
+      url: `${window.location.origin}/activate`,
+    });
+  });
+
+  it.each([
+    ["path mode", []],
+    ["hash mode", [true]],
+  ])(
+    "never reports the registration id in the activate search parameter, in %s",
+    (_mode, hash_mode) => {
+      window.history.replaceState(
+        null,
+        "",
+        "/manage/access?activate=Ab3dE&tab=passkeys",
+      );
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
+
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}/manage/access?tab=passkeys`,
+      });
+    },
+  );
 });
