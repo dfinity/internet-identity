@@ -28,6 +28,10 @@
 //! a multi-recipient envelope would let an attacker BCC themselves a
 //! copy of the user's canister-signed challenge nonce.
 //!
+//! The envelope routes the message to a flow. The message's DKIM-signed
+//! `To:` must be covered by `h=` and name exactly that flow's mailbox
+//! (see [`check_signed_recipient`]).
+//!
 //! Both paths do the same work when the email arrives — the DKIM public
 //! key isn't available yet (the selector only becomes known here, via the
 //! `s=` tag in the DKIM-Signature header), so neither can finish the
@@ -58,14 +62,15 @@
 //! it probe the canister for which nonces exist.
 
 use super::pending::{self, PartialVerification, PendingKind, PendingStatus};
+use crate::dkim::DkimSignature;
 use crate::state;
 use internet_identity_interface::internet_identity::types::email_challenge::{
     DohFailureReason, EmailChallengeError,
 };
 use internet_identity_interface::internet_identity::types::email_recovery::EmailRecoveryCredential;
 use internet_identity_interface::internet_identity::types::smtp::{
-    smtp_err, validate_header_values, validate_smtp_request, SmtpRequest, SmtpResponse,
-    SMTP_ERR_MAILBOX_UNAVAILABLE, SMTP_ERR_SYNTAX_ERROR, SMTP_ERR_USER_NOT_LOCAL,
+    smtp_err, validate_header_values, validate_smtp_request, SmtpAddress, SmtpMessage, SmtpRequest,
+    SmtpResponse, SMTP_ERR_MAILBOX_UNAVAILABLE, SMTP_ERR_SYNTAX_ERROR, SMTP_ERR_USER_NOT_LOCAL,
 };
 use internet_identity_interface::internet_identity::types::{AnchorNumber, SessionKey};
 
@@ -433,6 +438,20 @@ enum SnapshotKind {
     VerifyEmail { anchor: AnchorNumber },
 }
 
+impl SnapshotKind {
+    /// Recipient user-part of the mailbox this flow's challenge email is
+    /// addressed to: [`SETUP_RECIPIENT_USER`] for setup and verified-email,
+    /// [`RECOVERY_RECIPIENT_USER`] for recovery.
+    fn recipient_user(&self) -> &'static str {
+        use SnapshotKind::*;
+        match self {
+            Setup { .. } => SETUP_RECIPIENT_USER,
+            VerifyEmail { .. } => SETUP_RECIPIENT_USER,
+            Recovery { .. } => RECOVERY_RECIPIENT_USER,
+        }
+    }
+}
+
 /// Recipient-half of the dispatch — paired with the entry's
 /// `PendingKind` to ensure they match.
 #[derive(Clone, Copy, Debug)]
@@ -600,6 +619,8 @@ fn prepare_partial_verification(
     }
     let subject_signed = true;
 
+    check_signed_recipient(message, &sig, snapshot.kind.recipient_user())?;
+
     // Body hash check (`bh=`). After this passes, the body bytes
     // can't change without breaking the hash, so we drop them.
     let canonical_body = match sig.c_body {
@@ -660,6 +681,58 @@ fn prepare_partial_verification(
         from_address_lc,
         subject_signed,
     })
+}
+
+/// Name of the header whose signed value must name the flow's mailbox.
+const TO_HEADER: &str = "To";
+
+/// Require `message`'s `To:` to be covered by `sig`'s `h=` and to name
+/// exactly one mailbox, `{recipient_user}@<d>` for a configured mailbox
+/// domain `d` (the same rule [`recipient_matches`] applies to the
+/// envelope).
+///
+/// A message may carry at most one `To:` (`validate_header_occurrences`),
+/// so the instance read here is the one the signature covers.
+fn check_signed_recipient(
+    message: &SmtpMessage,
+    sig: &DkimSignature,
+    recipient_user: &str,
+) -> Result<(), EmailChallengeError> {
+    let recipient_mismatch = || {
+        EmailChallengeError::EmailVerificationFailed(
+            "signed To does not name the challenge mailbox".into(),
+        )
+    };
+    if !sig
+        .h
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(TO_HEADER))
+    {
+        return Err(EmailChallengeError::EmailVerificationFailed(
+            "h= does not include the To header".into(),
+        ));
+    }
+    let Some(to_header) = message
+        .headers
+        .iter()
+        .rev()
+        .find(|header| header.name.eq_ignore_ascii_case(TO_HEADER))
+    else {
+        return Err(recipient_mismatch());
+    };
+    let addr_spec = crate::dmarc::parse_single_mailbox_addr_spec(&to_header.value)
+        .map_err(|_| recipient_mismatch())?;
+    let Some((user, domain)) = addr_spec.split_once('@') else {
+        return Err(recipient_mismatch());
+    };
+    let signed_recipient = SmtpAddress {
+        user: user.into(),
+        domain: domain.into(),
+    };
+    if !recipient_matches(&signed_recipient, recipient_user) {
+        return Err(recipient_mismatch());
+    }
+    Ok(())
 }
 
 /// Pull the verified `From:` address out of the message headers and

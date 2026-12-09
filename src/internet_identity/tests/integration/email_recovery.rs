@@ -956,6 +956,66 @@ fn dnssec_flow_until_need_dkim_leaf(
     env: &PocketIc,
     doh_config: Option<DohConfig>,
 ) -> (candid::Principal, u64, candid::Principal, String, Vec<u8>) {
+    let (canister_id, id, p, challenge, dkim) = prepare_dnssec_setup_challenge(env, doh_config);
+    let dkim_txt = dkim.public_txt_record();
+
+    let signed = dkim.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: "register@id.ai",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(env) / 1_000_000_000,
+    });
+
+    let raw_msg_id = env
+        .submit_call_with_effective_principal(
+            canister_id,
+            pocket_ic::common::rest::RawEffectivePrincipal::None,
+            candid::Principal::anonymous(),
+            "smtp_request",
+            candid::encode_one(&signed.request).expect("encode SmtpRequest"),
+        )
+        .expect("submit_call");
+    // The DNSSEC path issues no outcalls at email-arrival time (chain +
+    // DMARC were anchored at prepare); a handful of ticks executes the
+    // message before we collect the response.
+    for _ in 0..30 {
+        env.tick();
+    }
+    let raw = env
+        .await_call_no_ticks(raw_msg_id)
+        .expect("await_call_no_ticks");
+    let resp: SmtpResponse = candid::decode_one(&raw).expect("decode SmtpResponse");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = api::email_challenge_status(env, canister_id, &challenge.nonce)
+        .expect("status call failed");
+    match status {
+        EmailChallengeStatus::NeedDkimLeaf { ref selector } => {
+            assert_eq!(selector, TEST_SELECTOR)
+        }
+        other => panic!("expected NeedDkimLeaf, got {other:?}"),
+    };
+
+    (canister_id, id, p, challenge.nonce, dkim_txt)
+}
+
+/// Install a canister with the DNSSEC path enabled and a signed chain for
+/// `TEST_DOMAIN`, and open a setup challenge for `TEST_ADDRESS` on a fresh
+/// identity over that chain. `doh_config` is the DoH config installed
+/// alongside (`None` disables the DoH path). Returns the canister, the
+/// identity number and its principal, the challenge, and the DKIM signer
+/// whose key the chain publishes.
+fn prepare_dnssec_setup_challenge(
+    env: &PocketIc,
+    doh_config: Option<DohConfig>,
+) -> (
+    candid::Principal,
+    u64,
+    candid::Principal,
+    EmailChallenge,
+    dkim_signer::TestSigner,
+) {
     use internet_identity_interface::internet_identity::types::DnssecConfig;
 
     let dkim = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
@@ -1003,44 +1063,7 @@ fn dnssec_flow_until_need_dkim_leaf(
         .expect("prepare_add call failed")
         .expect("DNSSEC prepare_add should succeed");
 
-    let signed = dkim.sign_email(SignedEmailParams {
-        from: TEST_ADDRESS,
-        to: "register@id.ai",
-        subject: &challenge.nonce,
-        body: TEST_BODY,
-        timestamp: time(env) / 1_000_000_000,
-    });
-    let raw_msg_id = env
-        .submit_call_with_effective_principal(
-            canister_id,
-            pocket_ic::common::rest::RawEffectivePrincipal::None,
-            candid::Principal::anonymous(),
-            "smtp_request",
-            candid::encode_one(&signed.request).expect("encode SmtpRequest"),
-        )
-        .expect("submit_call");
-    // The DNSSEC path issues no outcalls at email-arrival time (chain +
-    // DMARC were anchored at prepare); a handful of ticks executes the
-    // message before we collect the response.
-    for _ in 0..30 {
-        env.tick();
-    }
-    let raw = env
-        .await_call_no_ticks(raw_msg_id)
-        .expect("await_call_no_ticks");
-    let resp: SmtpResponse = candid::decode_one(&raw).expect("decode SmtpResponse");
-    assert!(matches!(resp, SmtpResponse::Ok {}));
-
-    let status = api::email_challenge_status(env, canister_id, &challenge.nonce)
-        .expect("status call failed");
-    match status {
-        EmailChallengeStatus::NeedDkimLeaf { ref selector } => {
-            assert_eq!(selector, TEST_SELECTOR)
-        }
-        other => panic!("expected NeedDkimLeaf, got {other:?}"),
-    };
-
-    (canister_id, id, p, challenge.nonce, dkim_txt)
+    (canister_id, id, p, challenge, dkim)
 }
 
 #[test]
@@ -2377,6 +2400,283 @@ fn recovery_succeeds_for_honest_single_mailbox_from() {
     verify_delegation(&env, user_key, &signed_delegation, &env.root_key().unwrap());
     assert_eq!(signed_delegation.delegation.pubkey, session_key);
     assert_eq!(signed_delegation.delegation.expiration, expiration);
+}
+
+// ===================================================================
+// The signed `To:` must name the flow's mailbox.
+// ===================================================================
+
+/// Replace the envelope recipient of `request` with `user@id.ai`, leaving
+/// the signed headers as they are.
+fn set_envelope_recipient(request: &mut SmtpRequest, user: &str) {
+    let envelope = request
+        .envelope
+        .as_mut()
+        .expect("signed request has an envelope");
+    envelope.to = vec![SmtpAddress {
+        user: user.into(),
+        domain: "id.ai".into(),
+    }];
+}
+
+/// Assert `status` is the refusal of a message whose signed `To:` does
+/// not name the challenge mailbox.
+fn assert_signed_recipient_refused(status: &EmailChallengeStatus) {
+    match status {
+        EmailChallengeStatus::Failed(EmailChallengeError::EmailVerificationFailed(msg)) => {
+            assert!(
+                msg.contains("To"),
+                "expected a To-header refusal, got {msg:?}"
+            );
+        }
+        other => panic!("expected Failed(EmailVerificationFailed(..To..)), got {other:?}"),
+    }
+}
+
+#[test]
+fn recovery_refuses_a_message_signed_to_another_mailbox() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+
+    let challenge = api::email_recovery_prepare_delegation(
+        &env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![7u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge");
+
+    // The signed `To:` names another mailbox; the envelope names `recover@`.
+    let mut signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: TEST_ADDRESS_2,
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "recover");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert_signed_recipient_refused(&status);
+}
+
+#[test]
+fn recovery_refuses_a_message_whose_to_is_not_signed() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+
+    let challenge = api::email_recovery_prepare_delegation(
+        &env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![7u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge");
+
+    // `h=` leaves `To` out, so the `To: recover@id.ai` the message carries
+    // is not covered by the signature.
+    let msg_id = format!("<unsigned-to@{TEST_DOMAIN}>");
+    let dkim_value = signer.sign_headers(
+        &[
+            ("From", TEST_ADDRESS),
+            ("Subject", &challenge.nonce),
+            ("Date", RECOVERY_DATE),
+            ("Message-ID", &msg_id),
+        ],
+        TEST_BODY,
+        time(&env) / 1_000_000_000,
+    );
+    let header = |name: &str, value: &str| SmtpHeader {
+        name: name.into(),
+        value: value.into(),
+    };
+    let request = SmtpRequest {
+        envelope: Some(SmtpEnvelope {
+            from: SmtpAddress {
+                user: "alice".into(),
+                domain: TEST_DOMAIN.into(),
+            },
+            to: vec![SmtpAddress {
+                user: "recover".into(),
+                domain: "id.ai".into(),
+            }],
+        }),
+        message: Some(SmtpMessage {
+            headers: vec![
+                header("DKIM-Signature", &dkim_value),
+                header("From", TEST_ADDRESS),
+                header("To", "recover@id.ai"),
+                header("Subject", &challenge.nonce),
+                header("Date", RECOVERY_DATE),
+                header("Message-ID", &msg_id),
+            ],
+            body: ByteBuf::from(TEST_BODY.to_vec()),
+        }),
+        gateway_flags: None,
+        message_id: None,
+    };
+    let resp = api::smtp_request(&env, canister_id, &request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert_signed_recipient_refused(&status);
+}
+
+#[test]
+fn recovery_refuses_a_message_signed_to_the_setup_mailbox() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+
+    let challenge = api::email_recovery_prepare_delegation(
+        &env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![7u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge");
+
+    let mut signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: "register@id.ai",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "recover");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert_signed_recipient_refused(&status);
+}
+
+#[test]
+fn setup_refuses_a_message_signed_to_another_mailbox() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let (id, p) = fresh_identity(&env, canister_id);
+    let challenge =
+        api::email_recovery_credential_prepare_add(&env, canister_id, p, id, dns_input())
+            .expect("prepare_add call failed")
+            .expect("prepare_add failed");
+
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    let mut signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: TEST_ADDRESS_2,
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "register");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert_signed_recipient_refused(&status);
+    assert!(matches!(
+        api::email_recovery_credential_remove(&env, canister_id, p, id, TEST_ADDRESS)
+            .expect("remove call failed"),
+        Err(EmailChallengeError::AddressNotRegistered)
+    ));
+}
+
+#[test]
+fn setup_via_dnssec_refuses_a_message_signed_to_another_mailbox() {
+    let env = env();
+    let (canister_id, _id, _p, challenge, dkim) = prepare_dnssec_setup_challenge(&env, None);
+
+    let mut signed = dkim.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: TEST_ADDRESS_2,
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "register");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    // The DNSSEC path refuses on arrival, before asking for the DKIM leaf.
+    let status = api::email_challenge_status(&env, canister_id, &challenge.nonce)
+        .expect("status call failed");
+    assert_signed_recipient_refused(&status);
+}
+
+#[test]
+fn setup_accepts_a_signed_to_with_a_display_name() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let (id, p) = fresh_identity(&env, canister_id);
+    let challenge =
+        api::email_recovery_credential_prepare_add(&env, canister_id, p, id, dns_input())
+            .expect("prepare_add call failed")
+            .expect("prepare_add failed");
+
+    // The quoted form some clients write when the display name is the
+    // address itself, with the domain in a different case.
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    let mut signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS,
+        to: "\"register@id.ai\" <register@ID.AI>",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    set_envelope_recipient(&mut signed.request, "register");
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert!(
+        matches!(status, EmailChallengeStatus::RegistrationSucceeded),
+        "expected RegistrationSucceeded, got {status:?}",
+    );
 }
 
 // ===================================================================
