@@ -3,6 +3,7 @@ import { authenticatedStore } from "$lib/stores/authentication.store";
 import { secureRandomId, throwCanisterError, waitFor } from "$lib/utils/utils";
 import { SvelteURL } from "svelte/reactivity";
 import { POLL_INTERVAL_MS } from "$lib/constants/polling.constants";
+import { authnMethodEqual } from "$lib/utils/webAuthn";
 
 export class ConfirmAccessMethodFlow {
   #view = $state<
@@ -65,6 +66,9 @@ export class ConfirmAccessMethodFlow {
 
   confirmDevice = async (confirmationCode: string): Promise<void> => {
     const { actor, identityNumber } = get(authenticatedStore);
+    const { authn_methods: existingAuthnMethods } = await actor
+      .identity_info(identityNumber)
+      .then(throwCanisterError);
     await actor
       .authn_method_confirm(identityNumber, confirmationCode)
       .then(throwCanisterError);
@@ -77,8 +81,18 @@ export class ConfirmAccessMethodFlow {
       const info = await actor
         .identity_info(identityNumber)
         .then(throwCanisterError);
-      // Return when registration window is closed
+      // The registration window closes when the new device adds its passkey,
+      // and also when it is ended without one.
       if (info.authn_method_registration[0] === undefined) {
+        const isAuthnMethodAdded = info.authn_methods.some(
+          (authnMethod) =>
+            !existingAuthnMethods.some((existingAuthnMethod) =>
+              authnMethodEqual(existingAuthnMethod, authnMethod),
+            ),
+        );
+        if (!isAuthnMethodAdded) {
+          throw new Error("Registration ended without adding a passkey");
+        }
         return;
       }
       // Wait before retrying
