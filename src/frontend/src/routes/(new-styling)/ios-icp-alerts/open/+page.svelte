@@ -11,7 +11,7 @@
   import NotificationMock from "../NotificationMock.svelte";
 
   let target = $state<string | undefined>(undefined);
-  let shown = $state<{ title: string; body: string } | undefined>(undefined);
+  let shown = $state<{ title: string; body?: string } | undefined>(undefined);
   let stillHere = $state(false);
 
   const viaSafari = (url: string): string =>
@@ -20,7 +20,7 @@
   /** Only `https`, and only what parses: this page follows what it is handed. */
   const carried = (
     hash: string,
-  ): { url: string; title: string; body: string } | undefined => {
+  ): { url: string; title: string; body?: string } | undefined => {
     const params = new URLSearchParams(hash.replace(/^#/, ""));
     const raw = params.get("url");
     if (raw === null) {
@@ -32,7 +32,7 @@
         ? {
             url: url.toString(),
             title: params.get("title") ?? "",
-            body: params.get("body") ?? "",
+            body: params.get("body") ?? undefined,
           }
         : undefined;
     } catch {

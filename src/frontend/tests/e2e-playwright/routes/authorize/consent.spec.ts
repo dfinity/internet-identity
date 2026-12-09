@@ -700,7 +700,7 @@ test.describe("Authorize — explicit consent UI", () => {
       expect(entries.email).not.toBe(emailA);
     });
 
-    test("should restart consent for the switched-to identity and certify only its attributes", async ({
+    test("should restart consent for the switched-to identity and certify only its attributes @slow", async ({
       identities,
       signInWithIdentity,
       addAuthenticatorForIdentity,

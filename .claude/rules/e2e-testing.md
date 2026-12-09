@@ -12,6 +12,9 @@ paths:
 `e2e/use-dev-scripts` Three scripts in `scripts/` wrap the full e2e stack. Use them instead of running icp-cli and canister installs by hand:
 
 - `scripts/dev-e2e-setup`: idempotent setup. Builds canisters, starts the icp network, OpenID providers and the dev server, and exits 0 when the stack is ready. Re-running rebuilds only what changed (about 1s as a no-op, about 25s after a backend change).
+- `scripts/dev-e2e-setup --skip-build`: sets the stack up with the wasm files already in the repo root instead of building them, as CI does with the wasm it built.
+- `scripts/dev-e2e-setup --prepare`: starts the parts of the stack that need no wasm (network, OpenID providers, empty canisters). CI runs it while the wasm is still building, then `--skip-build` once it arrives.
+- `scripts/dev-e2e-setup --fetch`: only downloads the pinned network launcher and test app, which later runs reuse. CI downloads them once this way and shares them with every shard.
 - `scripts/dev-e2e-setup --teardown`: tears the stack down.
 - `e2e/offer-interactive-runs` `scripts/dev-e2e`: interactive. Runs setup plus a file watcher, opens Playwright in `--ui` mode, and tears down on Ctrl+C. Use it when the user asks to run the e2e tests themselves. When it fits, offer it to them too: it helps for visually reviewing a flow as a user, or when a run gets stuck or unclear and needs a human's eyes and judgement.
 
@@ -60,6 +63,7 @@ The `e2e-playwright` job in `.github/workflows/canister-tests.yml` is the CI ref
 - `e2e/web-first-assertions` Rely on auto-waiting, web-first assertions (`toHaveText`, `toHaveCount`, `toBeEnabled`). Don't read `textContent()` or `.count()` straight after an action, and never wait on a fixed timeout to make a test pass.
 - `e2e/listen-before-acting` Start `waitForEvent` before the action that triggers it. Install `page.clock` before navigating.
 - `e2e/canister-timeouts` Give canister-bound expectations an explicit, longer timeout, and keep the sum of waits under the test timeout.
+- `e2e/tag-slow-tests` Tag a test that runs for 40s or more (about four times the typical test) by ending its title with ` @slow`, which leaves the test's formatting alone. CI deals tests out to its shards with `scripts/e2e-shard-locations.mjs`, which counts a slow test as several, so the shard that runs it gets few others.
 - `e2e/optimistic-toggle-wait` After clicking an optimistic toggle, wait for `toBeEnabled` before asserting its state.
 - `e2e/contexts-for-devices` Model another device with a new browser context, not a new page. Close every context you create in `finally`, and attach the virtual authenticator to the page where WebAuthn runs.
 - `e2e/shared-urls` Use the shared `II_URL` constant; never hardcode origins, ports or URLs without a named constant.

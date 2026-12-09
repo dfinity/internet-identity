@@ -77,7 +77,7 @@ test.describe("a notification the app sent", () => {
   // them: longer than a scenario that only clicks through screens.
   test.setTimeout(180_000);
 
-  test("is shown by the worker and reported back to the app", async ({
+  test("is shown by the worker and reported back to the app @slow", async ({
     context,
     page,
     testApp,

@@ -50,7 +50,7 @@ const pointAt = async (
 export const openOnClick = (
   worker: ServiceWorkerGlobalScope,
   url: string,
-  shown: { title: string; body: string },
+  shown: { title: string; body?: string },
   inTheApp: boolean,
 ): Promise<void> => {
   const doorway = inTheApp ? doorwayFor(url, shown) : undefined;

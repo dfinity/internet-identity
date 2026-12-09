@@ -16,6 +16,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The nextest that builds the canister test archive and the one that runs it
+  # must agree. The digests are those of its Linux and macOS release archives.
+  NEXTEST_VERSION: "0.9.152"
+  NEXTEST_LINUX_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+  NEXTEST_MACOS_SHA256: 2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
+
 jobs:
   #####################
   # The docker builds #
@@ -87,6 +94,9 @@ jobs:
           path: internet_identity_backend.wasm.gz
 
   docker-build-archive:
+    # NOTE: the display name must contain the asset filename so that the release
+    # action can map assets to job IDs (see .github/actions/release/run.sh).
+    name: docker-build-archive (archive.wasm.gz)
     runs-on: ubuntu-latest
     needs: docker-build-base
     steps:
@@ -155,6 +165,226 @@ jobs:
           # downloaded file
           path: internet_identity_frontend.wasm.gz
 
+  # The wasm the canister and e2e tests install, built outside docker with
+  # cached toolchains and dependencies so the tests start sooner. The docker
+  # builds above produce the release wasm from the same sources.
+  build-test-wasm:
+    # No asset filenames in the name, which would make the release action take
+    # this job for the docker one that built the asset.
+    name: build-test-wasm (${{ matrix.canisters }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      # The test jobs fail on either build failing, so let the other one finish
+      # to show whether it fails too.
+      fail-fast: false
+      matrix:
+        include:
+          - canisters: backend
+            build_args: --internet-identity
+            files: internet_identity.wasm.gz
+          - canisters: archive
+            build_args: --archive
+            files: archive.wasm.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/bootstrap
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-wasm-${{ matrix.canisters }}-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
+
+      # scripts/build checks the node version for every canister.
+      - uses: ./.github/actions/install-node
+
+      - name: Build ${{ matrix.canisters }} wasm
+        run: ./scripts/build ${{ matrix.build_args }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-wasm-${{ matrix.canisters }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  # The first half of the frontend test wasm: the assets, which need node but
+  # no Rust, so build-test-wasm-frontend sets Rust up meanwhile.
+  build-test-frontend-assets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/install-node
+
+      - name: Install npm deps
+        run: npm ci --no-audit --no-fund
+
+      - name: Build frontend assets
+        run: ./scripts/build --frontend-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-frontend-assets
+          path: dist/
+          if-no-files-found: error
+
+  # The second half of the frontend test wasm: the canister, which embeds the
+  # assets of build-test-frontend-assets.
+  build-test-wasm-frontend:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/bootstrap
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-wasm-frontend-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
+
+      # scripts/build checks the node version for every canister.
+      - uses: ./.github/actions/install-node
+
+      # Compiles the canister's dependencies while the assets build. The crate
+      # embeds dist when it compiles, so it needs one, even an empty one.
+      - name: Build frontend canister dependencies
+        run: |
+          mkdir -p dist
+          ./scripts/build --only-dependencies --frontend-canister
+
+      - uses: ./.github/actions/download-run-artifacts
+        with:
+          names: test-frontend-assets
+          producer-prefixes: build-test-frontend-assets
+          path: dist
+
+      - name: Build frontend canister
+        run: ./scripts/build --frontend-canister
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-wasm-frontend
+          path: internet_identity_frontend.wasm.gz
+          if-no-files-found: error
+
+  # The latest release's wasm, for the upgrade and rollback canister tests,
+  # downloaded once for all partitions: GitHub refuses some of the downloads
+  # when every partition fetches it at once.
+  # NOTE: Here we download changing assets (i.e. the latest release) meaning that in some rare cases (after a new release)
+  # PRs that used to be green may become red (if the new release broke something). While this is not CI best practice, it's
+  # a relatively small price to pay to make sure PRs are always tested against the latest release.
+  fetch-previous-release-wasm:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Download the latest release wasm
+        run: |
+          release_url=https://github.com/dfinity/internet-identity/releases/latest/download
+          curl --fail --retry 5 --retry-all-errors -sSL "$release_url/internet_identity_production.wasm.gz" -o internet_identity_previous.wasm.gz
+          curl --fail --retry 5 --retry-all-errors -sSL "$release_url/archive.wasm.gz" -o archive_previous.wasm.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: previous-release-wasm
+          path: |
+            internet_identity_previous.wasm.gz
+            archive_previous.wasm.gz
+          if-no-files-found: error
+
+  # The tools the test jobs run that come from GitHub releases, downloaded once
+  # and shared as artifacts: dozens of test jobs fetching them each got some
+  # downloads refused. Not cached, as the repository's cache is full and would
+  # evict the docker layers for them. Tarballs, because artifacts drop the
+  # executable bit.
+  fetch-test-tools:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # 16.1.0 or newer: the first server holding a threshold key over secp256r1,
+      # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
+      # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
+      POCKET_IC_VERSION: "16.1.0"
+      POCKET_IC_LINUX_SHA256: 131219d90dcf9bf6f3ed8ee02d8f55504ea24a6db382f5680675b7bd6b7ed3bf
+      POCKET_IC_MACOS_SHA256: 9ae843fbb7ae6c6eb30137671c8629a80ef53b3a3652eb85b344847ac39f9fcd
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Downloads $1 to $2 and checks it against the SHA-256 digest $3.
+          download() {
+            curl --fail --retry 5 --retry-all-errors -sSL "$1" -o "$2"
+            echo "$3  $2" | sha256sum --check --strict -
+          }
+          mkdir -p test-tools
+
+          # The network launcher and the test app, where scripts/dev-e2e-setup
+          # looks for them.
+          scripts/dev-e2e-setup --fetch
+          tar -czf test-tools/e2e-linux.tar.gz .test-app .icp/cache/dev-e2e/launcher-*
+
+          pocket_ic_url="https://github.com/dfinity/pocketic/releases/download/$POCKET_IC_VERSION"
+          nextest_url="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION"
+          for platform in linux macos; do
+            platform_dir=$(mktemp -d)
+            case "$platform" in
+              linux)
+                pocket_ic_asset=pocket-ic-x86_64-linux.gz
+                pocket_ic_sha256="$POCKET_IC_LINUX_SHA256"
+                nextest_asset="cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+                nextest_sha256="$NEXTEST_LINUX_SHA256"
+                ;;
+              macos)
+                pocket_ic_asset=pocket-ic-arm64-darwin.gz
+                pocket_ic_sha256="$POCKET_IC_MACOS_SHA256"
+                nextest_asset="cargo-nextest-$NEXTEST_VERSION-universal-apple-darwin.tar.gz"
+                nextest_sha256="$NEXTEST_MACOS_SHA256"
+                ;;
+            esac
+            download "$pocket_ic_url/$pocket_ic_asset" "$platform_dir/pocket-ic.gz" "$pocket_ic_sha256"
+            gzip -d "$platform_dir/pocket-ic.gz"
+            chmod +x "$platform_dir/pocket-ic"
+            download "$nextest_url/$nextest_asset" "$platform_dir/nextest.tar.gz" "$nextest_sha256"
+            tar -xzf "$platform_dir/nextest.tar.gz" -C "$platform_dir"
+            rm "$platform_dir/nextest.tar.gz"
+            tar -czf "test-tools/canister-$platform.tar.gz" -C "$platform_dir" pocket-ic cargo-nextest
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-e2e
+          path: test-tools/e2e-linux.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-canister-linux
+          path: test-tools/canister-linux.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-tools-canister-macos
+          path: test-tools/canister-macos.tar.gz
+          if-no-files-found: error
+
   wasm-size:
     runs-on: ubuntu-latest
     needs: docker-build-internet_identity
@@ -216,9 +446,14 @@ jobs:
   # (note: this runs _all_ cargo tests)
   # canister-tests-run needs this job, so it is skipped along with it.
   canister-tests-build:
+    # One word, so that each canister-tests-run partition can tell its own OS's
+    # build apart in download-run-artifacts.
+    name: canister-tests-build-${{ matrix.os }}
     needs: canister-tests-needed
     if: needs.canister-tests-needed.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -233,7 +468,7 @@ jobs:
         id: cache-test-archive
         with:
           path: /tmp/test-archive
-          key: ${{ runner.os }}-rust-test-archive-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-test-archive-nextest-${{ env.NEXTEST_VERSION }}-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
 
       - uses: ./.github/actions/bootstrap
         if: steps.cache-test-archive.outputs.cache-hit != 'true'
@@ -248,8 +483,17 @@ jobs:
 
       - name: Install nextest
         if: steps.cache-test-archive.outputs.cache-hit != 'true'
+        env:
+          NEXTEST_ASSET: ${{ matrix.os == 'macos-latest' && 'universal-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+          NEXTEST_SHA256: ${{ matrix.os == 'macos-latest' && env.NEXTEST_MACOS_SHA256 || env.NEXTEST_LINUX_SHA256 }}
         run: |
-          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}  | tar zxf - -C ${CARGO_HOME:-~/.cargo}/bin
+          set -euo pipefail
+          download_dir=$(mktemp -d)
+          curl --fail --retry 5 --retry-all-errors -sSL \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-$NEXTEST_ASSET.tar.gz" \
+            -o "$download_dir/nextest.tar.gz"
+          echo "$NEXTEST_SHA256  $download_dir/nextest.tar.gz" | shasum -a 256 --check --strict -
+          tar -xzf "$download_dir/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
 
       # Rustup only installs cargo on the first call, so we use a dedicated step to get a good idea of how
       # time is spent in each step separately
@@ -287,55 +531,35 @@ jobs:
 
   canister-tests-run:
     runs-on: ${{ matrix.os }}
-    needs:
-      [
-        canister-tests-build,
-        docker-build-internet_identity,
-        docker-build-archive,
-        docker-build-internet_identity_frontend,
-      ]
+    permissions:
+      contents: read
+      actions: read
+    # The wasm and the test archive come from build-test-wasm and
+    # canister-tests-build, which this job downloads in a step rather than
+    # through `needs`: it sets up while they build, and each OS waits for its
+    # own archive only, not the slower macOS one.
+    needs: [canister-tests-needed]
+    if: needs.canister-tests-needed.outputs.run == 'true'
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        partition: ["1/3", "2/3", "3/3"]
+        partition: ["1/24", "2/24", "3/24", "4/24", "5/24", "6/24", "7/24", "8/24", "9/24", "10/24", "11/24", "12/24", "13/24", "14/24", "15/24", "16/24", "17/24", "18/24", "19/24", "20/24", "21/24", "22/24", "23/24", "24/24"]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download nextest
+      - uses: ./.github/actions/download-run-artifacts
+        with:
+          names: test-tools-canister-${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }} canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
+          producer-prefixes: fetch-test-tools canister-tests-build-${{ matrix.os }} build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
+
+      # PocketIC and nextest from fetch-test-tools; the tests find the server at
+      # the repository root.
+      - name: Unpack test tools
+        env:
+          TOOLS_PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }}
         run: |
-          set -euo pipefail
-          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }}  | tar zxf -
-
-      - name: "Download nextest test archive"
-        uses: actions/download-artifact@v4
-        with:
-          name: canister-tests-${{ matrix.os }}.tar.zst
-          path: .
-      - name: Install PocketIC server
-        uses: dfinity/pocketic@main
-        with:
-          # 16.1.0 or newer: the first server holding a threshold key over secp256r1,
-          # which is what Internet Identity signs its VAPID JWTs with. Keep in step with
-          # scripts/test-canisters.sh and the pocket-ic client in Cargo.toml.
-          pocket-ic-server-version: "16.1.0"
-
-      - name: "Download II wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_backend.wasm.gz
-          path: .
-
-      - name: "Download archive wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: archive.wasm.gz
-          path: .
-
-      - name: "Download II frontend wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_frontend.wasm.gz
-          path: .
+          tar -xzf "canister-$TOOLS_PLATFORM.tar.gz"
+          echo "POCKET_IC_BIN=$PWD/pocket-ic" >> "$GITHUB_ENV"
 
       - name: Run PocketIc
         run: |
@@ -343,18 +567,9 @@ jobs:
 
       - name: Run Tests
         run: |
-          mv internet_identity_backend.wasm.gz internet_identity.wasm.gz
-          # NOTE: Here we download changing assets (i.e. the latest release) meaning that in some rare cases (after a new release)
-          # PRs that used to be green may become red (if the new release broke something). While this is not CI best practice, it's
-          # a relatively small price to pay to make sure PRs are always tested against the latest release.
-          curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/internet_identity_production.wasm.gz -o internet_identity_previous.wasm.gz
-          curl -sSL https://github.com/dfinity/internet-identity/releases/latest/download/archive.wasm.gz -o archive_previous.wasm.gz
-
-          # We are using --partition hash instead of count, because it makes sure that the tests partition is stable across runs
-          # even if tests are added or removed. The tradeoff is that the balancing might be slightly worse, but we have enough
-          # tests that it should not be a big issue.
+          # --partition count deals the tests out round-robin, so slow neighbouring tests land in different partitions.
           # Using the CI profile which includes retries, delays, and longer timeouts
-          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition hash:${{ matrix.partition }}
+          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition count:${{ matrix.partition }}
         env:
           RUST_BACKTRACE: 1
 
@@ -418,11 +633,15 @@ jobs:
 
   e2e-playwright:
     runs-on: ubuntu-latest
-    needs: [docker-build-internet_identity, docker-build-internet_identity_frontend]
+    permissions:
+      contents: read
+      actions: read
+    # The wasm comes from build-test-wasm, which this job downloads in a step
+    # rather than through `needs`, so that it sets up while the build runs.
     strategy:
       matrix:
         device: ["desktop", "mobile"]
-        shard: ["1_6", "2_6", "3_6", "4_6", "5_6", "6_6"]
+        shard: ["1_32", "2_32", "3_32", "4_32", "5_32", "6_32", "7_32", "8_32", "9_32", "10_32", "11_32", "12_32", "13_32", "14_32", "15_32", "16_32", "17_32", "18_32", "19_32", "20_32", "21_32", "22_32", "23_32", "24_32", "25_32", "26_32", "27_32", "28_32", "29_32", "30_32", "31_32", "32_32"]
         include:
           - device: "chrome-extension"
             shard: "1_1"
@@ -432,38 +651,12 @@ jobs:
     env:
       # Suffix used for tagging artifacts
       artifact_suffix: next-${{ matrix.device }}-${{ matrix.shard }}
-      # All test OpenID provider ports we spin up (see
-      # /src/test_openid_provider). 11105 / 11106 back the direct OpenID
-      # fixtures; 11107 backs the SSO discovery (two-hop) fixture; 11108 is an
-      # Entra-style provider (pairwise `sub` + stable `oid`) for the non-`sub`
-      # gating tests; 11109 only serves a well-known pointing at the 11107 IdP,
-      # a second SSO discovery domain for the same accounts (domain-mismatch
-      # tests); 11110 issues the tokens of the "Apple" provider.
-      openid_providers: "11105 11106 11107 11108 11109 11110"
-      # The Entra-style provider port — started with pairwise env below.
-      pairwise_openid_provider: "11108"
-      # The alias discovery-domain port and the IdP it points at.
-      alias_openid_provider: "11109"
-      alias_openid_target: "11107"
-      # The "Apple" provider: configured with Apple's real authorize URL so the
-      # frontend takes its Sign in with Apple paths, while its tokens come from
-      # this port. The tests route https://appleid.apple.com to it and back (see
-      # fixtures/apple.ts), the only redirect URI it accepts.
-      apple_openid_provider: "11110"
-      apple_redirect_uri: "https://appleid.apple.com/e2e/callback"
-      # Direct OpenID provider ports — only these get an `openid_configs`
-      # entry on the canister. 11107 is intentionally excluded: it's
-      # registered exclusively as an SSO `DiscoverableOidcConfig`, so the
-      # JWT verification path uses the discoverable provider (and the
-      # resulting credential is `sso:<domain>`-keyed). If 11107 were
-      # also in `openid_configs`, both providers would match
-      # `iss=http://localhost:11107` and the direct one would win first
-      # (registered earlier), producing an `openid:`-keyed credential
-      # the SSO attribute scope can't reach.
-      direct_openid_providers: "11105 11106"
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-node
+
+      # Not ./.github/actions/setup-node: this job builds nothing, so it needs
+      # no wasm-pack, whose download fails when many shards fetch it at once.
+      - uses: ./.github/actions/install-node
 
       - name: Install npm deps
         run: npm ci --no-audit --no-fund
@@ -474,25 +667,6 @@ jobs:
       - name: Install icp-cli
         run: npm install -g @icp-sdk/icp-cli@$(cat .icp-cli-version | tr -d '[:space:]')
 
-      # Pin the network launcher (which bundles pocket-ic) because
-      # `icp network start` otherwise fetches `releases/latest`, and
-      # hold it at v16.1.0 or newer: that is the first launcher whose
-      # pocket-ic holds a threshold key over secp256r1, which is what
-      # Internet Identity signs its VAPID JWTs with. Without one, no
-      # browser can subscribe and every notification test fails.
-      # Keep in step with scripts/dev-e2e-setup.
-      - name: Pin icp-cli-network-launcher
-        run: |
-          launcher_tag=v16.1.0-2026-10-22-03-29
-          launcher_dir="$RUNNER_TEMP/icp-cli-network-launcher-x86_64-linux-$launcher_tag"
-          curl --proto '=https' --tlsv1.2 -fsSL \
-            -o "$RUNNER_TEMP/launcher.tar.gz" \
-            "https://github.com/dfinity/icp-cli-network-launcher/releases/download/$launcher_tag/icp-cli-network-launcher-x86_64-linux-$launcher_tag.tar.gz"
-          tar xzf "$RUNNER_TEMP/launcher.tar.gz" -C "$RUNNER_TEMP"
-          test -x "$launcher_dir/icp-cli-network-launcher"
-          test -x "$launcher_dir/pocket-ic"
-          echo "ICP_CLI_NETWORK_LAUNCHER_PATH=$launcher_dir/icp-cli-network-launcher" >> "$GITHUB_ENV"
-
       # Helps with debugging
       - name: Show versions
         run: |
@@ -501,142 +675,58 @@ jobs:
           echo node --version
           node --version
 
-      # Needs to run before the canisters so they can fetch the JWK keys
-      # from these test OpenID provider instances immediately after starting.
-      - name: "Run test OpenID providers"
-        run: |
-          npm ci --prefix ./src/test_openid_provider
-          for port in ${{ env.openid_providers }}; do
-            if [ "$port" = "${{ env.pairwise_openid_provider }}" ]; then
-              # Entra-style: pairwise `sub` + a stable `oid`, named for the
-              # dialog copy. Pairwise needs single-host redirect_uris; the e2e II
-              # origin is https://id.ai, so restrict to that one callback.
-              OIDC_SUBJECT_TYPE=pairwise OIDC_SSO_NAME="Entra SSO" OIDC_REDIRECT_URIS="https://id.ai/callback" \
-                npm start --prefix ./src/test_openid_provider -- "$port" | tee -a "test-openid-provider-${port}-logs.txt" &
-            elif [ "$port" = "${{ env.apple_openid_provider }}" ]; then
-              OIDC_REDIRECT_URIS="${{ env.apple_redirect_uri }}" \
-                npm start --prefix ./src/test_openid_provider -- "$port" | tee -a "test-openid-provider-${port}-logs.txt" &
-            elif [ "$port" = "${{ env.alias_openid_provider }}" ]; then
-              # Alias discovery domain: its well-known hands II the target
-              # provider's OIDC configuration, so sign-ins through it hit the
-              # same IdP and accounts (see fixtures/sso.ts).
-              OIDC_ISSUER="http://localhost:${{ env.alias_openid_target }}" OIDC_SSO_NAME="Test SSO alias" \
-                npm start --prefix ./src/test_openid_provider -- "$port" | tee -a "test-openid-provider-${port}-logs.txt" &
-            else
-              npm start --prefix ./src/test_openid_provider -- "$port" | tee -a "test-openid-provider-${port}-logs.txt" &
-            fi
-          done
-
-      # Render the frontend canister's init_args file from the template
-      # so `icp.yaml`'s `init_args.path` resolves when icp-cli loads the
-      # project. Locally this happens via the `postinstall` npm hook; in
-      # CI we invoke it explicitly because not every job runs `npm
-      # install` before `icp`. CI overrides init args via `--args` at
-      # install time, so the rendered placeholder content is never parsed.
-      - name: "Render frontend init_args stub"
-        run: scripts/render-local-init-args
-
-      - name: "Run icp-cli"
-        run: icp network start -d
-
-      - name: "Download II backend wasm"
-        uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-run-artifacts
         with:
-          name: internet_identity_backend.wasm.gz
-          path: .
+          names: test-tools-e2e
+          producer-prefixes: fetch-test-tools
 
-      - name: "Download II frontend wasm"
-        uses: actions/download-artifact@v4
-        with:
-          name: internet_identity_frontend.wasm.gz
-          path: .
-
-      # Puts the wasm at .test-app/test_app.wasm and the frontend (which the
-      # chrome-extension project loads as an unpacked extension) at
+      # The network launcher, where scripts/dev-e2e-setup looks for it, and the
+      # test app: the wasm at .test-app/test_app.wasm and the frontend (which
+      # the chrome-extension project loads as an unpacked extension) at
       # .test-app/dist.
-      - name: "Fetch test app"
-        uses: ./.github/actions/fetch-test-app
+      - name: Unpack test tools
+        run: tar -xzf e2e-linux.tar.gz
 
-      - name: Create Canisters
-        run: |
-          icp canister create internet_identity
-          icp canister create internet_identity_frontend
-          icp canister create test_app
+      # Starts what needs no wasm (the test OpenID providers, the icp network,
+      # empty canisters) while the wasm builds.
+      - name: Prepare e2e stacks
+        run: scripts/dev-e2e-setup --prepare
 
-      - name: Generate OpenID configs
-        id: openid-configs
-        run: |
-          svg='<svg viewBox=\\\"0 0 24 24\\\"><path d=\\\"m14 2.8-2.6 1.8v16.6l2.6-1.4zm-3.3 5.4C1.9 9 2 14.7 2 14.7c0 5.6 8.7 6.5 8.7 6.5v-1.9c-6.3-1-5.5-4.5-5.5-4.5.3-4 5.5-4.3 5.5-4.3Zm4 0v2.1s1.6 0 3 1.2l-1.5.6 5.8 1.4V9l-2 1.1s-1.7-1.7-5.3-1.9z\\\" style=\\\"fill: currentColor;\\\"></path></svg>'
-          configs=()
-          for port in ${{ env.direct_openid_providers }}; do
-            configs+=("record { name = \\\"Test OpenID $port\\\"; logo = \\\"$svg\\\"; issuer = \\\"http://localhost:$port\\\"; client_id = \\\"internet_identity\\\"; jwks_uri = \\\"http://localhost:$port/jwks\\\"; auth_uri = \\\"http://localhost:$port/auth\\\"; auth_scope = vec { \\\"openid\\\"; \\\"profile\\\"; \\\"email\\\" }; fedcm_uri = opt \\\"\\\"; email_verification = opt variant { Google }; }")
-          done
-          apple_port=${{ env.apple_openid_provider }}
-          configs+=("record { name = \\\"Apple\\\"; logo = \\\"$svg\\\"; issuer = \\\"http://localhost:$apple_port\\\"; client_id = \\\"internet_identity\\\"; jwks_uri = \\\"http://localhost:$apple_port/jwks\\\"; auth_uri = \\\"https://appleid.apple.com/auth/authorize\\\"; auth_scope = vec { \\\"openid\\\"; \\\"email\\\"; \\\"name\\\" }; fedcm_uri = opt \\\"\\\"; email_verification = opt variant { Apple }; }")
-          openid_configs="$(IFS='; '; echo "${configs[*]}")"
-          echo "OPENID_CONFIGS=$openid_configs" >> "$GITHUB_OUTPUT"
+      # Listing the tests reads the canister ids, so it follows the canisters'
+      # creation. Without locations, Playwright would run every test of the
+      # project.
+      - name: Pick this shard's tests
+        env:
+          DEVICE: ${{ matrix.device }}
+          SHARD: ${{ matrix.shard }}
+        run: scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}" > "$RUNNER_TEMP/shard-locations"
 
-      - name: Deploy canisters
-        run: |
-          # NOTE: icp canister install will run the sync steps from icp.yaml
-          # Trust anchor for the DNSSEC chain assembled by the e2e
-          # signer (`src/frontend/tests/e2e-playwright/utils/dnssecTestSigner.ts`).
-          # Derived fresh from the signer's seed so there's no hardcoded
-          # digest to drift out of sync.
-          dnssec_config="$(node src/frontend/tests/e2e-playwright/utils/renderDnssecTestAnchor.mjs)"
-          # The test app as the local gateway serves it, which is the one origin both
-          # a browser and the replica itself can reach: the notification delivery test
-          # has the canister read the app's sender list over an outcall, and
-          # `nice-name.com` resolves in the browser alone. A loopback origin means a
-          # loopback push endpoint and a plain-HTTP sender list, so both escapes are
-          # opened too (matches dev-e2e-setup).
-          TEST_APP_CANISTER_ID=$(icp canister status test_app --id-only)
-          TEST_APP_LOCAL_ORIGIN="http://$TEST_APP_CANISTER_ID.localhost:8000"
-          icp canister install internet_identity --wasm internet_identity_backend.wasm.gz --args "(opt record { mcp_official_url = opt opt \"https://official-mcp.id.ai/mcp\"; captcha_config = opt record { max_unsolved_captchas= 50:nat64; captcha_trigger = variant {Static = variant { CaptchaDisabled }}}; related_origins = opt vec { \"https://id.ai\"; \"https://identity.ic0.app\"; \"https://identity.internetcomputer.org\" }; new_flow_origins = opt vec { \"https://id.ai\" }; openid_configs = opt vec { ${{ steps.openid-configs.outputs.OPENID_CONFIGS }} }; sso_allow_insecure_discovery = opt true; enable_dnssec_email_recovery = opt true; notifications_enabled = opt true; notifications_allow_insecure_endpoint = opt true; notifications_allow_insecure_sender_list = opt true; dnssec_config = $dnssec_config })"
-          II_CANISTER_ID=$(icp canister status internet_identity --id-only)
-          icp canister install internet_identity_frontend --wasm internet_identity_frontend.wasm.gz --args "(record { backend_canister_id = principal \"$II_CANISTER_ID\"; backend_origin = \"https://backend.id.ai\"; related_origins = opt vec { \"https://id.ai\"; \"https://identity.ic0.app\"; \"https://identity.internetcomputer.org\" }; fetch_root_key = opt true; dev_csp = opt true })"
-          # The e2e serves the test app from the nice-name.com alt-origin, so its
-          # ICRC-167 callback (https://nice-name.com/callback) isn't one of the
-          # canister-id gateway origins the app derives on its own — declare it
-          # explicitly so II's allow-list check passes (matches dev-e2e-setup).
-          icp canister install test_app --wasm .test-app/test_app.wasm --args "(opt record { auth_callbacks = vec { \"https://nice-name.com/callback\" } })"
-          # The test app's notification library reads where it is served and which
-          # Internet Identity to send through from the canister's environment. Without
-          # them it refuses to send at all.
-          icp canister settings update test_app \
-            --add-environment-variable "notification_origin=$TEST_APP_LOCAL_ORIGIN" \
-            --add-environment-variable "notification_sender=$II_CANISTER_ID"
+      - uses: ./.github/actions/download-run-artifacts
+        with:
+          names: test-wasm-backend test-wasm-frontend
+          producer-prefixes: build-test-wasm build-test-frontend-assets
 
-      - name: Run dev server
-        id: dev-server-start
-        run: |
-          SEPARATE_FRONTEND_CANISTER=1 TLS_DEV_SERVER=1 NO_HOT_RELOAD=1 npm run dev | tee -a > dev-server-logs.txt &
-          dev_server_pid=$!
-          echo "dev_server_pid=$dev_server_pid" >> "$GITHUB_OUTPUT"
+      # Installs the canisters and starts the dev server, with
+      # the wasm downloaded above.
+      - name: Set up e2e stacks
+        run: scripts/dev-e2e-setup --skip-build
 
+      # The runner is discarded after the job, so the stacks are not torn down.
       - name: Run Playwright tests
+        env:
+          DEVICE: ${{ matrix.device }}
         run: |
-          npx playwright test --project ${{ matrix.device }} --workers 1 --shard=$(tr <<<'${{ matrix.shard }}' -s _ /) --reporter=line,html
+          mapfile -t locations < "$RUNNER_TEMP/shard-locations"
+          npx playwright test --project="$DEVICE" --reporter=line,html "${locations[@]}"
 
-      - name: Stop icp-cli
-        if: ${{ always() }}
-        run: icp network stop
-
-      - name: Stop dev server
-        if: ${{ always() }}
-        # `2>/dev/null || true` so cleanup never fails an otherwise-green job:
-        # under `bash -e` a bare `kill` of an already-exited dev server (the
-        # backgrounded `npm run dev | tee` pipeline PID is often reaped before
-        # this step) exits non-zero and would fail the run. Anything still
-        # alive is reaped by the runner's orphan-process cleanup.
-        run: kill ${{ steps.dev-server-start.outputs.dev_server_pid }} 2>/dev/null || true
-
-      - name: Archive dev server logs
+      - name: Archive e2e stack logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: dev-server-logs-${{ env.artifact_suffix }}
-          path: dev-server-logs.txt
+          name: e2e-stack-logs-${{ env.artifact_suffix }}
+          path: .icp/cache/dev-e2e/logs/
+          # The logs live under .icp/, which upload-artifact skips by default.
+          include-hidden-files: true
           if-no-files-found: ignore
 
       - name: Archive playwright reports
@@ -647,12 +737,42 @@ jobs:
           path: playwright-report/
           if-no-files-found: ignore
 
-  # Aggregate all e2e matrix jobs, used in branch protection
+  # Aggregate all e2e matrix jobs, used in branch protection. It runs even when
+  # a job it needs fails, because GitHub counts a skipped required check as
+  # passed.
   e2e-all:
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions: {}
     needs: [e2e-playwright]
     steps:
-      - run: echo e2e ok
+      - env:
+          E2E_RESULT: ${{ needs.e2e-playwright.result }}
+        run: |
+          echo "e2e-playwright: $E2E_RESULT"
+          test "$E2E_RESULT" = success
+
+  # Aggregate all canister test partitions, used in branch protection. The
+  # partitions are skipped only when canister-tests-needed decides the tests
+  # need not run; any other skip, failure or cancellation fails this job.
+  canister-tests-all:
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    needs: [canister-tests-needed, canister-tests-run]
+    steps:
+      - env:
+          NEEDED_RESULT: ${{ needs.canister-tests-needed.result }}
+          TESTS_NEEDED: ${{ needs.canister-tests-needed.outputs.run }}
+          TESTS_RESULT: ${{ needs.canister-tests-run.result }}
+        run: |
+          echo "canister-tests-needed: $NEEDED_RESULT (run=$TESTS_NEEDED), canister-tests-run: $TESTS_RESULT"
+          test "$NEEDED_RESULT" = success
+          if [ "$TESTS_NEEDED" = true ]; then
+            test "$TESTS_RESULT" = success
+          else
+            test "$TESTS_RESULT" = skipped
+          fi
 
   # This prepares all the files necessary for a release (all flavors of Wasm, release notes).
   # On release tags, a new release is created and the assets are uploaded.
@@ -741,13 +861,15 @@ jobs:
 
       - name: Print prepare-release-inputs
         env:
-          # use an env variable so that the GitHub templating does not cause issues with string escaping
+          # use env variables so that the GitHub templating does not cause issues with string escaping
           # see: https://github.com/orgs/community/discussions/32012
+          PIPELINE_JOBS: ${{ steps.pipeline-jobs.outputs.result }}
+          LATEST_RELEASE_TAG: ${{ steps.latest-release-tag.outputs.result }}
           CHANGELOG: ${{ steps.changelog.outputs.result }}
         run: |
-          echo -e 'pipeline jobs:\n${{ steps.pipeline-jobs.outputs.result }}'
-          echo "latest-release-tag: ${{ steps.latest-release-tag.outputs.result }}"
-          echo -e "changelog:\n$CHANGELOG"
+          printf 'pipeline jobs:\n%s\n' "$PIPELINE_JOBS"
+          printf 'latest-release-tag: %s\n' "$LATEST_RELEASE_TAG"
+          printf 'changelog:\n%s\n' "$CHANGELOG"
 
       - name: Prepare release
         uses: ./.github/actions/release

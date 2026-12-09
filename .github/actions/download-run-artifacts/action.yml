@@ -1,0 +1,132 @@
+name: "download-run-artifacts"
+description: >
+  Wait until this workflow run has uploaded every named artifact, then extract
+  each into `path`. A job can then set itself up while the jobs it depends on
+  are still running, instead of starting only once they finish. Fails as soon
+  as a job whose name starts with one of `producer-prefixes` fails or is
+  cancelled, and after `timeout-seconds`. Each download is retried when it
+  stalls, which actions/download-artifact does now and then for minutes after
+  the files are already on disk.
+inputs:
+  names:
+    description: Space-separated names of the artifacts to download.
+    required: true
+  producer-prefixes:
+    description: Space-separated name prefixes of the jobs that upload the artifacts.
+    required: true
+  path:
+    description: The directory to extract the artifacts into.
+    default: "."
+  timeout-seconds:
+    description: How long to wait for the artifacts before failing.
+    default: "1800"
+runs:
+  using: "composite"
+  steps:
+    - name: Download artifacts
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAMES: ${{ inputs.names }}
+        PRODUCER_PREFIXES: ${{ inputs.producer-prefixes }}
+        TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        DESTINATION: ${{ inputs.path }}
+        REPOSITORY: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        # A hundred jobs wait at once, and they share the repository's API rate
+        # limit, so they poll every 10s with full pages.
+        poll_interval_seconds=10
+        # The GitHub API now and then answers a poll with a truncated response.
+        max_consecutive_poll_errors=5
+        # A request to the GitHub API can hang for minutes before the server
+        # cancels it.
+        poll_timeout_seconds=30
+        download_timeout_seconds=60
+        download_attempts=3
+        run_url="repos/$REPOSITORY/actions/runs/$RUN_ID"
+
+        # Runs the command after the timeout (seconds, the first argument) in a
+        # child and kills it once the timeout passes, exiting with the child's
+        # status, or 124 on a timeout.
+        # A parent does the killing because gh, a Go program, ignores the
+        # SIGALRM an `alarm` before `exec` would send it. macOS runners have
+        # no `timeout`.
+        run_with_timeout() {
+          perl -e '
+            my $timeout = shift;
+            my $pid = fork() // die "fork: $!";
+            if ($pid == 0) { exec @ARGV or die "exec: $!" }
+            local $SIG{ALRM} = sub { kill "KILL", $pid; waitpid($pid, 0); exit 124 };
+            alarm $timeout;
+            waitpid($pid, 0);
+            exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+          ' "$@"
+        }
+
+        deadline=$((SECONDS + TIMEOUT_SECONDS))
+        consecutive_poll_errors=0
+        poll_failed() {
+          consecutive_poll_errors=$((consecutive_poll_errors + 1))
+          if [ "$consecutive_poll_errors" -ge "$max_consecutive_poll_errors" ]; then
+            echo "::error::Polling the run failed $consecutive_poll_errors times in a row"
+            exit 1
+          fi
+          sleep "$poll_interval_seconds"
+        }
+        while true; do
+          if ! uploaded=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$run_url/artifacts?per_page=100" --jq '.artifacts[].name'); then
+            poll_failed
+            continue
+          fi
+          missing=()
+          for name in $ARTIFACT_NAMES; do
+            grep -qxF "$name" <<<"$uploaded" || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "All artifacts uploaded: $ARTIFACT_NAMES"
+            break
+          fi
+
+          if ! unsuccessful_jobs=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$run_url/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name'); then
+            poll_failed
+            continue
+          fi
+          consecutive_poll_errors=0
+          failed_producers=()
+          while IFS= read -r job_name; do
+            for prefix in $PRODUCER_PREFIXES; do
+              case "$job_name" in "$prefix"*) failed_producers+=("$job_name") ;; esac
+            done
+          done <<<"$unsuccessful_jobs"
+          if [ "${#failed_producers[@]}" -gt 0 ]; then
+            echo "::error::A job producing the artifacts did not succeed: ${failed_producers[*]}"
+            exit 1
+          fi
+
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error::Timed out after ${TIMEOUT_SECONDS}s waiting for: ${missing[*]}"
+            exit 1
+          fi
+          sleep "$poll_interval_seconds"
+        done
+
+        for name in $ARTIFACT_NAMES; do
+          for ((attempt = 1; ; attempt++)); do
+            download_dir=$(mktemp -d)
+            if run_with_timeout "$download_timeout_seconds" gh run download "$RUN_ID" --repo "$REPOSITORY" --name "$name" --dir "$download_dir"; then
+              mkdir -p "$DESTINATION"
+              cp -R "$download_dir"/. "$DESTINATION"
+              echo "Downloaded $name"
+              break
+            fi
+            if [ "$attempt" -ge "$download_attempts" ]; then
+              echo "::error::Could not download $name in $download_attempts attempts"
+              exit 1
+            fi
+            echo "::warning::Download of $name failed or stalled, retrying"
+          done
+        done

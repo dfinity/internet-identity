@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cbor(map)]
 pub struct StorablePwaSubscription {
     #[n(0)]
-    pub subscription: StorableWebPushSubscription,
+    pub subscription: Option<StorableWebPushSubscription>, // None on a slot its app disabled before any subscribe
     #[cbor(n(1), with = "minicbor::bytes")]
     pub account_principal: Vec<u8>,
     #[n(2)]
@@ -29,7 +29,9 @@ pub struct StorablePwaSubscription {
 /// [`StorablePwaSubscription`] read back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PwaSubscription {
-    pub subscription: WebPushSubscription,
+    /// What the installed web app registered. `None` on a slot its app disabled before it
+    /// prepared or set a subscription there.
+    pub subscription: Option<WebPushSubscription>,
     pub account_principal: Principal,
     /// When the app disabled the subscription on its device: nothing is sent to it from
     /// then on, and the device is not notified another way, until the slot is prepared or
@@ -50,7 +52,9 @@ impl TryFrom<StorablePwaSubscription> for PwaSubscription {
             account_principal,
             disabled_at_ns,
         } = value;
-        let subscription = WebPushSubscription::try_from(subscription)?;
+        let subscription = subscription
+            .map(WebPushSubscription::try_from)
+            .transpose()?;
         let account_principal = Principal::try_from_slice(&account_principal)
             .map_err(|err| format!("the account principal does not read back: {err}"))?;
         Ok(Self {
@@ -68,7 +72,7 @@ impl From<PwaSubscription> for StorablePwaSubscription {
             account_principal,
             disabled_at_ns,
         } = value;
-        let subscription = StorableWebPushSubscription::from(subscription);
+        let subscription = subscription.map(StorableWebPushSubscription::from);
         let account_principal = account_principal.as_slice().to_vec();
         Self {
             subscription,
@@ -304,11 +308,11 @@ mod tests {
                     ),
                 },
                 StorablePwaSubscription {
-                    subscription: StorableWebPushSubscription::Pending {
+                    subscription: Some(StorableWebPushSubscription::Pending {
                         secret_key: vec![1; 32],
                         sender_seed: vec![2; 32],
                         minted_at_ns: 6,
-                    },
+                    }),
                     account_principal: vec![5; 29],
                     disabled_at_ns: None,
                 },
@@ -337,11 +341,11 @@ mod tests {
 
     fn pending_subscription(seed: u8) -> StorablePwaSubscription {
         StorablePwaSubscription {
-            subscription: StorableWebPushSubscription::Pending {
+            subscription: Some(StorableWebPushSubscription::Pending {
                 secret_key: vec![seed; 32],
                 sender_seed: vec![seed; 32],
                 minted_at_ns: 6,
-            },
+            }),
             account_principal: vec![5; 29],
             disabled_at_ns: None,
         }
@@ -375,7 +379,7 @@ mod tests {
         #[cbor(map)]
         struct StorablePwaSubscriptionWithoutDisabledTime {
             #[n(0)]
-            subscription: StorableWebPushSubscription,
+            subscription: Option<StorableWebPushSubscription>,
             #[cbor(n(1), with = "minicbor::bytes")]
             account_principal: Vec<u8>,
         }
@@ -405,6 +409,25 @@ mod tests {
         minicbor::encode(&disabled_subscription, &mut buffer).unwrap();
         let decoded: StorablePwaSubscription = minicbor::decode(&buffer).unwrap();
         assert_eq!(decoded, disabled_subscription);
+    }
+
+    /// A slot its app disabled before any subscribe is written without key 0, and reads
+    /// back as disabled with no subscription.
+    #[test]
+    fn should_roundtrip_a_disabled_slot_without_a_subscription() {
+        let disabled_slot = StorablePwaSubscription {
+            subscription: None,
+            account_principal: vec![5; 29],
+            disabled_at_ns: Some(8),
+        };
+        let mut buffer = Vec::new();
+        minicbor::encode(&disabled_slot, &mut buffer).unwrap();
+
+        let decoded: StorablePwaSubscription = minicbor::decode(&buffer).unwrap();
+        assert_eq!(decoded, disabled_slot);
+        let read_back = PwaSubscription::try_from(decoded).expect("a readable row");
+        assert_eq!(read_back.subscription, None);
+        assert_eq!(read_back.disabled_at_ns, Some(8));
     }
 
     #[test]
@@ -477,11 +500,11 @@ mod tests {
                     ),
                 },
                 StorablePwaSubscription {
-                    subscription: StorableWebPushSubscription::Pending {
+                    subscription: Some(StorableWebPushSubscription::Pending {
                         secret_key: vec![1; 32],
                         sender_seed: vec![2; 32],
                         minted_at_ns: 6,
-                    },
+                    }),
                     account_principal: vec![5; 29],
                     disabled_at_ns: None,
                 },
