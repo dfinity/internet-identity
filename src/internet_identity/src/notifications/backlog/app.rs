@@ -107,7 +107,7 @@ const _: () = assert!(APP_BACKLOG.pressure_cleared_below < APP_BACKLOG.max_entri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::admission_queue::{Admission, Admitted, FullCause, Taken};
+    use crate::admission_queue::{Admission, Admitted, FullCause, PassDecision, Taken};
 
     fn results<Key>(admitted: Vec<Admitted<Key>>) -> Vec<Admission> {
         admitted
@@ -357,9 +357,12 @@ mod tests {
         limit: usize,
         now_ns: u64,
     ) -> Vec<Taken<OriginSha256, PendingNotification>> {
-        backlog
-            .take_batch(limit, now_ns, |batch| Ok::<_, ()>(batch.to_vec()))
-            .unwrap()
+        let mut taken = Vec::new();
+        backlog.take_pass(limit, now_ns, |offered| {
+            taken.push(offered.clone());
+            PassDecision::Consume
+        });
+        taken
     }
 
     fn ids_taken(backlog: &mut AppBacklog, limit: usize, now_ns: u64) -> Vec<u64> {

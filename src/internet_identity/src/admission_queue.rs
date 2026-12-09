@@ -149,6 +149,17 @@ pub(crate) struct Taken<Sender, Item> {
     pub(crate) entry: Entry<Item>,
 }
 
+/// What [`AdmissionQueue::take_pass`] does with the entry it offers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PassDecision {
+    /// Remove it from the queue.
+    Consume,
+    /// Leave it queued and offer the entries behind it.
+    Defer,
+    /// Leave it queued and end the pass.
+    Stop,
+}
+
 /// Expired entries count until removed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct QueueStats {
@@ -542,57 +553,61 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         admissions
     }
 
-    /// Remove up to `limit` live entries if synchronous `store` succeeds.
-    /// On error, entries go back with their timestamps and the queue's clocks are restored;
-    /// scheduling cursors, group clocks and the state of a sender the take emptied are not.
-    pub(crate) fn take_batch<T, E>(
+    /// Offer live entries to `decide` one at a time in rotation order, examining at most
+    /// `max_examined`, and remove those it consumes.
+    ///
+    /// A deferred entry stays queued and is offered no more this pass, so the entries
+    /// queued behind it, its sender's included, are offered next. `Stop` leaves the
+    /// entry it is given and ends the pass. Deferred and stopped entries keep their
+    /// timestamps, and the queue's clocks read as though they never left; scheduling
+    /// cursors, group clocks and the state of a sender they emptied are not restored.
+    pub(crate) fn take_pass(
         &mut self,
-        limit: usize,
+        max_examined: usize,
         now_ns: Timestamp,
-        store: impl FnOnce(&[Taken<Sender, Item>]) -> Result<T, E>,
-    ) -> Result<T, E> {
-        // Discard expired entries before taking, so they don't consume turns.
-        if limit > 0 {
-            self.discard_all_expired(now_ns);
+        mut decide: impl FnMut(&Taken<Sender, Item>) -> PassDecision,
+    ) {
+        if max_examined == 0 {
+            return;
         }
+        self.discard_all_expired(now_ns);
         let nonempty_since_ns = self.nonempty_since_ns;
         let at_capacity_since_ns = self.at_capacity_since_ns;
-        let last_taken_ns = self.last_taken_ns;
 
-        // Remove the batch before storing, so the store sees a consistent view of the queue.
-        let batch = self.remove_batch(limit, now_ns);
-        match store(&batch) {
-            Ok(stored) => Ok(stored),
-            Err(error) => {
-                for taken in batch {
-                    self.put_back_entry(&taken.sender, taken.entry);
-                }
-                self.nonempty_since_ns = nonempty_since_ns;
-                self.at_capacity_since_ns = at_capacity_since_ns;
-                self.last_taken_ns = last_taken_ns;
-                Err(error)
-            }
-        }
-    }
-    // Remove up to `limit` live entries, advancing the sender cursor and recording the last take time.
-    fn remove_batch(&mut self, limit: usize, now_ns: Timestamp) -> Vec<Taken<Sender, Item>> {
-        let mut taken = Vec::new();
-
-        while taken.len() < limit {
+        let mut left_entries = Vec::new();
+        let mut is_any_consumed = false;
+        for _ in 0..max_examined {
             let Some(sender) = self.next_sender_in_rotation() else {
                 break;
             };
-            // Each iteration takes an entry or removes a sender with no live entries.
-            if let Some(entry) = self.take_live_entry(&sender, now_ns) {
-                taken.push(Taken { sender, entry });
+            let Some(entry) = self.take_live_entry(&sender, now_ns) else {
+                continue;
+            };
+            let taken = Taken { sender, entry };
+            match decide(&taken) {
+                PassDecision::Consume => is_any_consumed = true,
+                PassDecision::Defer => left_entries.push(taken),
+                PassDecision::Stop => {
+                    left_entries.push(taken);
+                    break;
+                }
             }
         }
 
-        if !taken.is_empty() {
+        if !left_entries.is_empty() {
+            for taken in left_entries {
+                self.put_back_entry(&taken.sender, taken.entry);
+            }
+            self.nonempty_since_ns = nonempty_since_ns;
+            // Occupancy only fell during the pass, so it was lowest where it ends.
+            if self.stored_total >= self.config.pressure_cleared_below {
+                self.at_capacity_since_ns = at_capacity_since_ns;
+            }
+        }
+        if is_any_consumed {
             self.last_taken_ns = now_ns;
         }
         self.forget_quiet_lanes(now_ns);
-        taken
     }
 
     pub(crate) fn stats(&self, now_ns: Timestamp) -> QueueStats {
@@ -999,6 +1014,20 @@ mod tests {
         }
     }
 
+    /// Consumes up to `limit` entries in one pass, answering what it took.
+    fn remove_batch<Sender: Clone + Ord, Item: QueueItem>(
+        backlog: &mut AdmissionQueue<Sender, Item>,
+        limit: usize,
+        now_ns: Timestamp,
+    ) -> Vec<Taken<Sender, Item>> {
+        let mut taken = Vec::new();
+        backlog.take_pass(limit, now_ns, |offered| {
+            taken.push(offered.clone());
+            PassDecision::Consume
+        });
+        taken
+    }
+
     fn keys_taken(taken: &[Taken<u8, TestItem>]) -> Vec<(u8, u8)> {
         taken.iter().map(|t| t.entry.item.key()).collect()
     }
@@ -1079,7 +1108,7 @@ mod tests {
             vec![Admission::Folded]
         );
 
-        let taken = backlog.remove_batch(1, 150);
+        let taken = remove_batch(&mut backlog, 1, 150);
         assert_eq!(keys_taken(&taken), vec![(1, 1)]);
         assert_eq!(taken[0].entry.expires_at_ns, 190);
         assert_eq!(taken[0].entry.received_at_ns, 1);
@@ -1095,7 +1124,7 @@ mod tests {
         }
 
         // Lifetime is capped at 251ns; the last resend would otherwise expire at 350ns.
-        assert!(backlog.remove_batch(1, 252).is_empty());
+        assert!(remove_batch(&mut backlog, 1, 252).is_empty());
         assert_eq!(backlog.stats(252).discarded_expired, 1);
         assert_consistent(&backlog);
     }
@@ -1107,7 +1136,7 @@ mod tests {
 
         backlog.admit(1, vec![expiring(1, 1, 50)], 2);
 
-        assert_eq!(keys_taken(&backlog.remove_batch(1, 40)), vec![(1, 1)]);
+        assert_eq!(keys_taken(&remove_batch(&mut backlog, 1, 40)), vec![(1, 1)]);
     }
 
     #[test]
@@ -1117,7 +1146,7 @@ mod tests {
         backlog.admit(1, vec![expiring(1, 1, 50)], 2);
 
         // Nanosecond 101 was the deadline it would have kept without the resend.
-        assert!(backlog.remove_batch(1, 60).is_empty());
+        assert!(remove_batch(&mut backlog, 1, 60).is_empty());
         assert_eq!(backlog.stats(60).discarded_expired, 1);
         assert_consistent(&backlog);
     }
@@ -1132,7 +1161,7 @@ mod tests {
         backlog.admit(1, vec![in_lane(1, 1, 0)], 3);
 
         assert_eq!(
-            keys_taken(&backlog.remove_batch(2, 4)),
+            keys_taken(&remove_batch(&mut backlog, 2, 4)),
             vec![(1, 1), (2, 2)]
         );
         assert_consistent(&backlog);
@@ -1147,7 +1176,7 @@ mod tests {
         backlog.admit(1, vec![item(1, 1)], 10);
 
         assert_eq!(
-            keys_taken(&backlog.remove_batch(2, 20)),
+            keys_taken(&remove_batch(&mut backlog, 2, 20)),
             vec![(2, 2), (1, 1)]
         );
         assert_consistent(&backlog);
@@ -1178,7 +1207,7 @@ mod tests {
         backlog.admit(1, vec![expiring(1, 1, 11)], 1);
 
         // The queue deadline would be 101ns without the item deadline.
-        assert!(backlog.remove_batch(10, 12).is_empty());
+        assert!(remove_batch(&mut backlog, 10, 12).is_empty());
         assert_eq!(backlog.stats(12).discarded_expired, 1);
         assert_consistent(&backlog);
     }
@@ -1188,10 +1217,13 @@ mod tests {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![expiring(1, 1, 10_000)], 1);
 
-        assert_eq!(keys_taken(&backlog.remove_batch(10, 100)), vec![(1, 1)]);
+        assert_eq!(
+            keys_taken(&remove_batch(&mut backlog, 10, 100)),
+            vec![(1, 1)]
+        );
 
         backlog.admit(1, vec![expiring(2, 2, 10_000)], 1);
-        assert!(backlog.remove_batch(10, 101).is_empty());
+        assert!(remove_batch(&mut backlog, 10, 101).is_empty());
         assert_consistent(&backlog);
     }
 
@@ -1215,7 +1247,7 @@ mod tests {
         backlog.admit(1, vec![expiring(2, 2, 20)], 2);
 
         assert_eq!(
-            keys_taken(&backlog.remove_batch(10, 3)),
+            keys_taken(&remove_batch(&mut backlog, 10, 3)),
             vec![(2, 2), (1, 1)]
         );
         assert_consistent(&backlog);
@@ -1235,7 +1267,7 @@ mod tests {
         let mut backlog = TestQueue::new(config(), 0);
         admit_each(&mut backlog, 1, vec![item(1, 1), item(2, 2), item(3, 3)], 1);
 
-        let taken = backlog.remove_batch(10, 5);
+        let taken = remove_batch(&mut backlog, 10, 5);
 
         assert_eq!(keys_taken(&taken), vec![(1, 1), (2, 2), (3, 3)]);
         assert_consistent(&backlog);
@@ -1251,7 +1283,7 @@ mod tests {
             1,
         );
 
-        let taken = backlog.remove_batch(10, 5);
+        let taken = remove_batch(&mut backlog, 10, 5);
 
         assert_eq!(keys_taken(&taken), vec![(3, 3), (1, 1), (2, 2)]);
     }
@@ -1275,7 +1307,7 @@ mod tests {
         );
 
         assert_eq!(
-            keys_taken(&backlog.remove_batch(10, 7)),
+            keys_taken(&remove_batch(&mut backlog, 10, 7)),
             vec![(1, 1), (2, 2), (4, 4), (3, 3), (5, 5), (6, 6)]
         );
         assert_consistent(&backlog);
@@ -1322,7 +1354,7 @@ mod tests {
     fn a_lane_that_just_emptied_still_holds_its_share_of_turns() {
         let mut backlog = TestQueue::new(roomy_config(), 0);
         backlog.admit(1, vec![item(1, 1)], 1);
-        backlog.remove_batch(10, 2);
+        remove_batch(&mut backlog, 10, 2);
         assert_eq!(backlog.stats(2).active_senders, 0);
 
         let low: Vec<_> = (1..=4).map(|id| in_lane(id, id, 1)).collect();
@@ -1346,9 +1378,9 @@ mod tests {
     fn a_lane_quiet_for_a_whole_window_gives_its_share_back() {
         let mut backlog = TestQueue::new(roomy_config(), 0);
         backlog.admit(1, vec![item(1, 1)], 1);
-        backlog.remove_batch(10, 2);
+        remove_batch(&mut backlog, 10, 2);
 
-        backlog.remove_batch(10, 102);
+        remove_batch(&mut backlog, 10, 102);
         assert!(backlog.lane_held_ns.is_empty());
 
         let low: Vec<_> = (1..=9).map(|id| in_lane(id, id, 1)).collect();
@@ -1449,7 +1481,7 @@ mod tests {
 
         backlog.admit(1, vec![in_lane(1, 1, 99)], 1);
 
-        assert_eq!(keys_taken(&backlog.remove_batch(10, 2)), vec![(1, 1)]);
+        assert_eq!(keys_taken(&remove_batch(&mut backlog, 10, 2)), vec![(1, 1)]);
     }
 
     #[test]
@@ -1556,7 +1588,7 @@ mod tests {
         );
         admit_each(&mut backlog, 1, vec![item(7, 1), item(7, 2)], 1);
 
-        backlog.remove_batch(1, 3);
+        remove_batch(&mut backlog, 1, 3);
 
         assert_eq!(
             results(backlog.admit(1, vec![item(7, 3)], 4)),
@@ -1574,7 +1606,10 @@ mod tests {
             results(backlog.admit(1, vec![item(1, 1)], 101)),
             vec![Admission::Accepted]
         );
-        assert_eq!(keys_taken(&backlog.remove_batch(1, 101)), vec![(1, 1)]);
+        assert_eq!(
+            keys_taken(&remove_batch(&mut backlog, 1, 101)),
+            vec![(1, 1)]
+        );
         assert_eq!(backlog.stats(101).discarded_expired, 1);
         assert_consistent(&backlog);
     }
@@ -1594,7 +1629,10 @@ mod tests {
             results(backlog.admit(1, vec![item(1, 2)], 101)),
             vec![Admission::Accepted]
         );
-        assert_eq!(keys_taken(&backlog.remove_batch(1, 101)), vec![(1, 2)]);
+        assert_eq!(
+            keys_taken(&remove_batch(&mut backlog, 1, 101)),
+            vec![(1, 2)]
+        );
         assert_consistent(&backlog);
     }
 
@@ -1605,7 +1643,7 @@ mod tests {
         backlog.admit(2, vec![item(2, 1)], 1);
         admit_each(&mut backlog, 3, vec![item(3, 1), item(3, 2)], 1);
 
-        let taken = backlog.remove_batch(5, 5);
+        let taken = remove_batch(&mut backlog, 5, 5);
 
         assert_eq!(senders_taken(&taken), vec![1, 2, 3, 1, 3]);
         assert_eq!(backlog.stored_total, 1);
@@ -1617,9 +1655,9 @@ mod tests {
         admit_each(&mut backlog, 1, vec![item(1, 1), item(1, 2)], 1);
         admit_each(&mut backlog, 2, vec![item(2, 1), item(2, 2)], 1);
 
-        let first = backlog.remove_batch(1, 5);
-        let second = backlog.remove_batch(1, 6);
-        let third = backlog.remove_batch(1, 7);
+        let first = remove_batch(&mut backlog, 1, 5);
+        let second = remove_batch(&mut backlog, 1, 6);
+        let third = remove_batch(&mut backlog, 1, 7);
 
         assert_eq!(senders_taken(&first), vec![1]);
         assert_eq!(senders_taken(&second), vec![2]);
@@ -1685,7 +1723,7 @@ mod tests {
         backlog.admit(1, vec![item(1, 1)], 1);
         backlog.admit(2, vec![item(2, 1)], 1);
 
-        backlog.remove_batch(1, 2);
+        remove_batch(&mut backlog, 1, 2);
 
         assert_eq!(backlog.stats(2).active_senders, 1);
         assert_consistent(&backlog);
@@ -1760,7 +1798,7 @@ mod tests {
         backlog.admit(1, vec![item(9, 9)], 1);
 
         for tick in 2..60 {
-            assert!(backlog.remove_batch(0, tick).is_empty());
+            assert!(remove_batch(&mut backlog, 0, tick).is_empty());
         }
 
         assert_eq!(hint_at(&mut backlog, 60), 60_000);
@@ -1789,7 +1827,7 @@ mod tests {
         assert!(backlog.stats(1).at_capacity_for_ns.is_some());
 
         // Three removals bring occupancy below the reset threshold of six.
-        backlog.remove_batch(3, 2);
+        remove_batch(&mut backlog, 3, 2);
 
         assert!(backlog.stats(2).at_capacity_for_ns.is_none());
         assert_consistent(&backlog);
@@ -1800,7 +1838,7 @@ mod tests {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![item(1, 1)], 1);
 
-        assert!(backlog.remove_batch(0, 30).is_empty());
+        assert!(remove_batch(&mut backlog, 0, 30).is_empty());
 
         assert_eq!(backlog.stats(30).silence_ns, 30);
         assert_eq!(backlog.stored_total, 1);
@@ -1811,7 +1849,7 @@ mod tests {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![item(1, 1)], 1);
 
-        let taken = backlog.remove_batch(10, 101);
+        let taken = remove_batch(&mut backlog, 10, 101);
 
         assert!(taken.is_empty());
         assert_eq!(backlog.stats(101).discarded_expired, 1);
@@ -1838,16 +1876,28 @@ mod tests {
         assert_consistent(&backlog);
     }
 
+    /// Offers every entry to `decide`, answering the keys it was offered in order.
+    fn keys_offered(
+        backlog: &mut TestQueue,
+        max_examined: usize,
+        now_ns: Timestamp,
+        mut decide: impl FnMut(&(u8, u8)) -> PassDecision,
+    ) -> Vec<(u8, u8)> {
+        let mut offered_keys = Vec::new();
+        backlog.take_pass(max_examined, now_ns, |offered| {
+            let key = offered.entry.item.key();
+            offered_keys.push(key);
+            decide(&key)
+        });
+        offered_keys
+    }
+
     #[test]
-    fn a_stored_batch_is_taken_for_good() {
+    fn consumed_entries_are_taken_for_good() {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![item(1, 1), item(2, 2)], 1);
 
-        let keys = backlog
-            .take_batch(2, 30, |batch| {
-                Ok::<_, ()>(batch.iter().map(|t| t.entry.item.key()).collect::<Vec<_>>())
-            })
-            .unwrap();
+        let keys = keys_offered(&mut backlog, 2, 30, |_| PassDecision::Consume);
 
         assert_eq!(keys, vec![(1, 1), (2, 2)]);
         assert_eq!(backlog.stored_total, 0);
@@ -1856,28 +1906,107 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_the_caller_cannot_store_stays_in_the_queue() {
+    fn deferred_entries_stay_in_the_queue_as_they_were() {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![item(1, 1), item(2, 2)], 1);
 
-        let outcome = backlog.take_batch(2, 30, |batch| {
-            assert_eq!(batch.len(), 2, "the batch reaches the caller either way");
-            Err::<(), _>("no room downstream")
-        });
+        let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::Defer);
 
-        assert_eq!(outcome, Err("no room downstream"));
+        // Each is offered once, however many the pass may examine.
+        assert_eq!(keys, vec![(1, 1), (2, 2)]);
         assert_eq!(backlog.stored_total, 2);
-        assert_eq!(backlog.stats(30).silence_ns, 30);
+        assert_eq!(
+            backlog.stats(30).silence_ns,
+            30,
+            "a deferral is no progress"
+        );
         assert_consistent(&backlog);
 
-        let retried = backlog.remove_batch(2, 40);
+        let retried = remove_batch(&mut backlog, 2, 40);
         assert_eq!(keys_taken(&retried), vec![(1, 1), (2, 2)]);
         assert_eq!(retried[0].entry.received_at_ns, 1);
         assert_eq!(retried[0].entry.expires_at_ns, 101);
     }
 
     #[test]
-    fn a_batch_the_caller_cannot_store_keeps_its_lanes_backoff_running() {
+    fn a_deferred_entry_leaves_its_senders_next_entry_to_be_taken() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1), item(2, 2), item(3, 3)], 1);
+
+        let keys = keys_offered(&mut backlog, 10, 30, |key| match key {
+            (1, 1) => PassDecision::Defer,
+            _ => PassDecision::Consume,
+        });
+
+        assert_eq!(keys, vec![(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(
+            keys_taken(&remove_batch(&mut backlog, 10, 40)),
+            vec![(1, 1)]
+        );
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_deferred_entry_leaves_other_senders_entries_to_be_taken() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1)], 1);
+        backlog.admit(2, vec![item(2, 2)], 1);
+
+        let keys = keys_offered(&mut backlog, 10, 30, |key| match key {
+            (1, 1) => PassDecision::Defer,
+            _ => PassDecision::Consume,
+        });
+
+        assert_eq!(keys, vec![(1, 1), (2, 2)]);
+        assert_eq!(backlog.stored_total, 1);
+        assert_eq!(backlog.stats(30).silence_ns, 0);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_stop_ends_the_pass_and_leaves_the_entry_it_was_given() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1), item(2, 2)], 1);
+
+        let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::Stop);
+
+        assert_eq!(keys, vec![(1, 1)]);
+        assert_eq!(backlog.stored_total, 2);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_pass_examines_no_more_than_it_is_allowed() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1), item(2, 2), item(3, 3)], 1);
+
+        let keys = keys_offered(&mut backlog, 2, 30, |_| PassDecision::Defer);
+
+        assert_eq!(keys, vec![(1, 1), (2, 2)]);
+        assert_eq!(backlog.stored_total, 3);
+    }
+
+    #[test]
+    fn deferred_entries_keep_the_queue_under_pressure() {
+        let mut backlog = full_queue(1);
+        backlog.admit(1, vec![item(9, 9)], 1);
+        assert!(backlog.stats(1).at_capacity_for_ns.is_some());
+
+        // Deferring three would take occupancy below the reset threshold of six were
+        // they gone, and they are not.
+        let mut num_offered = 0;
+        backlog.take_pass(3, 2, |_| {
+            num_offered += 1;
+            PassDecision::Defer
+        });
+
+        assert_eq!(num_offered, 3);
+        assert_eq!(backlog.stats(2).at_capacity_for_ns, Some(1));
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_deferred_entry_keeps_its_lanes_backoff_running() {
         let mut backlog = TestQueue::new(roomy_config(), 0);
         let low: Vec<_> = (1..=3).map(|id| in_lane(id, id, 1)).collect();
         backlog.admit(1, [vec![item(9, 9)], low].concat(), 1);
@@ -1892,7 +2021,7 @@ mod tests {
             }]
         );
 
-        assert!(backlog.take_batch(2, 15, |_| Err::<(), _>(())).is_err());
+        backlog.take_pass(2, 15, |_| PassDecision::Defer);
 
         assert_eq!(
             refused(&mut backlog, 15),
@@ -1904,11 +2033,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_store_after_an_expiry_sweep_leaves_the_clocks_matching_what_is_left() {
+    fn a_deferral_after_an_expiry_sweep_leaves_the_clocks_matching_what_is_left() {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![expiring(1, 1, 10), expiring(2, 2, 10)], 1);
 
-        assert!(backlog.take_batch(10, 20, |_| Err::<(), _>(())).is_err());
+        backlog.take_pass(10, 20, |_| PassDecision::Defer);
 
         assert_eq!(backlog.stored_total, 0);
         assert_consistent(&backlog);
@@ -1940,7 +2069,7 @@ mod tests {
         backlog.admit(1, vec![item(1, 1)], 1);
         backlog.admit(1, vec![item(2, 2)], 150);
 
-        let taken = backlog.remove_batch(10, 151);
+        let taken = remove_batch(&mut backlog, 10, 151);
 
         assert_eq!(keys_taken(&taken), vec![(2, 2)]);
         assert_eq!(backlog.stats(151).discarded_expired, 1);
@@ -1953,7 +2082,7 @@ mod tests {
         backlog.admit(2, vec![item(2, 2)], 1);
         backlog.admit(3, vec![item(3, 3)], 50);
 
-        let taken = backlog.remove_batch(1, 101);
+        let taken = remove_batch(&mut backlog, 1, 101);
 
         assert_eq!(senders_taken(&taken), vec![3]);
         assert_eq!(backlog.stats(101).discarded_expired, 2);
@@ -2070,7 +2199,7 @@ mod tests {
             results(queue.admit(1, vec![NoLanes(1)], 1)),
             vec![Admission::Accepted]
         );
-        assert_eq!(queue.remove_batch(10, 2).len(), 1);
+        assert_eq!(remove_batch(&mut queue, 10, 2).len(), 1);
     }
 
     fn full_queue(sender: u8) -> TestQueue {

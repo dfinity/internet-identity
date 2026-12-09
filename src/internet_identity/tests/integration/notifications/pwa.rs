@@ -30,6 +30,7 @@ use pocket_ic::common::rest::{CanisterHttpMethod, CanisterHttpRequest};
 use std::time::Duration;
 
 mod disable;
+mod dispatch;
 mod same_device;
 mod suite;
 

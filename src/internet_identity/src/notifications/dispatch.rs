@@ -3,7 +3,7 @@
 //! before it posts, and spawns the posts rather than awaiting them. Nothing is
 //! retried; every outcome is counted.
 
-use crate::admission_queue::{Admission, Taken};
+use crate::admission_queue::{Admission, PassDecision, Taken};
 use crate::notifications::backlog::app::PendingNotification;
 use crate::notifications::backlog::identity::{IdentityWakeUpPath, PendingIdentityNotification};
 use crate::notifications::browser_inbox;
@@ -409,17 +409,22 @@ fn seal_and_post(mut deliveries: Vec<Delivery>, pass_bytes: &[u8; 32], now_ns: T
     }
 }
 
-/// The loop both halves of a pass run: take one item at a time, expand it into the posts
-/// its entries name, and stop at the budget or at [`MAX_TAKEN_PER_PASS`] items, so items
-/// that wake nothing cannot run on.
+/// The pass both backlogs run: offer one item at a time, expand it into the posts its
+/// entries name, and stop at the budget or once [`MAX_TAKEN_PER_PASS`] items were
+/// examined, so items that wake nothing cannot run on.
 ///
 /// The budget counts posts rather than the items they came from, and is checked before
-/// each take, so the last item taken may expand past it. The real gate on over-committing
-/// is the permit a post has to acquire before it leaves, which settles what it cannot get
-/// as rejected.
-fn plan_from_backlog(
+/// each item, so the last item planned may expand past it. The real gate on
+/// over-committing is the permit a post has to acquire before it leaves, which settles
+/// what it cannot get as rejected.
+///
+/// `run_pass` runs the backlog's [`crate::admission_queue::AdmissionQueue::take_pass`]
+/// with the decision it is given, and `fan_out` plans one item into the deliveries it is
+/// given.
+fn plan_from_backlog<Sender, Item>(
     max_posts: usize,
-    mut take_one: impl FnMut() -> Result<Option<Vec<Delivery>>, ()>,
+    run_pass: impl FnOnce(&mut dyn FnMut(&Taken<Sender, Item>) -> PassDecision),
+    mut fan_out: impl FnMut(&Taken<Sender, Item>, &mut Vec<Delivery>) -> FanOutOutcome,
 ) -> Vec<Delivery> {
     if !notifications_enabled() {
         return Vec::new();
@@ -429,37 +434,33 @@ fn plan_from_backlog(
     let budget = max_posts.min(post_capacity());
 
     let mut deliveries = Vec::new();
-    for _ in 0..MAX_TAKEN_PER_PASS {
+    run_pass(&mut |taken| {
+        use FanOutOutcome::*;
+
         if deliveries.len() >= budget {
-            break;
+            return PassDecision::Stop;
         }
-        match take_one() {
-            // An item that woke nobody is still spent: only a signature on its way is
-            // reason to leave one where it is.
-            Ok(Some(planned)) => deliveries.extend(planned),
-            Ok(None) | Err(()) => break,
+        // An item that woke nobody is still spent: only something on its way is reason
+        // to leave one where it is.
+        match fan_out(taken, &mut deliveries) {
+            Planned => PassDecision::Consume,
+            WaitingForRelay => PassDecision::Defer,
+            WaitingForKey => PassDecision::Stop,
         }
-    }
+    });
     deliveries
 }
 
 pub(crate) fn plan_identity_pass(max_posts: usize, now_ns: Timestamp) -> Vec<Delivery> {
-    plan_from_backlog(max_posts, || {
-        state::identity_backlog_mut(now_ns, |backlog| {
-            backlog.take_batch(1, now_ns, |batch| {
-                let Some(taken) = batch.first() else {
-                    return Ok(None);
-                };
-                let mut planned = Vec::new();
-                if fan_out_to_destinations(&taken.entry.item, now_ns, &mut planned) {
-                    // Nothing was deposited and a signature is coming: leave it in the
-                    // backlog for the next pass rather than spending it on nothing.
-                    return Err(());
-                }
-                Ok(Some(planned))
+    plan_from_backlog(
+        max_posts,
+        |decide| {
+            state::identity_backlog_mut(now_ns, |backlog| {
+                backlog.take_pass(MAX_TAKEN_PER_PASS, now_ns, decide)
             })
-        })
-    })
+        },
+        |taken, deliveries| fan_out_to_destinations(&taken.entry.item, now_ns, deliveries),
+    )
 }
 
 /// The kind of inbox entry `pending` deposits, and the installed web app route it wakes
@@ -519,24 +520,24 @@ fn find_identity_wake_up_address<M: Memory + Clone>(
 
 /// One wake-up per entry the item names, at the address its kind reaches that entry by.
 /// An absent destination is every entry of the identity.
-/// Answers whether this notification is still waiting on something that is coming: the
-/// caller leaves it in the backlog rather than spending it.
+/// Answers whether this notification was planned or is still waiting on something that
+/// is coming, which leaves it in the backlog rather than spending it.
 fn fan_out_to_destinations(
     pending: &PendingIdentityNotification,
     now_ns: Timestamp,
     deliveries: &mut Vec<Delivery>,
-) -> bool {
+) -> FanOutOutcome {
     // Every push names the key its subscription was made with, so without ours there is
     // nothing to post. Asked for once; the next pass finds it.
     if vapid_key::public_key().is_none() {
         vapid_key::ensure_public_key();
-        return true;
+        return FanOutOutcome::WaitingForKey;
     }
     let labels = Labels::identity(&pending.urgency);
     storage_borrow_mut(|storage| {
         let Ok(mut anchor) = storage.read(pending.anchor_number) else {
             delivery_metrics::count_lost(Reason::StorageError, &labels);
-            return false;
+            return FanOutOutcome::Planned;
         };
         let destinations: Vec<BrowserId> = match &pending.destination {
             Some(named) => named.clone(),
@@ -591,13 +592,13 @@ fn fan_out_to_destinations(
 
         if planned.is_empty() {
             delivery_metrics::count_lost(Reason::NoDevice, &labels);
-            return false;
+            return FanOutOutcome::Planned;
         }
         // All or none, and before anything is deposited: an entry left in the backlog for
         // one browser and deposited for another would be shown twice.
         let relay_origins: Vec<String> = planned.iter().map(|one| one.0.clone()).collect();
         let Some(jwts) = relays::live_tokens_for(&relay_origins, now_ns) else {
-            return true;
+            return FanOutOutcome::WaitingForRelay;
         };
 
         let mut to_post = Vec::new();
@@ -637,30 +638,23 @@ fn fan_out_to_destinations(
                 ic_cdk::println!("Failed to queue what Internet Identity has to say: {err}")
             }
         }
-        false
+        FanOutOutcome::Planned
     })
 }
 
 /// Take notifications in backlog order and queue each for its recipient's browsers,
-/// returning the wake-ups to post. Taken one at a time, so a pass stops at its budget,
+/// returning the wake-ups to post. Offered one at a time, so a pass stops at its budget,
 /// and never more than [`MAX_TAKEN_PER_PASS`], so ones that wake nothing cannot run on.
 pub(crate) fn plan_pass(max_posts: usize, now_ns: Timestamp) -> Vec<Delivery> {
-    plan_from_backlog(max_posts, || {
-        state::notification_backlog_mut(now_ns, |backlog| {
-            backlog.take_batch(1, now_ns, |batch| {
-                let Some(taken) = batch.first() else {
-                    return Ok(None);
-                };
-                let mut planned = Vec::new();
-                if fan_out_to_browsers(taken, now_ns, &mut planned) {
-                    // Nothing was deposited and a signature is coming: leave it in the
-                    // backlog for the next pass rather than spending it on nothing.
-                    return Err(());
-                }
-                Ok(Some(planned))
+    plan_from_backlog(
+        max_posts,
+        |decide| {
+            state::notification_backlog_mut(now_ns, |backlog| {
+                backlog.take_pass(MAX_TAKEN_PER_PASS, now_ns, decide)
             })
-        })
-    })
+        },
+        |taken, deliveries| fan_out_to_browsers(taken, now_ns, deliveries),
+    )
 }
 
 /// Queue the notification for every browser that can be woken, preparing a wake-up
@@ -669,18 +663,18 @@ pub(crate) fn plan_pass(max_posts: usize, now_ns: Timestamp) -> Vec<Delivery> {
 ///
 /// Queued anywhere, the app has notified the identity, which is what its list of apps
 /// shows as last notified: from here on only that browser decides whether it is shown.
-/// Answers whether this notification is still waiting on something that is coming: the
-/// caller leaves it in the backlog rather than spending it.
+/// Answers whether this notification was planned or is still waiting on something that
+/// is coming, which leaves it in the backlog rather than spending it.
 fn fan_out_to_browsers(
     taken: &Taken<OriginSha256, PendingNotification>,
     now_ns: Timestamp,
     out: &mut Vec<Delivery>,
-) -> bool {
+) -> FanOutOutcome {
     // Every push names the key its subscription was made with, so without ours there is
     // nothing to post. Asked for once; the next pass finds it.
     if vapid_key::public_key().is_none() {
         vapid_key::ensure_public_key();
-        return true;
+        return FanOutOutcome::WaitingForKey;
     }
     let pending = &taken.entry.item;
     let queued_entry = InboxNotification {
@@ -698,7 +692,7 @@ fn fan_out_to_browsers(
     storage_borrow_mut(|storage| {
         let Ok(mut anchor) = storage.read(pending.anchor_number) else {
             delivery_metrics::count_lost(Reason::StorageError, &labels);
-            return false;
+            return FanOutOutcome::Planned;
         };
         let apps: Vec<Option<NotificationApp>> = anchor
             .browsers()
@@ -744,13 +738,13 @@ fn fan_out_to_browsers(
             .collect();
         if woken.is_empty() {
             delivery_metrics::count_lost(Reason::NoDevice, &labels);
-            return false;
+            return FanOutOutcome::Planned;
         }
         // All or none, and before anything is deposited: an entry left in the backlog for
         // one browser and deposited for another would be shown twice.
         let relay_origins: Vec<String> = woken.iter().map(|one| one.0.clone()).collect();
         let Some(jwts) = relays::live_tokens_for(&relay_origins, now_ns) else {
-            return true;
+            return FanOutOutcome::WaitingForRelay;
         };
         let mut to_post = Vec::new();
         let mut deposits = Deposits::default();
@@ -798,8 +792,19 @@ fn fan_out_to_browsers(
                 ic_cdk::println!("Failed to queue a notification for its browsers: {err}")
             }
         }
-        false
+        FanOutOutcome::Planned
     })
+}
+
+/// What became of one notification a pass offered to its fan-out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FanOutOutcome {
+    /// Spent: deposited and planned for, or lost and counted as such.
+    Planned,
+    /// Internet Identity's push key is being fetched, which every wake-up waits on.
+    WaitingForKey,
+    /// A token for one of the relays it reaches is on its way.
+    WaitingForRelay,
 }
 
 /// What one fan-out deposited, counted once the write that stores it has gone through.
