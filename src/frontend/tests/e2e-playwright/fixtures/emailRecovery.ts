@@ -117,10 +117,12 @@ class EmailRecoveryWizard {
     ).toBeVisible();
     await expect(this.#view.getByText(opts.recipient)).toBeVisible();
     // The Subject token is rendered in a monospaced span; assert
-    // that the canister-issued shape matches the prefix.
-    await expect(
-      this.#view.getByText(/II-Recovery-[0-9a-f]{16}/),
-    ).toBeVisible();
+    // that the canister-issued shape matches the flow's prefix.
+    const token =
+      opts.recipient === "register@id.ai"
+        ? /II-Register-[0-9a-f]{16}/
+        : /II-Recovery-[0-9a-f]{16}/;
+    await expect(this.#view.getByText(token)).toBeVisible();
   }
 
   async close(): Promise<void> {

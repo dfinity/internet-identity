@@ -163,16 +163,16 @@ fn prepare_add_returns_well_formed_challenge() {
             .expect("call failed")
             .expect("prepare_add failed");
 
-    // Nonce shape: matches the canister's `II-Recovery-` prefix and
+    // Nonce shape: matches the setup flow's `II-Register-` prefix and
     // the documented suffix length (8 hex bytes → 16 chars).
     assert!(
-        challenge.nonce.starts_with("II-Recovery-"),
+        challenge.nonce.starts_with("II-Register-"),
         "unexpected nonce prefix: {}",
         challenge.nonce
     );
     assert_eq!(
         challenge.nonce.len(),
-        "II-Recovery-".len() + 16,
+        "II-Register-".len() + 16,
         "unexpected nonce length: {}",
         challenge.nonce
     );
@@ -210,7 +210,7 @@ fn prepare_add_accepts_a_domain_that_is_not_reserved() {
         .expect("call failed")
         .expect("prepare_add should accept a domain outside reserved_domains");
     assert!(
-        challenge.nonce.starts_with("II-Recovery-"),
+        challenge.nonce.starts_with("II-Register-"),
         "unexpected nonce: {}",
         challenge.nonce
     );
@@ -741,7 +741,7 @@ fn register_with_dnssec_disabled_uses_doh() {
         .expect("call failed")
         .expect("prepare_add should succeed via DoH");
     assert!(
-        challenge.nonce.starts_with("II-Recovery-"),
+        challenge.nonce.starts_with("II-Register-"),
         "unexpected nonce: {}",
         challenge.nonce
     );

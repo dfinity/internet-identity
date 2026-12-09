@@ -136,7 +136,7 @@ test.describe("Email recovery — real DNSSEC + DKIM flow", () => {
       setupDialog.getByRole("heading", { name: "Verify your email" }),
     ).toBeVisible();
     const setupNonce = await setupDialog
-      .getByText(/II-Recovery-[0-9a-f]{16}/)
+      .getByText(/II-Register-[0-9a-f]{16}/)
       .textContent();
     if (setupNonce === null) {
       throw new Error("setup wizard did not render a nonce");

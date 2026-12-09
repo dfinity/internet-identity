@@ -24,7 +24,7 @@
 //!   follow-up).
 
 use crate::email_inbound::prepare::prepare_common;
-use crate::email_inbound::{PendingKind, MAX_SESSION_KEY_BYTES, NONCE_PREFIX};
+use crate::email_inbound::{PendingKind, MAX_SESSION_KEY_BYTES, NONCE_PREFIX, SETUP_NONCE_PREFIX};
 use internet_identity_interface::internet_identity::types::email_challenge::{
     EmailChallenge, EmailChallengeDnsInput, EmailChallengeError,
 };
@@ -62,7 +62,7 @@ pub async fn prepare_add(
             anchor,
             authorization_key,
         },
-        NONCE_PREFIX,
+        SETUP_NONCE_PREFIX,
     )
     .await
 }
@@ -344,7 +344,7 @@ mod tests {
         ));
         let challenge = result.expect("expected Ok");
 
-        assert!(challenge.nonce.starts_with(super::NONCE_PREFIX));
+        assert!(challenge.nonce.starts_with("II-Register-"));
         // expires_at is in nanoseconds since epoch; we passed
         // now_secs = 1_000.
         assert_eq!(

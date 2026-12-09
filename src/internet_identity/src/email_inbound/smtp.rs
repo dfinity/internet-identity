@@ -465,8 +465,8 @@ enum RecipientFlow {
     Recovery,
 }
 
-/// Look up the `Subject:` header and extract the `II-Recovery-…` /
-/// `II-Verify-…` nonce it carries. Case-insensitive on the header
+/// Look up the `Subject:` header and extract the `II-Register-…` /
+/// `II-Recovery-…` / `II-Verify-…` nonce it carries. Case-insensitive on the header
 /// name and the nonce prefix. The **entire** canonical Subject must
 /// be the token — see [`find_nonce_with_prefix`] for why we no longer
 /// accept the token as a substring.
@@ -496,13 +496,15 @@ fn extract_nonce_from_subject(
 /// header value — extracted into its own function so the unit
 /// tests can drive it without a full `SmtpMessage`.
 ///
-/// Tries the recovery prefix (`II-Recovery-…`) first, then the
-/// verified-email prefix (`II-Verify-…`); whichever matches wins, the
+/// Tries the setup prefix (`II-Register-…`), the recovery prefix
+/// (`II-Recovery-…`) and the verified-email prefix (`II-Verify-…`);
+/// whichever matches wins, the
 /// returned nonce keeps that prefix, and the pending map's
 /// `PendingKind` ultimately determines the flow. A forged prefix
 /// without a matching pending entry simply drops at the lookup step.
 fn find_nonce_in(haystack: &str) -> Option<String> {
-    find_nonce_with_prefix(haystack, super::NONCE_PREFIX)
+    find_nonce_with_prefix(haystack, super::SETUP_NONCE_PREFIX)
+        .or_else(|| find_nonce_with_prefix(haystack, super::NONCE_PREFIX))
         .or_else(|| find_nonce_with_prefix(haystack, super::VERIFIED_EMAIL_NONCE_PREFIX))
 }
 
@@ -1097,6 +1099,10 @@ mod tests {
         );
         assert_eq!(find_nonce_in(&verify), Some(verify.clone()));
         assert_eq!(find_nonce_in(&format!("Re: {verify}")), None);
+
+        let setup = format!("II-Register-{}", "0123456789abcdef");
+        assert_eq!(find_nonce_in(&setup), Some(setup.clone()));
+        assert_eq!(find_nonce_in(&format!("Re: {setup}")), None);
     }
 
     #[test]
