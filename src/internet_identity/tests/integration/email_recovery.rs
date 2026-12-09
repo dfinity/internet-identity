@@ -2470,8 +2470,9 @@ fn confirm_pairing_session(
 }
 
 /// Assert that `session` can no longer add a passkey to `identity_number`,
-/// and that the identity, read as `passkey_principal`, has no registration
-/// and no such passkey.
+/// that the identity, read as `passkey_principal`, has no registration and
+/// no such passkey, and that `passkey_principal` can enter registration mode
+/// again with `PAIRING_REGISTRATION_ID`.
 fn assert_pairing_session_ended(
     env: &PocketIc,
     canister_id: candid::Principal,
@@ -2501,6 +2502,16 @@ fn assert_pairing_session_ended(
         .authn_methods
         .into_iter()
         .any(|data| data.authn_method == new_passkey.authn_method));
+
+    api_v2::authn_method_registration_mode_enter(
+        env,
+        canister_id,
+        passkey_principal,
+        identity_number,
+        Some(PAIRING_REGISTRATION_ID.to_string()),
+    )
+    .expect("authn_method_registration_mode_enter call failed")
+    .expect("the registration id should be free again");
 }
 
 #[test]

@@ -747,6 +747,15 @@ fn should_end_registration_mode_when_openid_credential_is_removed() -> Result<()
         api::api_v2::identity_info(&env, canister_id, test_principal, identity_number)?
             .expect("identity_info failed");
     assert_eq!(identity_info.authn_method_registration, None);
+
+    api::api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        Some("0fZr4".to_string()),
+    )?
+    .expect("the registration id should be free again");
     Ok(())
 }
 

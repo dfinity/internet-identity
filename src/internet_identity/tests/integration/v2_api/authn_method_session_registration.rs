@@ -752,8 +752,9 @@ fn confirm_session(
     Ok(())
 }
 
-/// Asserts that `session` can no longer add `new_authn_method` to `identity_number`, and that
-/// the identity has no registration and no `new_authn_method`.
+/// Asserts that `session` can no longer add `new_authn_method` to `identity_number`, that the
+/// identity has no registration and no `new_authn_method`, and that `remaining_authn_method` can
+/// enter registration mode again with the registration id `confirm_session` used.
 fn assert_session_cannot_add_authn_method(
     env: &PocketIc,
     canister_id: CanisterId,
@@ -786,6 +787,15 @@ fn assert_session_cannot_add_authn_method(
         .authn_methods
         .into_iter()
         .any(|data| data.authn_method == new_authn_method.authn_method));
+
+    api_v2::authn_method_registration_mode_enter(
+        env,
+        canister_id,
+        remaining_authn_method.principal(),
+        identity_number,
+        Some("0fZr4".to_string()),
+    )?
+    .expect("the registration id should be free again");
     Ok(())
 }
 
