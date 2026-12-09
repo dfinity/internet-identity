@@ -8,20 +8,19 @@
  */
 import { anonymousActor } from "$lib/globals";
 import type { SsoDiscovery } from "$lib/generated/internet_identity_types";
-import {
-  MAX_POLL_ATTEMPTS,
-  POLL_INTERVAL_MS,
-  pollDelay,
-} from "$lib/utils/openidPoll";
+import { MAX_POLL_ATTEMPTS, pollDelay } from "$lib/utils/openidPoll";
+import { retryFor } from "$lib/utils/utils";
 
 /**
- * Times after the first `discover_sso` call at which a lookup still reading
- * `Pending` calls it again. The canister starts no fetch when its outcall
- * capacity is exhausted and keeps reporting `Pending`, which reads the same as
- * a fetch in flight. Calling again while a fetch is in flight starts no second
- * one.
+ * How many times a lookup calls `discover_sso` while the status reads
+ * `Pending`. The canister starts no fetch when its outcall capacity is
+ * exhausted and keeps reporting `Pending`, which reads the same as a fetch in
+ * flight; calling again while a fetch is in flight starts no second one.
+ * `retryFor` waits 0, 1, …, 6 seconds before the attempts, 21 seconds in all,
+ * which fits inside the 30-second poll budget (`MAX_POLL_ATTEMPTS` polls at
+ * `POLL_INTERVAL_MS` in `$lib/utils/openidPoll`).
  */
-const DISCOVER_SSO_RETRY_AFTER_MS = [2_000, 4_000, 8_000, 16_000];
+const DISCOVER_SSO_ATTEMPTS = 7;
 
 /** Resolved SSO configuration for a domain. */
 export interface SsoDiscoveryResult {
@@ -174,11 +173,11 @@ const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
 /**
  * Resolve a domain's SSO configuration. Validates the domain, calls
  * `discover_sso` (update), then polls `get_sso_discovery_status` (query) until
- * it resolves or fails. While the query reads `Pending` the update is called
- * again at `DISCOVER_SSO_RETRY_AFTER_MS`, so a fetch the canister could not
- * start yet is started once it can. An
- * optional `signal` cancels the poll (the input debounce drops a stale lookup
- * when the user keeps typing).
+ * it resolves or fails. While the query reads `Pending`, the update is called
+ * again in the background, up to `DISCOVER_SSO_ATTEMPTS` times in all, so a
+ * fetch the canister could not start yet is started once it can; this stops
+ * when the lookup ends. An optional `signal` cancels the poll (the input
+ * debounce drops a stale lookup when the user keeps typing).
  *
  * @throws {Error} when `domain` is invalid, or the lookup is aborted.
  * @throws {DomainNotConfiguredError} when the origin is denied (`origin-denied`),
@@ -196,49 +195,56 @@ export const discoverSsoConfig = async (
     throw new Error("SSO discovery aborted");
   }
   // Not awaited: starts the fetch, or refreshes a stale result and fetches the
-  // domain's keys while the user signs in at the IdP. The query reports
-  // progress, and a failed call is retried while it reads `Pending`.
-  const startDiscovery = (): void => {
-    void anonymousActor.discover_sso(validatedDomain).catch(() => undefined);
-  };
-  startDiscovery();
-
-  let retries = 0;
-  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-    if (isAborted(signal)) {
-      throw new Error("SSO discovery aborted");
+  // domain's keys while the user signs in at the IdP. The poll below reports
+  // progress; this only drives the fetch, so its final failure is dropped.
+  // The first call is made even when the poll has already resolved from the
+  // cache, because it is what refreshes that cached result.
+  let isSettled = false;
+  let hasCalledDiscoverSso = false;
+  void retryFor(DISCOVER_SSO_ATTEMPTS, async () => {
+    if (isAborted(signal) || (isSettled && hasCalledDiscoverSso)) {
+      return;
     }
+    hasCalledDiscoverSso = true;
+    await anonymousActor.discover_sso(validatedDomain);
     const status = await anonymousActor.get_sso_discovery_status({
       org_domain: validatedDomain,
       target_app_origin: originArg,
     });
-    if ("Resolved" in status) {
-      return toResult(status.Resolved);
+    if ("Pending" in status) {
+      throw new Error("SSO discovery still pending");
     }
-    if ("Failed" in status) {
-      const retryAfterNs = status.Failed.retry_after[0];
-      throw new DomainNotConfiguredError(
-        "failed",
-        retryAfterNs !== undefined
-          ? new Date(Number(retryAfterNs / BigInt(1_000_000)))
-          : undefined,
-        status.Failed.reason[0],
-      );
-    }
-    // Pending.
-    const nextRetryMs = DISCOVER_SSO_RETRY_AFTER_MS[retries];
-    if (
-      nextRetryMs !== undefined &&
-      attempt * POLL_INTERVAL_MS >= nextRetryMs
-    ) {
-      startDiscovery();
-      retries++;
+  }).catch(() => undefined);
+
+  try {
+    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+      if (isAborted(signal)) {
+        throw new Error("SSO discovery aborted");
+      }
+      const status = await anonymousActor.get_sso_discovery_status({
+        org_domain: validatedDomain,
+        target_app_origin: originArg,
+      });
+      if ("Resolved" in status) {
+        return toResult(status.Resolved);
+      }
+      if ("Failed" in status) {
+        const retryAfterNs = status.Failed.retry_after[0];
+        throw new DomainNotConfiguredError(
+          "failed",
+          retryAfterNs !== undefined
+            ? new Date(Number(retryAfterNs / BigInt(1_000_000)))
+            : undefined,
+          status.Failed.reason[0],
+        );
+      }
+      // Pending. The sleep is abortable so a mid-delay abort skips straight to
+      // the next iteration's check instead of firing another query.
+      await pollDelay(signal);
     }
 
-    // The sleep is abortable so a mid-delay abort skips straight to the next
-    // iteration's check instead of firing another query.
-    await pollDelay(signal);
+    throw new DomainNotConfiguredError("timeout");
+  } finally {
+    isSettled = true;
   }
-
-  throw new DomainNotConfiguredError("timeout");
 };

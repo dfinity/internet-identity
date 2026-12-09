@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   validateDomain,
   discoverSsoConfig,
@@ -30,6 +30,13 @@ describe("ssoDiscovery", () => {
     vi.clearAllMocks();
     vi.useRealTimers();
     vi.mocked(anonymousActor.discover_sso).mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    // `discoverSsoConfig` makes its first `discover_sso` call after a 0ms
+    // timer; let a real one fire here rather than inside the next test.
+    vi.useRealTimers();
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
   describe("validateDomain", () => {
@@ -123,7 +130,9 @@ describe("ssoDiscovery", () => {
         target_app_origin: [],
       });
       // Resolved from the cache: one update refreshes it and the domain's keys.
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1),
+      );
       expect(anonymousActor.discover_sso).toHaveBeenCalledWith("dfinity.org");
     });
 
@@ -206,24 +215,28 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.get_sso_discovery_status).not.toHaveBeenCalled();
     });
 
-    it("calls the update once, then polls only the query until it resolves", async () => {
+    it("calls the update once when the lookup resolves before a retry is due", async () => {
       vi.useFakeTimers();
-      vi.mocked(anonymousActor.get_sso_discovery_status)
-        .mockResolvedValueOnce({ Pending: null })
-        .mockResolvedValueOnce({ Pending: null })
-        .mockResolvedValueOnce({ Resolved: DISCOVERY });
+      const startedAtMillis = Date.now();
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          Promise.resolve(
+            Date.now() >= startedAtMillis + 500
+              ? { Resolved: DISCOVERY }
+              : { Pending: null },
+          ),
+      );
 
       const promise = discoverSsoConfig("dfinity.org");
-      await vi.advanceTimersByTimeAsync(500);
       await vi.advanceTimersByTimeAsync(500);
 
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(3);
     });
 
-    it("calls the update again while the query reads Pending, and resolves once that call starts the fetch", async () => {
+    it("calls the update again while the query reads Pending, and resolves once a later call starts the fetch", async () => {
       vi.useFakeTimers();
       // The first `discover_sso` starts nothing (no free outcall slot): the
       // query reads Pending until a later call starts the fetch.
@@ -237,50 +250,57 @@ describe("ssoDiscovery", () => {
       );
 
       const promise = discoverSsoConfig("dfinity.org");
-      await vi.advanceTimersByTimeAsync(1_999);
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(5_000);
 
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
+      await vi.advanceTimersByTimeAsync(30_000);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
       expect(anonymousActor.discover_sso).toHaveBeenLastCalledWith(
         "dfinity.org",
       );
     });
 
-    it("calls the update again at 2, 4, 8 and 16 seconds before timing out", async () => {
+    it("stops calling the update once the lookup is aborted", async () => {
+      vi.useFakeTimers();
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
+        Pending: null,
+      });
+
+      const controller = new AbortController();
+      const settled = discoverSsoConfig("dfinity.org", controller.signal).catch(
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const callCountAtAbort = vi.mocked(anonymousActor.discover_sso).mock.calls
+        .length;
+      expect(callCountAtAbort).toBeGreaterThan(1);
+
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const error = await settled;
+      expect(error).toBeInstanceOf(Error);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(
+        callCountAtAbort,
+      );
+    });
+
+    it("calls the update at most 7 times before the lookup times out", async () => {
       vi.useFakeTimers();
       vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
         Pending: null,
       });
 
       const settled = discoverSsoConfig("dfinity.org").catch((e: unknown) => e);
-      const callCountsAtSeconds: number[] = [];
-      let elapsedMillis = 0;
-      for (const seconds of [2, 4, 8, 16]) {
-        await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1 - elapsedMillis);
-        callCountsAtSeconds.push(
-          vi.mocked(anonymousActor.discover_sso).mock.calls.length,
-        );
-        await vi.advanceTimersByTimeAsync(1);
-        callCountsAtSeconds.push(
-          vi.mocked(anonymousActor.discover_sso).mock.calls.length,
-        );
-        elapsedMillis = seconds * 1_000;
-      }
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(60_000);
 
-      expect(callCountsAtSeconds).toEqual([1, 2, 2, 3, 3, 4, 4, 5]);
       const error = await settled;
       expect(error).toBeInstanceOf(DomainNotConfiguredError);
       if (error instanceof DomainNotConfiguredError) {
         expect(error.reason).toBe("timeout");
       }
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(5);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(7);
     });
 
     it("stops at once when the canister reports a failure, with its retry time", async () => {
