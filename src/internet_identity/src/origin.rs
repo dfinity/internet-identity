@@ -24,6 +24,24 @@ impl ApplicationOrigin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Every spelling that folds onto this origin: one per gateway domain for a gateway
+    /// origin, this origin alone for any other.
+    pub fn spellings(&self) -> Vec<String> {
+        let origin = self.as_str();
+        let Some(subdomain) = origin.strip_prefix("https://").and_then(|rest| {
+            GATEWAY_DOMAINS
+                .iter()
+                .find_map(|domain| rest.strip_suffix(&format!(".{domain}")))
+        }) else {
+            return vec![origin.to_string()];
+        };
+        GATEWAY_DOMAINS
+            .iter()
+            .map(|domain| format!("https://{subdomain}.{domain}"))
+            .filter(|spelling| remap_to_legacy_domain(spelling) == origin)
+            .collect()
+    }
 }
 
 impl fmt::Display for ApplicationOrigin {
@@ -270,6 +288,50 @@ mod tests {
         state::persistent_state_mut(|s| {
             s.notifications_allow_insecure_sender_list = Some(allow);
         });
+    }
+
+    fn spellings(origin: &str) -> Vec<String> {
+        ApplicationOrigin::try_from(origin)
+            .expect("a bare origin")
+            .spellings()
+    }
+
+    #[test]
+    fn a_gateway_origin_is_spelled_on_every_gateway_domain() {
+        for origin in [
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.icp0.io",
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+        ] {
+            assert_eq!(
+                spellings(origin),
+                [
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.icp0.io",
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+                ],
+                "{origin}"
+            );
+        }
+        assert_eq!(
+            spellings("https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp0.io"),
+            [
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.ic0.app",
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp0.io",
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp.net",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_origin_that_is_no_gateway_origin_has_one_spelling() {
+        for origin in [
+            "https://app.example",
+            "https://ic0.app",
+            "http://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+        ] {
+            assert_eq!(spellings(origin), [origin], "{origin}");
+        }
     }
 
     fn fetchable(origin: &str) -> Result<String, String> {

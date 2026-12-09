@@ -169,7 +169,7 @@ pub(super) struct AppClient {
 /// An `app_clients` key: a cleartext origin or a salted hash
 /// (`sha256(origin || salt)` hex + hex `salt`). Both designate an
 /// [`ApplicationOrigin`]: a cleartext key is held in that form, and a hashed
-/// key is the hash of that form.
+/// key is the hash of any spelling that folds onto it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AppClientKey {
     Cleartext(ApplicationOrigin),
@@ -198,13 +198,13 @@ impl AppClientKey {
     fn matches(&self, origin: &ApplicationOrigin) -> bool {
         match self {
             AppClientKey::Cleartext(key_origin) => key_origin == origin,
-            AppClientKey::Hashed { hash, salt } => {
+            AppClientKey::Hashed { hash, salt } => origin.spellings().iter().any(|spelling| {
                 let mut hasher = Sha256::new();
-                hasher.update(origin.as_str().as_bytes());
+                hasher.update(spelling.as_bytes());
                 hasher.update(salt.as_bytes());
                 let computed = hex::encode(hasher.finalize());
                 computed.eq_ignore_ascii_case(hash)
-            }
+            }),
         }
     }
 
@@ -1524,6 +1524,8 @@ mod tests {
             "https://payroll.icp0.io".to_string(),
             "https://payroll.icp.net".to_string(),
             hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+            hashed_key("https://payroll.icp0.io", "9f3a7c2e"),
+            hashed_key("https://payroll.icp.net", "9f3a7c2e"),
         ] {
             let entries = HashMap::from([
                 ("https://payroll.ic0.app".to_string(), "0oaONE".to_string()),
@@ -1564,10 +1566,44 @@ mod tests {
         );
     }
 
+    const GATEWAY_SPELLINGS: [&str; 3] = [
+        "https://payroll.ic0.app",
+        "https://payroll.icp0.io",
+        "https://payroll.icp.net",
+    ];
+
     #[test]
-    fn app_client_hashed_key_matches_the_folded_origin() {
+    fn app_client_hashed_key_matches_under_every_gateway_spelling() {
+        for hashed_spelling in GATEWAY_SPELLINGS {
+            let entries = HashMap::from([(
+                hashed_key(hashed_spelling, "9f3a7c2e"),
+                "0oaPAYROLL".to_string(),
+            )]);
+            let discovery_config = DiscoveredConfig {
+                app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+                gate_all_apps: true,
+                ..sample_config()
+            };
+            for origin in GATEWAY_SPELLINGS {
+                assert_eq!(
+                    discovery_config.resolve_client_for_origin(&application_origin(origin)),
+                    Ok("0oaPAYROLL".to_string()),
+                    "key hashed from {hashed_spelling}, request at {origin}"
+                );
+            }
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://other.ic0.app")),
+                Err(Forbidden),
+                "key hashed from {hashed_spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_client_hashed_key_of_a_custom_domain_matches_that_domain_alone() {
         let entries = HashMap::from([(
-            hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+            hashed_key("https://payroll.com", "9f3a7c2e"),
             "0oaPAYROLL".to_string(),
         )]);
         let discovery_config = DiscoveredConfig {
@@ -1575,17 +1611,15 @@ mod tests {
             gate_all_apps: true,
             ..sample_config()
         };
-        for origin in [
-            "https://payroll.ic0.app",
-            "https://payroll.icp0.io",
-            "https://payroll.icp.net",
-        ] {
-            assert_eq!(
-                discovery_config.resolve_client_for_origin(&application_origin(origin)),
-                Ok("0oaPAYROLL".to_string()),
-                "{origin}"
-            );
-        }
+        assert_eq!(
+            discovery_config.resolve_client_for_origin(&application_origin("https://payroll.com")),
+            Ok("0oaPAYROLL".to_string())
+        );
+        assert_eq!(
+            discovery_config
+                .resolve_client_for_origin(&application_origin("https://payroll.ic0.app")),
+            Err(Forbidden)
+        );
     }
 
     #[test]

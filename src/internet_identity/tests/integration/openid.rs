@@ -3233,6 +3233,7 @@ mod sso_gating {
             "https://payroll.icp0.io".to_string(),
             "https://payroll.icp.net".to_string(),
             hashed_app_client_key("https://payroll.ic0.app", "9f3a7c2e"),
+            hashed_app_client_key("https://payroll.icp0.io", "9f3a7c2e"),
         ];
         for listed_key in listed_keys {
             let env = env();
