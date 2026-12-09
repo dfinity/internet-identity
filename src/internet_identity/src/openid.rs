@@ -352,9 +352,11 @@ pub fn prefetch_sso(domain: Option<&Domain>) {
 }
 
 /// Drive the SSO discovery and JWKS fetches for `domain` forward. The sign-in
-/// initiation calls this once from an update before polling
+/// initiation calls this from an update before polling
 /// [`get_sso_discovery_status`], so a stale discovery result and the domain's
-/// keys refresh while the user signs in at the IdP.
+/// keys refresh while the user signs in at the IdP, and again while the status
+/// reads `Pending`, so a fetch that found no free outcall slot is started once
+/// one frees.
 pub fn discover_sso(domain: &Domain) {
     sso::prefetch(domain);
 }
