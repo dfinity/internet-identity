@@ -2254,11 +2254,11 @@ fn recovery_rejects_crlf_spliced_from_header() {
     let msg_id = format!("<forge@{TEST_DOMAIN}>");
     let dkim_value = signer.sign_headers(
         &[
-            ("From", &attacker_name_addr),
-            ("To", &victim_name_addr),
-            ("Subject", &challenge.nonce),
-            ("Date", RECOVERY_DATE),
-            ("Message-ID", &msg_id),
+            ("From", Some(&attacker_name_addr)),
+            ("To", Some(&victim_name_addr)),
+            ("Subject", Some(&challenge.nonce)),
+            ("Date", Some(RECOVERY_DATE)),
+            ("Message-ID", Some(&msg_id)),
         ],
         TEST_BODY,
         time(&env) / 1_000_000_000,
@@ -2403,7 +2403,7 @@ fn recovery_succeeds_for_honest_single_mailbox_from() {
 }
 
 // ===================================================================
-// The signed `To:` must name the flow's mailbox.
+// A signed `To:` must name the flow's mailbox.
 // ===================================================================
 
 /// Replace the envelope recipient of `request` with `user@id.ai`, leaving
@@ -2473,43 +2473,21 @@ fn recovery_refuses_a_message_signed_to_another_mailbox() {
     assert_signed_recipient_refused(&status);
 }
 
-#[test]
-fn recovery_refuses_a_message_whose_to_is_not_signed() {
-    let env = env();
-    let canister_id = setup_canister(&env);
-    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
-    bind_victim_recovery_credential(&env, canister_id, &signer);
-
-    let challenge = api::email_recovery_prepare_delegation(
-        &env,
-        canister_id,
-        EmailChallengeDnsInput {
-            address: TEST_ADDRESS.into(),
-            dns_proof: None,
-        },
-        ByteBuf::from(vec![7u8; 32]),
-    )
-    .expect("prepare_delegation call failed")
-    .expect("prepare_delegation should issue a challenge");
-
-    // `h=` leaves `To` out, so the `To: recover@id.ai` the message carries
-    // is not covered by the signature.
-    let msg_id = format!("<unsigned-to@{TEST_DOMAIN}>");
-    let dkim_value = signer.sign_headers(
-        &[
-            ("From", TEST_ADDRESS),
-            ("Subject", &challenge.nonce),
-            ("Date", RECOVERY_DATE),
-            ("Message-ID", &msg_id),
-        ],
-        TEST_BODY,
-        time(&env) / 1_000_000_000,
-    );
-    let header = |name: &str, value: &str| SmtpHeader {
-        name: name.into(),
-        value: value.into(),
-    };
-    let request = SmtpRequest {
+/// Build a recovery request from `alice@` at the test domain to
+/// `recover@id.ai` whose message carries `dkim_value` as its
+/// `DKIM-Signature`, followed by `headers` in order, over `TEST_BODY`.
+fn recovery_request_with_headers(dkim_value: &str, headers: &[(&str, &str)]) -> SmtpRequest {
+    let mut message_headers = vec![SmtpHeader {
+        name: "DKIM-Signature".into(),
+        value: dkim_value.into(),
+    }];
+    for (name, value) in headers {
+        message_headers.push(SmtpHeader {
+            name: (*name).into(),
+            value: (*value).into(),
+        });
+    }
+    SmtpRequest {
         envelope: Some(SmtpEnvelope {
             from: SmtpAddress {
                 user: "alice".into(),
@@ -2521,19 +2499,156 @@ fn recovery_refuses_a_message_whose_to_is_not_signed() {
             }],
         }),
         message: Some(SmtpMessage {
-            headers: vec![
-                header("DKIM-Signature", &dkim_value),
-                header("From", TEST_ADDRESS),
-                header("To", "recover@id.ai"),
-                header("Subject", &challenge.nonce),
-                header("Date", RECOVERY_DATE),
-                header("Message-ID", &msg_id),
-            ],
+            headers: message_headers,
             body: ByteBuf::from(TEST_BODY.to_vec()),
         }),
         gateway_flags: None,
         message_id: None,
-    };
+    }
+}
+
+/// Issue a recovery challenge for `TEST_ADDRESS` on `canister_id`.
+fn prepare_recovery_challenge(env: &PocketIc, canister_id: candid::Principal) -> EmailChallenge {
+    api::email_recovery_prepare_delegation(
+        env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![7u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge")
+}
+
+#[test]
+fn recovery_accepts_a_message_whose_to_is_not_signed() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+    let challenge = prepare_recovery_challenge(&env, canister_id);
+
+    // `h=` leaves `To` out; the message carries `To: recover@id.ai`.
+    let msg_id = format!("<unsigned-to@{TEST_DOMAIN}>");
+    let dkim_value = signer.sign_headers(
+        &[
+            ("From", Some(TEST_ADDRESS)),
+            ("Subject", Some(&challenge.nonce)),
+            ("Date", Some(RECOVERY_DATE)),
+            ("Message-ID", Some(&msg_id)),
+        ],
+        TEST_BODY,
+        time(&env) / 1_000_000_000,
+    );
+    let request = recovery_request_with_headers(
+        &dkim_value,
+        &[
+            ("From", TEST_ADDRESS),
+            ("To", "recover@id.ai"),
+            ("Subject", &challenge.nonce),
+            ("Date", RECOVERY_DATE),
+            ("Message-ID", &msg_id),
+        ],
+    );
+    let resp = api::smtp_request(&env, canister_id, &request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert!(
+        matches!(status, EmailChallengeStatus::RecoveryReady { .. }),
+        "expected RecoveryReady, got {status:?}",
+    );
+}
+
+#[test]
+fn recovery_accepts_a_message_signed_with_the_outlook_header_list() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+    let challenge = prepare_recovery_challenge(&env, canister_id);
+
+    // The `h=` list Outlook.com and Microsoft 365 sign with.
+    let msg_id = format!("<outlook@{TEST_DOMAIN}>");
+    let content_type = "text/plain; charset=\"us-ascii\"";
+    let dkim_value = signer.sign_headers(
+        &[
+            ("From", Some(TEST_ADDRESS)),
+            ("Date", Some(RECOVERY_DATE)),
+            ("Subject", Some(&challenge.nonce)),
+            ("Message-ID", Some(&msg_id)),
+            ("Content-Type", Some(content_type)),
+            ("MIME-Version", Some("1.0")),
+            ("X-MS-Exchange-SenderADCheck", Some("1")),
+        ],
+        TEST_BODY,
+        time(&env) / 1_000_000_000,
+    );
+    let request = recovery_request_with_headers(
+        &dkim_value,
+        &[
+            ("From", TEST_ADDRESS),
+            ("To", "recover@id.ai"),
+            ("Date", RECOVERY_DATE),
+            ("Subject", &challenge.nonce),
+            ("Message-ID", &msg_id),
+            ("Content-Type", content_type),
+            ("MIME-Version", "1.0"),
+            ("X-MS-Exchange-SenderADCheck", "1"),
+        ],
+    );
+    let resp = api::smtp_request(&env, canister_id, &request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert!(
+        matches!(status, EmailChallengeStatus::RecoveryReady { .. }),
+        "expected RecoveryReady, got {status:?}",
+    );
+}
+
+#[test]
+fn recovery_refuses_a_message_that_signs_to_but_carries_no_to_header() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    bind_victim_recovery_credential(&env, canister_id, &signer);
+    let challenge = prepare_recovery_challenge(&env, canister_id);
+
+    // `h=` lists `To`, and the message has no `To:` header.
+    let msg_id = format!("<no-to@{TEST_DOMAIN}>");
+    let dkim_value = signer.sign_headers(
+        &[
+            ("From", Some(TEST_ADDRESS)),
+            ("To", None),
+            ("Subject", Some(&challenge.nonce)),
+            ("Date", Some(RECOVERY_DATE)),
+            ("Message-ID", Some(&msg_id)),
+        ],
+        TEST_BODY,
+        time(&env) / 1_000_000_000,
+    );
+    let request = recovery_request_with_headers(
+        &dkim_value,
+        &[
+            ("From", TEST_ADDRESS),
+            ("Subject", &challenge.nonce),
+            ("Date", RECOVERY_DATE),
+            ("Message-ID", &msg_id),
+        ],
+    );
     let resp = api::smtp_request(&env, canister_id, &request).expect("smtp_request call");
     assert!(matches!(resp, SmtpResponse::Ok {}));
 
@@ -2896,7 +3011,10 @@ pub(crate) mod dkim_signer {
 
         /// Sign an explicit, ordered set of headers — `h=` is exactly
         /// those names, in order — over `body`, and return the final
-        /// `DKIM-Signature` header value (with `b=` filled).
+        /// `DKIM-Signature` header value (with `b=` filled). A header
+        /// whose value is `None` is listed in `h=` but absent from the
+        /// message, so it contributes nothing to the signed bytes
+        /// (RFC 6376 §5.4).
         ///
         /// Unlike [`Self::sign_email`], which couples the signed headers
         /// to the delivered message, this lets a test deliver a message
@@ -2905,7 +3023,7 @@ pub(crate) mod dkim_signer {
         /// absorbs a `To:` line behind an embedded CRLF.
         pub fn sign_headers(
             &self,
-            signed_headers: &[(&str, &str)],
+            signed_headers: &[(&str, Option<&str>)],
             body: &[u8],
             timestamp: u64,
         ) -> String {
@@ -2926,6 +3044,9 @@ pub(crate) mod dkim_signer {
             );
             let mut hash_input = Vec::new();
             for (name, value) in signed_headers {
+                let Some(value) = value else {
+                    continue;
+                };
                 hash_input.extend(relaxed_header(name, value));
             }
             let mut canon_dkim = relaxed_header("DKIM-Signature", &sig_value_no_b);

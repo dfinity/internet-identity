@@ -28,9 +28,9 @@
 //! a multi-recipient envelope would let an attacker BCC themselves a
 //! copy of the user's canister-signed challenge nonce.
 //!
-//! The envelope routes the message to a flow. The message's DKIM-signed
-//! `To:` must be covered by `h=` and name exactly that flow's mailbox
-//! (see [`check_signed_recipient`]).
+//! The envelope routes the message to a flow. When the DKIM signature's
+//! `h=` covers `To`, the message's `To:` must name exactly that flow's
+//! mailbox (see [`check_signed_recipient`]).
 //!
 //! Both paths do the same work when the email arrives — the DKIM public
 //! key isn't available yet (the selector only becomes known here, via the
@@ -688,10 +688,10 @@ fn prepare_partial_verification(
 /// Name of the header whose signed value must name the flow's mailbox.
 const TO_HEADER: &str = "To";
 
-/// Require `message`'s `To:` to be covered by `sig`'s `h=` and to name
-/// exactly one mailbox, `{recipient_user}@<d>` for a configured mailbox
-/// domain `d` (the same rule [`recipient_matches`] applies to the
-/// envelope).
+/// When `sig`'s `h=` covers `To`, require `message` to carry a `To:` that
+/// names exactly one mailbox, `{recipient_user}@<d>` for a configured
+/// mailbox domain `d` (the same rule [`recipient_matches`] applies to the
+/// envelope). When `h=` does not cover `To`, the message passes.
 ///
 /// A message may carry at most one `To:` (`validate_header_occurrences`),
 /// so the instance read here is the one the signature covers.
@@ -710,10 +710,9 @@ fn check_signed_recipient(
         .iter()
         .any(|name| name.eq_ignore_ascii_case(TO_HEADER))
     {
-        return Err(EmailChallengeError::EmailVerificationFailed(
-            "h= does not include the To header".into(),
-        ));
+        return Ok(());
     }
+
     let Some(to_header) = message
         .headers
         .iter()
