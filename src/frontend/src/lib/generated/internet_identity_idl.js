@@ -132,16 +132,6 @@ export const idlFactory = ({ IDL }) => {
     'purpose' : Purpose,
     'credential_id' : IDL.Opt(CredentialId),
   });
-  const Timestamp = IDL.Nat64;
-  const AddTentativeDeviceResponse = IDL.Variant({
-    'device_registration_mode_off' : IDL.Null,
-    'another_device_tentatively_added' : IDL.Null,
-    'passkey_with_this_public_key_is_already_used' : IDL.Null,
-    'added_tentatively' : IDL.Record({
-      'verification_code' : IDL.Text,
-      'device_registration_timeout' : Timestamp,
-    }),
-  });
   const FrontendHostname = IDL.Text;
   const AppDisablePwaWebPushSubscriptionRequest = IDL.Record({
     'frontend_origin' : IDL.Opt(FrontendHostname),
@@ -152,6 +142,7 @@ export const idlFactory = ({ IDL }) => {
     'NoSuchSession' : IDL.Null,
   });
   const SessionKey = PublicKey;
+  const Timestamp = IDL.Nat64;
   const AppGetDelegationRequest = IDL.Record({
     'session_key' : SessionKey,
     'expiration' : Timestamp,
@@ -1395,20 +1386,9 @@ export const idlFactory = ({ IDL }) => {
     'Unauthorized' : IDL.Principal,
     'NameTooLong' : IDL.Null,
   });
-  const VerifyTentativeDeviceResponse = IDL.Variant({
-    'device_registration_mode_off' : IDL.Null,
-    'verified' : IDL.Null,
-    'wrong_code' : IDL.Record({ 'retries_left' : IDL.Nat8 }),
-    'no_device_to_verify' : IDL.Null,
-  });
   return IDL.Service({
     'acknowledge_entries' : IDL.Func([IDL.Nat64], [], []),
     'add' : IDL.Func([UserNumber, DeviceData], [], []),
-    'add_tentative_device' : IDL.Func(
-        [UserNumber, DeviceData],
-        [AddTentativeDeviceResponse],
-        [],
-      ),
     'app_disable_pwa_webpush_subscription' : IDL.Func(
         [AppDisablePwaWebPushSubscriptionRequest],
         [
@@ -1772,8 +1752,6 @@ export const idlFactory = ({ IDL }) => {
         ],
         [],
       ),
-    'enter_device_registration_mode' : IDL.Func([UserNumber], [Timestamp], []),
-    'exit_device_registration_mode' : IDL.Func([UserNumber], [], []),
     'fetch_entries' : IDL.Func([], [IDL.Vec(BufferedArchiveEntry)], []),
     'forget_applications' : IDL.Func(
         [ForgetApplicationsRequest],
@@ -2344,11 +2322,6 @@ export const idlFactory = ({ IDL }) => {
     'verified_email_remove' : IDL.Func(
         [IdentityNumber, IDL.Text],
         [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : EmailChallengeError })],
-        [],
-      ),
-    'verify_tentative_device' : IDL.Func(
-        [UserNumber, IDL.Text],
-        [VerifyTentativeDeviceResponse],
         [],
       ),
     'whoami' : IDL.Func([], [IDL.Principal], ['query']),

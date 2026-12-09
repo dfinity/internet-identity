@@ -260,33 +260,6 @@ pub enum GetDelegationResponse {
     NoSuchDelegation,
 }
 
-#[derive(Clone, Debug, CandidType, Deserialize, PartialEq)]
-pub enum AddTentativeDeviceResponse {
-    #[serde(rename = "added_tentatively")]
-    AddedTentatively {
-        verification_code: DeviceConfirmationCode,
-        device_registration_timeout: Timestamp,
-    },
-    #[serde(rename = "device_registration_mode_off")]
-    DeviceRegistrationModeOff,
-    #[serde(rename = "another_device_tentatively_added")]
-    AnotherDeviceTentativelyAdded,
-    #[serde(rename = "passkey_with_this_public_key_is_already_used")]
-    PasskeyWithThisPublicKeyIsAlreadyUsed,
-}
-
-#[derive(Clone, Debug, CandidType, Deserialize)]
-pub enum VerifyTentativeDeviceResponse {
-    #[serde(rename = "verified")]
-    Verified,
-    #[serde(rename = "wrong_code")]
-    WrongCode { retries_left: u8 },
-    #[serde(rename = "device_registration_mode_off")]
-    DeviceRegistrationModeOff,
-    #[serde(rename = "no_device_to_verify")]
-    NoDeviceToVerify,
-}
-
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct DeviceRegistrationInfo {
     pub expiration: Timestamp,

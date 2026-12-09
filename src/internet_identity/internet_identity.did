@@ -127,34 +127,6 @@ type RegisterResponse = variant {
     device_already_used;
 };
 
-type AddTentativeDeviceResponse = variant {
-    // The device was tentatively added.
-    added_tentatively : record {
-        verification_code : text;
-        // Expiration date, in nanos since the epoch
-        device_registration_timeout : Timestamp;
-    };
-    // Device registration mode is off, either due to timeout or because it was never enabled.
-    device_registration_mode_off;
-    // There is another device already added tentatively
-    another_device_tentatively_added;
-    // Passkey with this public key is already used
-    passkey_with_this_public_key_is_already_used;
-};
-
-type VerifyTentativeDeviceResponse = variant {
-    // The device was successfully verified.
-    verified;
-    // Wrong verification code entered. Retry with correct code.
-    wrong_code : record {
-        retries_left : nat8;
-    };
-    // Device registration mode is off, either due to timeout or because it was never enabled.
-    device_registration_mode_off;
-    // There is no tentative device to be verified.
-    no_device_to_verify;
-};
-
 type Delegation = record {
     pubkey : PublicKey;
     expiration : Timestamp;
@@ -2641,11 +2613,6 @@ service : (opt InternetIdentityInit) -> {
     get_anchor_info : (UserNumber) -> (IdentityAnchorInfo);
     get_principal : (UserNumber, FrontendHostname) -> (principal) query;
 
-    enter_device_registration_mode : (UserNumber) -> (Timestamp);
-    exit_device_registration_mode : (UserNumber) -> ();
-    add_tentative_device : (UserNumber, DeviceData) -> (AddTentativeDeviceResponse);
-    verify_tentative_device : (UserNumber, verification_code : text) -> (VerifyTentativeDeviceResponse);
-
     // V2 Identity Management API
     // ==========================
     // WARNING: The following methods are experimental and may ch 0ange in the future.
@@ -2705,7 +2672,7 @@ service : (opt InternetIdentityInit) -> {
     // confirmed before it can be used for authentication on this identity.
     // The registration mode is automatically exited after the returned expiration timestamp,
     // and when an authentication method of the identity is removed or replaced.
-    // A registration id in use by another identity's registration mode is refused.
+    // The registration id is required; one in use by another identity's registration mode is refused.
     // Requires authentication.
     authn_method_registration_mode_enter : (IdentityNumber, opt RegistrationId) -> (variant { Ok : record { expiration : Timestamp }; Err : AuthnMethodRegistrationModeEnterError });
 
@@ -2715,14 +2682,14 @@ service : (opt InternetIdentityInit) -> {
 
     // Registers a new authentication method to the identity.
     // This authentication method needs to be confirmed before it can be used for authentication on this identity.
-    // The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
-    // Otherwise the call fails with RegistrationModeOff.
+    // The registration id must be the one the registration mode was entered with.
+    // Otherwise, or without one, the call fails with RegistrationModeOff.
     authn_method_register : (IdentityNumber, AuthnMethodData, opt RegistrationId) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
 
     // Registers a new session for the identity.
     // This session needs to be confirmed before it can be used to register an authentication method on this identity.
-    // The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
-    // Otherwise the call fails with RegistrationModeOff.
+    // The registration id must be the one the registration mode was entered with.
+    // Otherwise, or without one, the call fails with RegistrationModeOff.
     authn_method_session_register : (IdentityNumber, opt RegistrationId) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
 
     // Returns session info when session is confirmed and caller matches session.

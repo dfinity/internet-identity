@@ -1050,3 +1050,38 @@ fn should_refuse_a_registration_id_in_use_by_another_identity() -> Result<(), Re
     assert_eq!(result, Some(first_identity_number));
     Ok(())
 }
+
+#[test]
+fn should_require_a_registration_id_to_enter_registration_mode() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_ii_with_archive(&env, None, None);
+    let authn_method = test_authn_method();
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
+
+    let result = api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        authn_method.principal(),
+        identity_number,
+        None,
+    )?;
+    assert!(matches!(
+        result,
+        Err(AuthnMethodRegistrationModeEnterError::InvalidRegistrationId(_))
+    ));
+
+    let identity_info =
+        api_v2::identity_info(&env, canister_id, authn_method.principal(), identity_number)?
+            .expect("identity_info failed");
+    assert_eq!(identity_info.authn_method_registration, None);
+
+    let result = api_v2::authn_method_register(
+        &env,
+        canister_id,
+        identity_number,
+        &sample_webauthn_authn_method(1),
+        None,
+    )?;
+    assert_eq!(result, Err(AuthnMethodRegisterError::RegistrationModeOff));
+    Ok(())
+}

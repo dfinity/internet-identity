@@ -46,36 +46,6 @@ export type AccountSessionError = {
   { 'NoSuchSession' : null } |
   { 'NoSuchAccount' : null };
 export interface AccountUpdate { 'name' : [] | [string] }
-export type AddTentativeDeviceResponse = {
-    /**
-     * Device registration mode is off, either due to timeout or because it was never enabled.
-     */
-    'device_registration_mode_off' : null
-  } |
-  {
-    /**
-     * There is another device already added tentatively
-     */
-    'another_device_tentatively_added' : null
-  } |
-  {
-    /**
-     * Passkey with this public key is already used
-     */
-    'passkey_with_this_public_key_is_already_used' : null
-  } |
-  {
-    /**
-     * The device was tentatively added.
-     */
-    'added_tentatively' : {
-      'verification_code' : string,
-      /**
-       * Expiration date, in nanos since the epoch
-       */
-      'device_registration_timeout' : Timestamp,
-    }
-  };
 export type AnalyticsConfig = {
     'Plausible' : {
       'domain' : [] | [string],
@@ -3091,30 +3061,6 @@ export interface VerifiedEmail {
   'address' : string,
   'verified_at' : Timestamp,
 }
-export type VerifyTentativeDeviceResponse = {
-    /**
-     * Device registration mode is off, either due to timeout or because it was never enabled.
-     */
-    'device_registration_mode_off' : null
-  } |
-  {
-    /**
-     * The device was successfully verified.
-     */
-    'verified' : null
-  } |
-  {
-    /**
-     * Wrong verification code entered. Retry with correct code.
-     */
-    'wrong_code' : { 'retries_left' : number }
-  } |
-  {
-    /**
-     * There is no tentative device to be verified.
-     */
-    'no_device_to_verify' : null
-  };
 /**
  * Authentication method using WebAuthn signatures
  * See https://www.w3.org/TR/webauthn-2/
@@ -3153,10 +3099,6 @@ export interface WebPushSubscriptionStatus {
 export interface _SERVICE {
   'acknowledge_entries' : ActorMethod<[bigint], undefined>,
   'add' : ActorMethod<[UserNumber, DeviceData], undefined>,
-  'add_tentative_device' : ActorMethod<
-    [UserNumber, DeviceData],
-    AddTentativeDeviceResponse
-  >,
   /**
    * Disables the subscription of the session's browser, account and frontend: nothing
    * is sent to it, and the device it is on is not notified another way. Already
@@ -3340,8 +3282,8 @@ export interface _SERVICE {
   /**
    * Registers a new authentication method to the identity.
    * This authentication method needs to be confirmed before it can be used for authentication on this identity.
-   * The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
-   * Otherwise the call fails with RegistrationModeOff.
+   * The registration id must be the one the registration mode was entered with.
+   * Otherwise, or without one, the call fails with RegistrationModeOff.
    */
   'authn_method_register' : ActorMethod<
     [IdentityNumber, AuthnMethodData, [] | [RegistrationId]],
@@ -3354,7 +3296,7 @@ export interface _SERVICE {
    * confirmed before it can be used for authentication on this identity.
    * The registration mode is automatically exited after the returned expiration timestamp,
    * and when an authentication method of the identity is removed or replaced.
-   * A registration id in use by another identity's registration mode is refused.
+   * The registration id is required; one in use by another identity's registration mode is refused.
    * Requires authentication.
    */
   'authn_method_registration_mode_enter' : ActorMethod<
@@ -3410,8 +3352,8 @@ export interface _SERVICE {
   /**
    * Registers a new session for the identity.
    * This session needs to be confirmed before it can be used to register an authentication method on this identity.
-   * The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
-   * Otherwise the call fails with RegistrationModeOff.
+   * The registration id must be the one the registration mode was entered with.
+   * Otherwise, or without one, the call fails with RegistrationModeOff.
    */
   'authn_method_session_register' : ActorMethod<
     [IdentityNumber, [] | [RegistrationId]],
@@ -3605,8 +3547,6 @@ export interface _SERVICE {
     { 'Ok' : NotificationId } |
       { 'Err' : EnableNotificationAppError }
   >,
-  'enter_device_registration_mode' : ActorMethod<[UserNumber], Timestamp>,
-  'exit_device_registration_mode' : ActorMethod<[UserNumber], undefined>,
   /**
    * Returns a batch of entries _sorted by sequence number_ to be archived.
    * This is an update call because the archive information _must_ be certified.
@@ -4261,10 +4201,6 @@ export interface _SERVICE {
     [IdentityNumber, string],
     { 'Ok' : null } |
       { 'Err' : EmailChallengeError }
-  >,
-  'verify_tentative_device' : ActorMethod<
-    [UserNumber, string],
-    VerifyTentativeDeviceResponse
   >,
   'whoami' : ActorMethod<[], Principal>,
 }

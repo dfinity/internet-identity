@@ -5,7 +5,6 @@ use crate::v2_api::authn_method_test_helpers::{
     create_identity_with_authn_methods, sample_authn_methods,
 };
 use candid::Principal;
-use canister_tests::api::internet_identity as api;
 use canister_tests::api::internet_identity::api_v2;
 use canister_tests::framework::{env, install_ii_with_archive, time};
 use internet_identity_interface::internet_identity::types::{
@@ -78,13 +77,23 @@ fn should_provide_authn_registration() -> Result<(), RejectResponse> {
         ..DeviceData::from(DeviceWithUsage::try_from(authn_method1.clone()).unwrap())
     };
 
-    api::enter_device_registration_mode(
+    let registration_mode_id = "0fZr4".to_string();
+    api_v2::authn_method_registration_mode_enter(
         &env,
         canister_id,
         authn_method1.principal(),
         identity_number,
-    )?;
-    api::add_tentative_device(&env, canister_id, identity_number, &device2)?;
+        Some(registration_mode_id.clone()),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
+    api_v2::authn_method_register(
+        &env,
+        canister_id,
+        identity_number,
+        &AuthnMethodData::from(device2.clone()),
+        Some(registration_mode_id),
+    )?
+    .expect("authn_method_register failed");
 
     let identity_info = api_v2::identity_info(
         &env,

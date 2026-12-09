@@ -1,5 +1,4 @@
 //! Tests related to local device management (add, remove, update, replace, lookup, get_anchor_info and get_anchor_credentials).
-//! Tests for the 'add remote device flow' are in the module [remote_device_registration_tests].
 
 use canister_tests::api::internet_identity as api;
 use canister_tests::flows;
@@ -288,10 +287,9 @@ fn should_not_update_device_of_different_user() {
     );
 }
 
-/// Verifies that legacy v1 flows enforce global uniqueness of passkey pubkeys
-/// when adding devices directly or via the tentative-device flow.
+/// Verifies that the legacy `add` enforces global uniqueness of passkey pubkeys.
 #[test]
-fn should_enforce_unique_passkey_pubkeys_in_legacy_flows() -> Result<(), RejectResponse> {
+fn should_enforce_unique_passkey_pubkeys_in_legacy_add() {
     let env = env();
     let canister_id = install_ii_with_archive(&env, None, None);
 
@@ -303,8 +301,7 @@ fn should_enforce_unique_passkey_pubkeys_in_legacy_flows() -> Result<(), RejectR
     let user_number_b =
         flows::register_anchor_with(&env, canister_id, principal_2(), &device_data_2());
 
-    // 1. Direct add: adding a device with pubkey P0 to B0 must fail because P0 is
-    // already used by A0.
+    // Adding a device with pubkey P0 to B0 must fail because P0 is already used by A0.
     let result_add_conflict = api::add(
         &env,
         canister_id,
@@ -317,25 +314,6 @@ fn should_enforce_unique_passkey_pubkeys_in_legacy_flows() -> Result<(), RejectR
         CanisterCalledTrap,
         Regex::new("passkey with this public key is already used").unwrap(),
     );
-
-    // 2. Tentative device flow: adding a tentative device with pubkey P0 to B0
-    // must also fail with the same error.
-    api::enter_device_registration_mode(&env, canister_id, principal_2(), user_number_b)?;
-
-    let mut conflicting_device = device_data_1();
-    conflicting_device.alias = "conflicting device".to_string();
-    // pubkey is the same as device_data_1().pubkey (P0), already used on A0
-
-    let tentative_response =
-        api::add_tentative_device(&env, canister_id, user_number_b, &conflicting_device)?;
-
-    // Because the canister traps on this condition, we expect the specific variant.
-    assert_eq!(
-        tentative_response,
-        AddTentativeDeviceResponse::PasskeyWithThisPublicKeyIsAlreadyUsed
-    );
-
-    Ok(())
 }
 
 /// Verifies that unprotected devices can only be updated from themselves
