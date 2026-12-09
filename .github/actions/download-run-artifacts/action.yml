@@ -97,14 +97,16 @@ runs:
             etag_header=(--header "If-None-Match: $artifacts_etag")
           fi
 
-          # gh exits non-zero on a 304 as on an error, so the status line decides.
+          # gh exits non-zero on a 304 as on an error, so a 304 is told apart by
+          # its status line, and a 200 counts only when gh succeeded: one cut
+          # off after its headers would otherwise cache an empty list.
           local gh_exit_status=0
           run_with_timeout "$poll_timeout_seconds" gh api --include ${etag_header[@]+"${etag_header[@]}"} "$artifacts_url" >"$response_file" || gh_exit_status=$?
           local status_line
           status_line=$(head -n 1 "$response_file" | tr -d '\r')
-          case "$status_line" in
+          case "$gh_exit_status:$status_line" in
             *" 304 "*) return 0 ;;
-            *" 200 "*) ;;
+            "0:"*" 200 "*) ;;
             *) echo "Polling the artifacts failed (gh exit status $gh_exit_status): $status_line"; return 1 ;;
           esac
 
