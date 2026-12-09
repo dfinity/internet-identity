@@ -74,10 +74,11 @@ pub fn enter_device_registration_mode(
     })
 }
 
+/// Ends the registration of `anchor_number`, if any. Removes only that registration and leaves
+/// expired ones of other anchors to the pruning in the entry and read paths.
 pub fn exit_device_registration_mode(anchor_number: AnchorNumber) {
     state::tentative_device_registrations_mut(|registrations| {
         state::lookup_tentative_device_registration_mut(|lookup| {
-            prune_expired_tentative_device_registrations(registrations, lookup);
             if let Some(TentativeDeviceRegistration { id, .. }) =
                 registrations.remove(&anchor_number)
             {
