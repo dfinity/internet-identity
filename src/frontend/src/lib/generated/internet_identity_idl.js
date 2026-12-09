@@ -394,6 +394,7 @@ export const idlFactory = ({ IDL }) => {
     'AuthnMethodNotFound' : IDL.Null,
     'InvalidMetadata' : IDL.Text,
   });
+  const RegistrationId = IDL.Text;
   const AuthnMethodConfirmationCode = IDL.Record({
     'confirmation_code' : IDL.Text,
     'expiration' : Timestamp,
@@ -405,7 +406,6 @@ export const idlFactory = ({ IDL }) => {
     'NotSelfAuthenticating' : IDL.Principal,
     'InvalidMetadata' : IDL.Text,
   });
-  const RegistrationId = IDL.Text;
   const AuthnMethodRegistrationModeEnterError = IDL.Variant({
     'InvalidRegistrationId' : IDL.Text,
     'InternalCanisterError' : IDL.Text,
@@ -1583,7 +1583,7 @@ export const idlFactory = ({ IDL }) => {
         [],
       ),
     'authn_method_register' : IDL.Func(
-        [IdentityNumber, AuthnMethodData],
+        [IdentityNumber, AuthnMethodData, IDL.Opt(RegistrationId)],
         [
           IDL.Variant({
             'Ok' : AuthnMethodConfirmationCode,
@@ -1638,7 +1638,7 @@ export const idlFactory = ({ IDL }) => {
         ['query'],
       ),
     'authn_method_session_register' : IDL.Func(
-        [IdentityNumber],
+        [IdentityNumber, IDL.Opt(RegistrationId)],
         [
           IDL.Variant({
             'Ok' : AuthnMethodConfirmationCode,

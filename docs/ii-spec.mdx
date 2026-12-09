@@ -521,7 +521,9 @@ API V2: `authn_method_registration_mode_enter`
 
 **Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
 
-Enables device registration mode for the given identity anchor. When device registration mode is active, new devices can be added using `add_tentative_device` and `verify_tentative_device`. Device registration mode stays active for at most 15 minutes or until the flow is either completed or aborted.
+Enables device registration mode for the given identity anchor. When device registration mode is active, new devices can be added using `add_tentative_device` and `verify_tentative_device`. Device registration mode stays active for at most 15 minutes or until the flow is either completed or aborted. Removing or replacing a device or OpenID credential of the anchor also ends it.
+
+In API V2, the registration mode can be entered with a registration id. The id is refused while another anchor's registration mode holds it.
 
 #### The `exit_device_registration_mode` method
 
@@ -542,6 +544,8 @@ API V2: `authn_method_register`
 **Authorization**: Anyone can call this
 
 Tentatively adds a new device to the supplied identity anchor and returns a verification code. This code has to be used with the `verify_tentative_device` method to verify this device. If the flow is aborted or not completed within 15 minutes, the tentative device is discarded.
+
+In API V2 (`authn_method_register` and `authn_method_session_register`), the call carries the registration id the registration mode was entered with, and none if it was entered without one. With any other id, the call fails as if registration mode were off.
 
 Tentatively added devices cannot be used to login into the management view or authorize authentications for other dApps.
 

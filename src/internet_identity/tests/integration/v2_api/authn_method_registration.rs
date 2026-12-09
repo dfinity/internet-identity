@@ -24,7 +24,7 @@ fn should_enter_authn_method_registration_mode() -> Result<(), RejectResponse> {
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -48,7 +48,7 @@ fn should_require_authentication_to_enter_authn_method_registration_mode() {
         canister_id,
         Principal::anonymous(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )
     .expect("authn_method_registration_mode_enter failed");
 
@@ -71,7 +71,7 @@ fn should_register_authn_method() -> Result<(), RejectResponse> {
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -80,6 +80,7 @@ fn should_register_authn_method() -> Result<(), RejectResponse> {
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -108,7 +109,7 @@ fn should_verify_authn_method_after_failed_attempt() -> Result<(), RejectRespons
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -117,6 +118,7 @@ fn should_verify_authn_method_after_failed_attempt() -> Result<(), RejectRespons
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -158,14 +160,19 @@ fn identity_info_should_return_authn_method() -> Result<(), RejectResponse> {
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
     let authn_method2 = sample_webauthn_authn_method(1);
-    let AuthnMethodConfirmationCode { expiration, .. } =
-        api_v2::authn_method_register(&env, canister_id, identity_number, &authn_method2)?
-            .expect("authn_method_register failed");
+    let AuthnMethodConfirmationCode { expiration, .. } = api_v2::authn_method_register(
+        &env,
+        canister_id,
+        identity_number,
+        &authn_method2,
+        Some(registration_mode_id.clone()),
+    )?
+    .expect("authn_method_register failed");
 
     let identity_info =
         api_v2::identity_info(&env, canister_id, authn_method.principal(), identity_number)?
@@ -195,6 +202,7 @@ fn should_reject_authn_method_if_not_in_registration_mode() -> Result<(), Reject
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?;
 
     assert!(matches!(
@@ -207,7 +215,7 @@ fn should_reject_authn_method_if_not_in_registration_mode() -> Result<(), Reject
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
     api_v2::authn_method_registration_mode_exit(
@@ -224,6 +232,7 @@ fn should_reject_authn_method_if_not_in_registration_mode() -> Result<(), Reject
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?;
 
     assert!(matches!(
@@ -247,7 +256,7 @@ fn should_reject_authn_method_if_registration_mode_is_expired() -> Result<(), Re
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -258,6 +267,7 @@ fn should_reject_authn_method_if_registration_mode_is_expired() -> Result<(), Re
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?;
 
     assert!(matches!(
@@ -280,7 +290,7 @@ fn should_reject_confirmation_without_authn_method() -> Result<(), RejectRespons
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -313,7 +323,7 @@ fn should_reject_confirmation_with_wrong_code() -> Result<(), RejectResponse> {
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -322,6 +332,7 @@ fn should_reject_confirmation_with_wrong_code() -> Result<(), RejectResponse> {
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -382,7 +393,7 @@ fn should_return_registrations_when_tentative_device_not_verified() -> Result<()
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -392,6 +403,7 @@ fn should_return_registrations_when_tentative_device_not_verified() -> Result<()
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -417,7 +429,7 @@ fn should_return_no_registrations_when_tentative_device_verified() -> Result<(),
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -427,6 +439,7 @@ fn should_return_no_registrations_when_tentative_device_verified() -> Result<(),
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -462,7 +475,7 @@ fn should_return_no_registrations_after_registration_mode_exit() -> Result<(), R
         canister_id,
         authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_registration_mode_enter failed");
 
@@ -472,6 +485,7 @@ fn should_return_no_registrations_after_registration_mode_exit() -> Result<(), R
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -584,6 +598,7 @@ fn should_return_none_after_tentative_device_confirmation() -> Result<(), Reject
         canister_id,
         identity_number,
         &sample_webauthn_authn_method(1),
+        Some(registration_mode_id.clone()),
     )?
     .expect("authn_method_register failed");
 
@@ -917,5 +932,121 @@ fn should_return_registration_with_same_id() -> Result<(), RejectResponse> {
     .expect("Second authn_method_registration_mode_enter failed");
 
     assert_eq!(result_1, result_2);
+    Ok(())
+}
+
+#[test]
+fn should_require_the_registration_id_to_register_an_authn_method() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_ii_with_archive(&env, None, None);
+    let authn_method = test_authn_method();
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
+    let registration_mode_id = "0fZr4".to_string();
+
+    api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        authn_method.principal(),
+        identity_number,
+        Some(registration_mode_id.clone()),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
+
+    for other_registration_id in [None, Some("abc12".to_string()), Some("bad".to_string())] {
+        let result = api_v2::authn_method_register(
+            &env,
+            canister_id,
+            identity_number,
+            &sample_webauthn_authn_method(1),
+            other_registration_id,
+        )?;
+        assert_eq!(result, Err(AuthnMethodRegisterError::RegistrationModeOff));
+    }
+
+    // The registration is still waiting for an authn method
+    let identity_info =
+        api_v2::identity_info(&env, canister_id, authn_method.principal(), identity_number)?
+            .expect("identity_info failed");
+    assert!(matches!(
+        identity_info.authn_method_registration,
+        Some(AuthnMethodRegistration {
+            session: None,
+            authn_method: None,
+            ..
+        })
+    ));
+
+    api_v2::authn_method_register(
+        &env,
+        canister_id,
+        identity_number,
+        &sample_webauthn_authn_method(1),
+        Some(registration_mode_id),
+    )?
+    .expect("authn_method_register failed");
+
+    Ok(())
+}
+
+#[test]
+fn should_refuse_a_registration_id_in_use_by_another_identity() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_ii_with_archive(&env, None, None);
+    let first_authn_method = test_authn_method();
+    let second_authn_method = sample_webauthn_authn_method(1);
+    let first_identity_number =
+        create_identity_with_authn_method(&env, canister_id, &first_authn_method);
+    let second_identity_number =
+        create_identity_with_authn_method(&env, canister_id, &second_authn_method);
+    let registration_mode_id = "0fZr4".to_string();
+
+    api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        first_authn_method.principal(),
+        first_identity_number,
+        Some(registration_mode_id.clone()),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
+
+    let result = api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        second_authn_method.principal(),
+        second_identity_number,
+        Some(registration_mode_id.clone()),
+    )?;
+    assert!(matches!(
+        result,
+        Err(AuthnMethodRegistrationModeEnterError::InternalCanisterError(message))
+            if message.contains("already in use")
+    ));
+
+    let second_identity_info = api_v2::identity_info(
+        &env,
+        canister_id,
+        second_authn_method.principal(),
+        second_identity_number,
+    )?
+    .expect("identity_info failed");
+    assert_eq!(second_identity_info.authn_method_registration, None);
+
+    // Exiting the second identity's registration mode leaves the id with the first identity
+    api_v2::authn_method_registration_mode_exit(
+        &env,
+        canister_id,
+        second_authn_method.principal(),
+        second_identity_number,
+        None,
+    )?
+    .expect("authn_method_registration_mode_exit failed");
+
+    let result = api_v2::lookup_by_registration_mode_id(
+        &env,
+        canister_id,
+        Principal::anonymous(),
+        registration_mode_id,
+    )?;
+    assert_eq!(result, Some(first_identity_number));
     Ok(())
 }

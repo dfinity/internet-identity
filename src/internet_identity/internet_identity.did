@@ -2703,7 +2703,9 @@ service : (opt InternetIdentityInit) -> {
     // Enters the authentication method registration mode for the identity.
     // In this mode, a new authentication method can be registered, which then needs to be
     // confirmed before it can be used for authentication on this identity.
-    // The registration mode is automatically exited after the returned expiration timestamp.
+    // The registration mode is automatically exited after the returned expiration timestamp,
+    // and when an authentication method of the identity is removed or replaced.
+    // A registration id in use by another identity's registration mode is refused.
     // Requires authentication.
     authn_method_registration_mode_enter : (IdentityNumber, opt RegistrationId) -> (variant { Ok : record { expiration : Timestamp }; Err : AuthnMethodRegistrationModeEnterError });
 
@@ -2713,11 +2715,15 @@ service : (opt InternetIdentityInit) -> {
 
     // Registers a new authentication method to the identity.
     // This authentication method needs to be confirmed before it can be used for authentication on this identity.
-    authn_method_register : (IdentityNumber, AuthnMethodData) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
+    // The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
+    // Otherwise the call fails with RegistrationModeOff.
+    authn_method_register : (IdentityNumber, AuthnMethodData, opt RegistrationId) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
 
     // Registers a new session for the identity.
     // This session needs to be confirmed before it can be used to register an authentication method on this identity.
-    authn_method_session_register : (IdentityNumber) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
+    // The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
+    // Otherwise the call fails with RegistrationModeOff.
+    authn_method_session_register : (IdentityNumber, opt RegistrationId) -> (variant { Ok : AuthnMethodConfirmationCode; Err : AuthnMethodRegisterError });
 
     // Returns session info when session is confirmed and caller matches session.
     authn_method_session_info : (IdentityNumber) -> (opt AuthnMethodSessionInfo) query;

@@ -263,7 +263,7 @@ fn should_set_and_get_aaguid_via_authn_method_registration_mode_exit() -> Result
         canister_id,
         initial_authn_method.principal(),
         identity_number,
-        Some(registration_mode_id),
+        Some(registration_mode_id.clone()),
     )
     .unwrap()
     .unwrap();
@@ -273,8 +273,14 @@ fn should_set_and_get_aaguid_via_authn_method_registration_mode_exit() -> Result
     let AuthnMethodConfirmationCode {
         confirmation_code,
         expiration: _,
-    } = authn_method_session_register(&env, canister_id, intermediate_sender, identity_number)?
-        .unwrap();
+    } = authn_method_session_register(
+        &env,
+        canister_id,
+        intermediate_sender,
+        identity_number,
+        Some(registration_mode_id.clone()),
+    )?
+    .unwrap();
 
     authn_method_confirm(
         &env,
@@ -627,6 +633,7 @@ fn should_enforce_unique_passkey_pubkeys_in_registration_mode_flows() -> Result<
             canister_id,
             identity_b0,
             &a1_same_p0,
+            Some(registration_mode_id.clone()),
         )?;
     assert_eq!(
         result_register_conflict,
@@ -644,6 +651,7 @@ fn should_enforce_unique_passkey_pubkeys_in_registration_mode_flows() -> Result<
         canister_id,
         intermediate_sender,
         identity_b0,
+        Some(registration_mode_id.clone()),
     )?
     .unwrap();
 

@@ -145,7 +145,7 @@ async fn add_tentative_device(
     device_data: DeviceData,
 ) -> AddTentativeDeviceResponse {
     let result =
-        tentative_device_registration::add_tentative_device(anchor_number, device_data).await;
+        tentative_device_registration::add_tentative_device(anchor_number, None, device_data).await;
     match result {
         Ok(AuthnMethodConfirmationCode {
             confirmation_code,
@@ -2768,12 +2768,15 @@ mod v2_api {
     async fn authn_method_register(
         identity_number: IdentityNumber,
         authn_method: AuthnMethodData,
+        registration_id: Option<RegistrationId>,
     ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
         let device = DeviceWithUsage::try_from(authn_method)
             .map_err(|err| AuthnMethodRegisterError::InvalidMetadata(err.to_string()))?;
+        let registration_id = validate_claimed_registration_id(registration_id)?;
 
         tentative_device_registration::add_tentative_device(
             identity_number,
+            registration_id,
             DeviceData::from(device),
         )
         .await
@@ -2782,14 +2785,34 @@ mod v2_api {
     #[update]
     async fn authn_method_session_register(
         identity_number: IdentityNumber,
+        registration_id: Option<RegistrationId>,
     ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
         let caller = caller();
 
         if !is_self_authenticating(caller) {
             return Err(AuthnMethodRegisterError::NotSelfAuthenticating(caller));
         }
+        let registration_id = validate_claimed_registration_id(registration_id)?;
 
-        tentative_device_registration::add_tentative_session(identity_number, caller).await
+        tentative_device_registration::add_tentative_session(
+            identity_number,
+            registration_id,
+            caller,
+        )
+        .await
+    }
+
+    /// Validates the shape of the `registration_id` a device sends to claim a registration. No
+    /// registration exists under a malformed id, so one is refused as `RegistrationModeOff`.
+    fn validate_claimed_registration_id(
+        registration_id: Option<RegistrationId>,
+    ) -> Result<Option<ValidatedRegistrationId>, AuthnMethodRegisterError> {
+        registration_id
+            .map(|registration_id| {
+                ValidatedRegistrationId::try_new(registration_id)
+                    .map_err(|_| AuthnMethodRegisterError::RegistrationModeOff)
+            })
+            .transpose()
     }
 
     #[query]

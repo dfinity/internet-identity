@@ -3340,9 +3340,11 @@ export interface _SERVICE {
   /**
    * Registers a new authentication method to the identity.
    * This authentication method needs to be confirmed before it can be used for authentication on this identity.
+   * The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
+   * Otherwise the call fails with RegistrationModeOff.
    */
   'authn_method_register' : ActorMethod<
-    [IdentityNumber, AuthnMethodData],
+    [IdentityNumber, AuthnMethodData, [] | [RegistrationId]],
     { 'Ok' : AuthnMethodConfirmationCode } |
       { 'Err' : AuthnMethodRegisterError }
   >,
@@ -3350,7 +3352,9 @@ export interface _SERVICE {
    * Enters the authentication method registration mode for the identity.
    * In this mode, a new authentication method can be registered, which then needs to be
    * confirmed before it can be used for authentication on this identity.
-   * The registration mode is automatically exited after the returned expiration timestamp.
+   * The registration mode is automatically exited after the returned expiration timestamp,
+   * and when an authentication method of the identity is removed or replaced.
+   * A registration id in use by another identity's registration mode is refused.
    * Requires authentication.
    */
   'authn_method_registration_mode_enter' : ActorMethod<
@@ -3406,9 +3410,11 @@ export interface _SERVICE {
   /**
    * Registers a new session for the identity.
    * This session needs to be confirmed before it can be used to register an authentication method on this identity.
+   * The registration id must be the one the registration mode was entered with, and absent if it was entered without one.
+   * Otherwise the call fails with RegistrationModeOff.
    */
   'authn_method_session_register' : ActorMethod<
-    [IdentityNumber],
+    [IdentityNumber, [] | [RegistrationId]],
     { 'Ok' : AuthnMethodConfirmationCode } |
       { 'Err' : AuthnMethodRegisterError }
   >,

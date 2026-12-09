@@ -687,6 +687,69 @@ fn can_remove_google_account() -> Result<(), RejectResponse> {
     }
 }
 
+/// Verifies that removing an OpenID credential ends the identity's registration mode.
+#[test]
+fn should_end_registration_mode_when_openid_credential_is_removed() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let (jwt, salt, claims, test_time, test_principal, test_authn_method) =
+        openid_google_test_data();
+    let session = Principal::self_authenticating([7; 32]);
+    let registration_mode_id = "0fZr4".to_string();
+
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
+    sync_time(&env, test_time);
+    api::openid_credential_add(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &jwt,
+        &salt,
+    )?
+    .expect("openid_credential_add failed");
+
+    api::api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        Some(registration_mode_id.clone()),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
+    let add_response = api::api_v2::authn_method_session_register(
+        &env,
+        canister_id,
+        session,
+        identity_number,
+        Some(registration_mode_id),
+    )?
+    .expect("authn_method_session_register failed");
+    api::api_v2::authn_method_confirm(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &add_response.confirmation_code,
+    )?
+    .expect("authn_method_confirm failed");
+
+    api::openid_credential_remove(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &claims.key(),
+    )?
+    .expect("openid_credential_remove failed");
+
+    let identity_info =
+        api::api_v2::identity_info(&env, canister_id, test_principal, identity_number)?
+            .expect("identity_info failed");
+    assert_eq!(identity_info.authn_method_registration, None);
+    Ok(())
+}
+
 /// Verifies that valid JWT delegations are issued based on added credential.
 #[test]
 fn can_get_valid_jwt_delegation() -> Result<(), RejectResponse> {

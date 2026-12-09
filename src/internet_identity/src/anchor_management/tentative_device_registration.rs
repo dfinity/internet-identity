@@ -20,6 +20,7 @@ const MAX_DEVICE_REGISTRATION_ATTEMPTS: u8 = 3;
 
 /// Enables device registration mode for the given anchor and returns the expiration timestamp (when it will be disabled again).
 /// If the device registration mode is already active for the given registration id it will just return the expiration timestamp again.
+/// A registration id held by another anchor's registration is refused.
 pub fn enter_device_registration_mode(
     identity_number: IdentityNumber,
     reg_id: Option<ValidatedRegistrationId>,
@@ -47,7 +48,18 @@ pub fn enter_device_registration_mode(
                 hash_map::Entry::Vacant(entry) => {
                     let expiration = time() + REGISTRATION_MODE_DURATION;
                     if let Some(id) = &reg_id {
-                        lookup.insert(id.clone(), identity_number);
+                        match lookup.entry(id.clone()) {
+                            hash_map::Entry::Occupied(_) => {
+                                return Err(
+                                    AuthnMethodRegistrationModeEnterError::InternalCanisterError(
+                                        "registration id is already in use".to_string(),
+                                    ),
+                                );
+                            }
+                            hash_map::Entry::Vacant(lookup_entry) => {
+                                lookup_entry.insert(identity_number);
+                            }
+                        }
                     }
                     entry.insert(TentativeDeviceRegistration {
                         expiration,
@@ -69,14 +81,18 @@ pub fn exit_device_registration_mode(anchor_number: AnchorNumber) {
                 id: Some(reg_id), ..
             }) = registrations.remove(&anchor_number)
             {
-                lookup.remove(&reg_id);
+                remove_registration_id(lookup, &reg_id, anchor_number);
             }
         });
     });
 }
 
+/// Adds `tentative_device` as the pending device of the registration of `anchor_number`.
+/// `registration_id` must equal the id the registration was entered with (both `None` for a
+/// registration entered without one); any other value is answered as if registration mode were off.
 pub async fn add_tentative_device(
     anchor_number: AnchorNumber,
+    registration_id: Option<ValidatedRegistrationId>,
     tentative_device: DeviceData,
 ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
     let confirmation_code = new_confirmation_code().await;
@@ -90,6 +106,10 @@ pub async fn add_tentative_device(
             let registration = registrations
                 .get_mut(&anchor_number)
                 .ok_or(AuthnMethodRegisterError::RegistrationModeOff)?;
+
+            if registration.id != registration_id {
+                return Err(AuthnMethodRegisterError::RegistrationModeOff);
+            }
 
             match registration {
                 // Make sure registration isn't expired
@@ -121,8 +141,12 @@ pub async fn add_tentative_device(
     })
 }
 
+/// Adds `tentative_session` as the pending session of the registration of `anchor_number`.
+/// `registration_id` must equal the id the registration was entered with (both `None` for a
+/// registration entered without one); any other value is answered as if registration mode were off.
 pub async fn add_tentative_session(
     anchor_number: AnchorNumber,
+    registration_id: Option<ValidatedRegistrationId>,
     tentative_session: Principal,
 ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
     let confirmation_code = new_confirmation_code().await;
@@ -136,6 +160,10 @@ pub async fn add_tentative_session(
             let registration = registrations
                 .get_mut(&anchor_number)
                 .ok_or(AuthnMethodRegisterError::RegistrationModeOff)?;
+
+            if registration.id != registration_id {
+                return Err(AuthnMethodRegisterError::RegistrationModeOff);
+            }
 
             match registration {
                 // Make sure registration isn't expired
@@ -243,8 +271,7 @@ pub fn confirm_tentative_device_or_session(
                     id: Some(reg_id), ..
                 }) = registrations.remove(&anchor_number)
                 {
-                    // Clean up the lookup table
-                    lookup.remove(&reg_id);
+                    remove_registration_id(lookup, &reg_id, anchor_number);
                 }
             }
             response
@@ -357,15 +384,29 @@ fn prune_expired_tentative_device_registrations(
 ) {
     let now = time();
 
-    registrations.retain(|_, TentativeDeviceRegistration { expiration, id, .. }| {
-        let expired = now >= *expiration;
-        if expired {
-            if let Some(id) = id {
-                lookup.remove(id);
+    registrations.retain(
+        |anchor_number, TentativeDeviceRegistration { expiration, id, .. }| {
+            let is_expired = now >= *expiration;
+            if is_expired {
+                if let Some(id) = id {
+                    remove_registration_id(lookup, id, *anchor_number);
+                }
             }
-        }
-        !expired
-    });
+            !is_expired
+        },
+    );
+}
+
+/// Removes `registration_id` from `lookup` only while it maps to `anchor_number`, so ending the
+/// registration of `anchor_number` never removes an entry that belongs to another anchor.
+fn remove_registration_id(
+    lookup: &mut HashMap<ValidatedRegistrationId, AnchorNumber>,
+    registration_id: &ValidatedRegistrationId,
+    anchor_number: AnchorNumber,
+) {
+    if lookup.get(registration_id) == Some(&anchor_number) {
+        lookup.remove(registration_id);
+    }
 }
 
 #[derive(CandidType, Clone, Eq, PartialEq, Hash)]
