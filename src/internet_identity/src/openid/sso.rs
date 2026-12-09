@@ -234,9 +234,10 @@ pub(super) struct Forbidden;
 
 /// Parse the raw `app_clients` map, rejecting (never truncating) a map over
 /// `MAX_APP_CLIENTS` entries or `MAX_APP_CLIENTS_BYTES` — truncation could
-/// silently drop a gated origin into the open fallback. For the same reason a
-/// key that is not an origin, or two keys designating one origin with
-/// different client ids, reject the whole map.
+/// silently drop a gated origin into the open fallback. For the same reason two
+/// keys designating one origin with different client ids reject the whole map.
+/// A key that is neither a hashed key nor a bare origin designates no origin:
+/// its entry is skipped and the other entries still apply.
 pub(super) fn validate_app_clients(
     entries: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<AppClient>, String> {
@@ -267,7 +268,9 @@ pub(super) fn validate_app_clients(
                 "app_clients client_id exceeds the {MAX_APP_CLIENT_ID_LENGTH}-byte cap"
             ));
         }
-        let key = AppClientKey::parse(key)?;
+        let Ok(key) = AppClientKey::parse(key) else {
+            continue;
+        };
         app_clients.push(AppClient {
             key,
             client_id: client_id.clone(),
@@ -1465,6 +1468,46 @@ mod tests {
             "https://payroll.com:443",
         ] {
             assert!(AppClientKey::parse(key).is_err(), "{key} should be refused");
+        }
+    }
+
+    #[test]
+    fn app_clients_skip_a_key_that_is_not_a_bare_origin() {
+        for malformed_key in [
+            "payroll.com",
+            "https://payroll.com/",
+            "https://PAYROLL.com",
+            "https://payroll.com:443",
+        ] {
+            let entries = HashMap::from([
+                (malformed_key.to_string(), "0oaMALFORMED".to_string()),
+                ("https://admin.ic0.app".to_string(), "0oaADMIN".to_string()),
+            ]);
+            let discovery_config = DiscoveredConfig {
+                app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+                gate_all_apps: true,
+                ..sample_config()
+            };
+            assert_eq!(
+                discovery_config.app_clients,
+                vec![AppClient {
+                    key: AppClientKey::Cleartext(application_origin("https://admin.ic0.app")),
+                    client_id: "0oaADMIN".to_string(),
+                }],
+                "{malformed_key}"
+            );
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://admin.icp0.io")),
+                Ok("0oaADMIN".to_string()),
+                "{malformed_key}"
+            );
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://payroll.com")),
+                Err(Forbidden),
+                "{malformed_key}"
+            );
         }
     }
 
