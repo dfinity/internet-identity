@@ -43,7 +43,7 @@ pub fn relaxed_header(name: &str, value: &str) -> Vec<u8> {
 }
 
 /// Apply steps 2-5 of §3.4.2 to a header value.
-fn relaxed_header_value(value: &str) -> String {
+pub fn relaxed_header_value(value: &str) -> String {
     // Step 2: unfold. Walk the bytes, drop any `\r\n` that's followed by
     // WSP. For our synthesised input this is usually a no-op; we still
     // do it because the gateway may pass values that contain CRLF + WSP

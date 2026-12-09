@@ -467,7 +467,7 @@ enum RecipientFlow {
 
 /// Look up the `Subject:` header and extract the `II-Recovery-…` /
 /// `II-Verify-…` nonce it carries. Case-insensitive on the header
-/// name and the nonce prefix. The **entire** (trimmed) Subject must
+/// name and the nonce prefix. The **entire** canonical Subject must
 /// be the token — see [`find_nonce_with_prefix`] for why we no longer
 /// accept the token as a substring.
 ///
@@ -506,10 +506,10 @@ fn find_nonce_in(haystack: &str) -> Option<String> {
         .or_else(|| find_nonce_with_prefix(haystack, super::VERIFIED_EMAIL_NONCE_PREFIX))
 }
 
-/// Match `haystack` against `{prefix}{hex}` **exactly** (after trimming
-/// surrounding whitespace), case-insensitive throughout (the whole
-/// trimmed Subject is lowercased before matching, so both the prefix
-/// and the hex suffix are compared case-insensitively).
+/// Match `haystack` against `{prefix}{hex}` **exactly**, case-insensitive
+/// throughout. The comparison runs on the relaxed canonical form of the
+/// value (RFC 6376 §3.4.2), the bytes the DKIM signature covers, so only
+/// the SP/HTAB that canonicalization drops may surround the token.
 ///
 /// This is deliberately an exact match, not a substring search. The
 /// nonce lives in the DKIM-signed `Subject`, and DKIM only proves *the
@@ -526,11 +526,11 @@ fn find_nonce_in(haystack: &str) -> Option<String> {
 fn find_nonce_with_prefix(haystack: &str, prefix: &str) -> Option<String> {
     // Case-insensitive throughout: some mail clients title-case
     // Subject content, so a user pasting the token may change its
-    // case. We lowercase the whole trimmed Subject before matching —
+    // case. We lowercase the whole canonical Subject before matching —
     // so the prefix match and the hex suffix are both case-insensitive
     // — then return the canister's canonical prefix + the lowercased
     // hex suffix.
-    let lower = haystack.trim().to_ascii_lowercase();
+    let lower = crate::dkim::relaxed_header_value(haystack).to_ascii_lowercase();
     let suffix = lower.strip_prefix(&prefix.to_ascii_lowercase())?;
     // The suffix must be exactly the nonce's hex run and nothing else:
     // right length, all hex digits, no trailing bytes.
@@ -1063,10 +1063,19 @@ mod tests {
     #[test]
     fn extract_nonce_requires_exact_subject() {
         let nonce = format!("{}{}", super::super::NONCE_PREFIX, "0123456789abcdef");
-        // The bare token is accepted, and surrounding whitespace is
-        // trimmed (a fresh recovery email whose Subject is the token).
+        // The bare token is accepted, and the SP/HTAB and trailing line
+        // terminator that relaxed canonicalization drops are ignored (a
+        // fresh recovery email whose Subject is the token).
         assert_eq!(find_nonce_in(&nonce), Some(nonce.clone()));
         assert_eq!(find_nonce_in(&format!("  {nonce}\t")), Some(nonce.clone()));
+        assert_eq!(find_nonce_in(&format!(" {nonce}\r\n")), Some(nonce.clone()));
+
+        // Whitespace that canonicalization keeps is part of the signed
+        // Subject, so a Subject carrying it is not the bare token.
+        for whitespace in ['\u{a0}', '\u{3000}', '\u{2028}', '\u{b}', '\u{c}'] {
+            assert_eq!(find_nonce_in(&format!("{whitespace}{nonce}")), None);
+            assert_eq!(find_nonce_in(&format!("{nonce}{whitespace}")), None);
+        }
 
         // Anything *around* the token is rejected. A vacation-responder
         // reply that prepends `Re:`/`Fwd:` signs that prefix into the
