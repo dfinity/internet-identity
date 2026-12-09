@@ -8,24 +8,20 @@
  */
 import { anonymousActor } from "$lib/globals";
 import type { SsoDiscovery } from "$lib/generated/internet_identity_types";
-import { MAX_POLL_ATTEMPTS, pollDelay } from "$lib/utils/openidPoll";
+import {
+  MAX_POLL_ATTEMPTS,
+  POLL_INTERVAL_MS,
+  pollDelay,
+} from "$lib/utils/openidPoll";
 
 /**
- * Poll attempt at which a lookup still reading `Pending` calls `discover_sso`
- * again, 2 seconds in at the 500ms poll interval of `$lib/utils/openidPoll`.
- * The canister starts no fetch when its outcall capacity is exhausted and
- * keeps reporting `Pending`, which reads the same as a fetch in flight, so the
- * lookup asks again. The call is a no-op while a fetch for the domain is in
- * flight, so asking again never starts a second one.
+ * Times after the first `discover_sso` call at which a lookup still reading
+ * `Pending` calls it again. The canister starts no fetch when its outcall
+ * capacity is exhausted and keeps reporting `Pending`, which reads the same as
+ * a fetch in flight. Calling again while a fetch is in flight starts no second
+ * one.
  */
-const FIRST_DISCOVERY_REISSUE_ATTEMPT = 4;
-
-/**
- * Factor by which the poll attempt of the next `discover_sso` call grows after
- * each one, so a lookup asks again at 2, 4, 8 and 16 seconds and at most four
- * times within `MAX_POLL_ATTEMPTS`.
- */
-const DISCOVERY_REISSUE_BACKOFF_FACTOR = 2;
+const DISCOVER_SSO_RETRY_AFTER_MS = [2_000, 4_000, 8_000, 16_000];
 
 /** Resolved SSO configuration for a domain. */
 export interface SsoDiscoveryResult {
@@ -179,8 +175,8 @@ const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
  * Resolve a domain's SSO configuration. Validates the domain, calls
  * `discover_sso` (update), then polls `get_sso_discovery_status` (query) until
  * it resolves or fails. While the query reads `Pending` the update is called
- * again, at `FIRST_DISCOVERY_REISSUE_ATTEMPT` and then at backed-off attempts,
- * so a fetch the canister could not start yet is started once it can. An
+ * again at `DISCOVER_SSO_RETRY_AFTER_MS`, so a fetch the canister could not
+ * start yet is started once it can. An
  * optional `signal` cancels the poll (the input debounce drops a stale lookup
  * when the user keeps typing).
  *
@@ -207,7 +203,7 @@ export const discoverSsoConfig = async (
   };
   startDiscovery();
 
-  let nextReissueAttempt = FIRST_DISCOVERY_REISSUE_ATTEMPT;
+  let retries = 0;
   for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
     if (isAborted(signal)) {
       throw new Error("SSO discovery aborted");
@@ -230,9 +226,13 @@ export const discoverSsoConfig = async (
       );
     }
     // Pending.
-    if (attempt === nextReissueAttempt) {
+    const nextRetryMs = DISCOVER_SSO_RETRY_AFTER_MS[retries];
+    if (
+      nextRetryMs !== undefined &&
+      attempt * POLL_INTERVAL_MS >= nextRetryMs
+    ) {
       startDiscovery();
-      nextReissueAttempt *= DISCOVERY_REISSUE_BACKOFF_FACTOR;
+      retries++;
     }
 
     // The sleep is abortable so a mid-delay abort skips straight to the next
