@@ -3178,4 +3178,168 @@ mod sso_gating {
         );
         Ok(())
     }
+
+    /// The spellings of one canister's origin on each gateway domain.
+    const GATEWAY_ORIGIN_SPELLINGS: [&str; 3] = [
+        "https://payroll.ic0.app",
+        "https://payroll.icp0.io",
+        "https://payroll.icp.net",
+    ];
+
+    /// An `app_clients` key in hashed form: `sha256(origin || salt)` hex, then the salt.
+    fn hashed_app_client_key(origin: &str, salt: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(origin.as_bytes());
+        hasher.update(salt.as_bytes());
+        format!("{}:{salt}", hex::encode(hasher.finalize()))
+    }
+
+    /// Drive `sso_prepare_delegation` for `jwt` at `origin` until it settles.
+    fn sso_prepare_delegation_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        responses: &[(String, String)],
+        jwt: &str,
+        origin: &str,
+    ) -> Result<
+        internet_identity_interface::internet_identity::types::SsoPrepareDelegationResponse,
+        OpenIdDelegationError,
+    > {
+        let session_key = ByteBuf::from("dapp session key");
+        drive_sso_until_ready(env, responses, || {
+            api::sso_prepare_delegation(
+                env,
+                canister_id,
+                test_principal(),
+                jwt,
+                &test_salt(),
+                &session_key,
+                GATE_DOMAIN,
+                origin,
+            )
+            .unwrap()
+        })
+    }
+
+    /// An origin listed in `app_clients` under any gateway spelling, in cleartext
+    /// or hashed, resolves to its per-app client under every gateway spelling: the
+    /// per-app token signs in, and a token for the org's II client is refused.
+    #[test]
+    fn a_listed_gateway_origin_resolves_to_its_client_under_every_gateway_spelling(
+    ) -> Result<(), RejectResponse> {
+        let listed_keys = [
+            "https://payroll.ic0.app".to_string(),
+            "https://payroll.icp0.io".to_string(),
+            "https://payroll.icp.net".to_string(),
+            hashed_app_client_key("https://payroll.ic0.app", "9f3a7c2e"),
+        ];
+        for listed_key in listed_keys {
+            let env = env();
+            let canister_id = install(&env);
+            let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+            let app_clients = format!(r#"{{"{listed_key}":"{PER_APP_CLIENT}"}}"#);
+            let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+            let identity_number =
+                register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+            let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+
+            for origin in GATEWAY_ORIGIN_SPELLINGS {
+                let status = api::get_sso_discovery_for_origin(
+                    &env,
+                    canister_id,
+                    GATE_DOMAIN,
+                    Some(origin),
+                )?;
+                let SsoDiscoveryStatus::Resolved(discovery) = status else {
+                    panic!("{listed_key} at {origin}: expected Resolved, got {status:?}");
+                };
+                assert_eq!(
+                    discovery.resolved_client_id,
+                    Some(PER_APP_CLIENT.to_string()),
+                    "{listed_key} at {origin}"
+                );
+
+                let per_app =
+                    sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, origin);
+                assert!(
+                    matches!(&per_app, Ok(prepared) if prepared.anchor_number == identity_number),
+                    "{listed_key} at {origin}: the per-app token must sign in, got {per_app:?}"
+                );
+
+                let ii_client = sso_prepare_delegation_at(
+                    &env,
+                    canister_id,
+                    &responses,
+                    &ii_client_jwt,
+                    origin,
+                );
+                assert!(
+                    matches!(ii_client, Err(OpenIdDelegationError::JwtVerificationFailed)),
+                    "{listed_key} at {origin}: the II-client token must be refused, got {ii_client:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A target origin that is not a bare, lowercase `scheme://host[:port]` is
+    /// refused whichever client its token was issued for, and discovery reports
+    /// no client for it.
+    #[test]
+    fn an_origin_that_is_not_a_bare_origin_is_refused() -> Result<(), RejectResponse> {
+        let env = env();
+        let canister_id = install(&env);
+        let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}"}}"#);
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+        let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+
+        for origin in [
+            "https://PAYROLL.ic0.app",
+            "https://payroll.ic0.app:443",
+            "https://payroll.ic0.app/",
+        ] {
+            let status =
+                api::get_sso_discovery_for_origin(&env, canister_id, GATE_DOMAIN, Some(origin))?;
+            assert!(
+                matches!(status, SsoDiscoveryStatus::Failed { .. }),
+                "{origin}: expected Failed, got {status:?}"
+            );
+            for jwt in [&ii_client_jwt, &per_app_jwt] {
+                let result = sso_prepare_delegation_at(&env, canister_id, &responses, jwt, origin);
+                assert!(
+                    matches!(result, Err(OpenIdDelegationError::JwtVerificationFailed)),
+                    "{origin}: expected a refusal, got {result:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// `app_clients` that list one origin, under two gateway spellings, with two
+    /// different client ids fail discovery, so no sign-in goes through them.
+    #[test]
+    fn app_clients_listing_one_origin_under_two_clients_fail_discovery() {
+        let env = env();
+        let canister_id = install(&env);
+        let (_, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(
+            r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}","https://payroll.icp0.io":"{FOREIGN_PER_APP_CLIENT}"}}"#
+        );
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        sync_time(&env, TEST_TIME_MS);
+
+        api::discover_sso(&env, canister_id, GATE_DOMAIN).expect("discover_sso call");
+        for _ in 0..8 {
+            answer_sso_http(&env, &responses);
+        }
+        let status = api::get_sso_discovery(&env, canister_id, GATE_DOMAIN)
+            .expect("get_sso_discovery_status call");
+        assert!(
+            matches!(status, SsoDiscoveryStatus::Failed { .. }),
+            "expected Failed, got {status:?}"
+        );
+    }
 }

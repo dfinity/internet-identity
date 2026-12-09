@@ -1,4 +1,5 @@
 use crate::delegation::{add_delegation_signature, der_encode_canister_sig_key};
+use crate::origin::ApplicationOrigin;
 use crate::MINUTE_NS;
 use crate::{state, update_root_hash};
 use candid::{CandidType, Deserialize, Principal};
@@ -364,7 +365,10 @@ pub fn discover_sso(domain: &Domain) {
 ///
 /// With `origin`, `resolved_client_id` is that origin's client, or `None` when
 /// the origin is gated out.
-pub fn get_sso_discovery_status(domain: &Domain, origin: Option<&str>) -> SsoDiscoveryStatus {
+pub fn get_sso_discovery_status(
+    domain: &Domain,
+    origin: Option<&ApplicationOrigin>,
+) -> SsoDiscoveryStatus {
     // Peek-only: a query cannot start the fetch, `discover_sso` does. A cached
     // value wins over a failed refresh of it, which keeps serving it.
     match sso::peek_discovery(domain) {
