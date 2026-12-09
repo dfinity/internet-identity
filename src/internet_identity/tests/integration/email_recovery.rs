@@ -40,7 +40,8 @@ use internet_identity_interface::internet_identity::types::smtp::{
     SmtpAddress, SmtpEnvelope, SmtpHeader, SmtpMessage, SmtpRequest, SmtpResponse,
 };
 use internet_identity_interface::internet_identity::types::{
-    ChallengeAttempt, DeviceData, DnsProofBundle, DohConfig, InternetIdentityInit, RegisterResponse,
+    AuthnMethodRegistrationModeExitError, ChallengeAttempt, DeviceData, DnsProofBundle, DohConfig,
+    InternetIdentityInit, RegisterResponse,
 };
 use pocket_ic::common::rest::{CanisterHttpReply, CanisterHttpResponse, MockCanisterHttpResponse};
 use pocket_ic::PocketIc;
@@ -2160,11 +2161,12 @@ const RECOVERY_DATE: &str = "Mon, 5 May 2026 12:00:00 +0000";
 
 /// Bind `VICTIM_ADDRESS` as a recovery credential on a fresh anchor via
 /// the DoH setup flow, so the recovery flow has an anchor to resolve.
+/// Returns the anchor number and the principal of its passkey.
 fn bind_victim_recovery_credential(
     env: &PocketIc,
     canister_id: candid::Principal,
     signer: &dkim_signer::TestSigner,
-) {
+) -> (u64, candid::Principal) {
     let (id, p) = fresh_identity(env, canister_id);
     let challenge = api::email_recovery_credential_prepare_add(
         env,
@@ -2197,6 +2199,7 @@ fn bind_victim_recovery_credential(
         matches!(status, EmailChallengeStatus::RegistrationSucceeded),
         "victim credential bind should succeed, got {status:?}"
     );
+    (id, p)
 }
 
 #[test]
@@ -2377,6 +2380,189 @@ fn recovery_succeeds_for_honest_single_mailbox_from() {
     verify_delegation(&env, user_key, &signed_delegation, &env.root_key().unwrap());
     assert_eq!(signed_delegation.delegation.pubkey, session_key);
     assert_eq!(signed_delegation.delegation.expiration, expiration);
+}
+
+// ===================================================================
+// Device pairing confirmed by the recovery email
+// ===================================================================
+
+/// Registration id the pairing tests enter registration mode with.
+const PAIRING_REGISTRATION_ID: &str = "0fZr4";
+
+/// Run the recovery flow for `VICTIM_ADDRESS` and return the principal
+/// its recovery delegation authenticates as.
+fn victim_recovery_principal(
+    env: &PocketIc,
+    canister_id: candid::Principal,
+    signer: &dkim_signer::TestSigner,
+) -> Principal {
+    let challenge = api::email_recovery_prepare_delegation(
+        env,
+        canister_id,
+        EmailChallengeDnsInput {
+            address: VICTIM_ADDRESS.into(),
+            dns_proof: None,
+        },
+        ByteBuf::from(vec![9u8; 32]),
+    )
+    .expect("prepare_delegation call failed")
+    .expect("prepare_delegation should issue a challenge");
+    let signed = signer.sign_email(SignedEmailParams {
+        from: VICTIM_ADDRESS,
+        to: "recover@id.ai",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(env) / 1_000_000_000,
+    });
+    let resp = api::smtp_request(env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+    let status = drive_doh_resolution(
+        env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    match status {
+        EmailChallengeStatus::RecoveryReady { user_key, .. } => {
+            Principal::self_authenticating(&user_key)
+        }
+        other => panic!("recovery should reach RecoveryReady, got {other:?}"),
+    }
+}
+
+/// Enter registration mode on `identity_number` as `confirming_principal`,
+/// register `session` under `PAIRING_REGISTRATION_ID` and confirm it as
+/// `confirming_principal`.
+fn confirm_pairing_session(
+    env: &PocketIc,
+    canister_id: candid::Principal,
+    identity_number: u64,
+    confirming_principal: Principal,
+    session: Principal,
+) {
+    api_v2::authn_method_registration_mode_enter(
+        env,
+        canister_id,
+        confirming_principal,
+        identity_number,
+        Some(PAIRING_REGISTRATION_ID.to_string()),
+    )
+    .expect("authn_method_registration_mode_enter call failed")
+    .expect("authn_method_registration_mode_enter failed");
+    let confirmation = api_v2::authn_method_session_register(
+        env,
+        canister_id,
+        session,
+        identity_number,
+        Some(PAIRING_REGISTRATION_ID.to_string()),
+    )
+    .expect("authn_method_session_register call failed")
+    .expect("authn_method_session_register failed");
+    api_v2::authn_method_confirm(
+        env,
+        canister_id,
+        confirming_principal,
+        identity_number,
+        &confirmation.confirmation_code,
+    )
+    .expect("authn_method_confirm call failed")
+    .expect("authn_method_confirm failed");
+}
+
+/// Assert that `session` can no longer add a passkey to `identity_number`,
+/// and that the identity, read as `passkey_principal`, has no registration
+/// and no such passkey.
+fn assert_pairing_session_ended(
+    env: &PocketIc,
+    canister_id: candid::Principal,
+    identity_number: u64,
+    passkey_principal: Principal,
+    session: Principal,
+) {
+    let new_passkey = sample_webauthn_authn_method(7);
+    let result = api_v2::authn_method_registration_mode_exit(
+        env,
+        canister_id,
+        session,
+        identity_number,
+        Some(new_passkey.clone()),
+    )
+    .expect("authn_method_registration_mode_exit call failed");
+    assert_eq!(
+        result,
+        Err(AuthnMethodRegistrationModeExitError::Unauthorized(session))
+    );
+
+    let identity_info = api_v2::identity_info(env, canister_id, passkey_principal, identity_number)
+        .expect("identity_info call failed")
+        .expect("identity_info failed");
+    assert_eq!(identity_info.authn_method_registration, None);
+    assert!(!identity_info
+        .authn_methods
+        .into_iter()
+        .any(|data| data.authn_method == new_passkey.authn_method));
+}
+
+#[test]
+fn removing_the_recovery_email_ends_the_pairing_it_confirmed() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    let (id, p) = bind_victim_recovery_credential(&env, canister_id, &signer);
+    let recovery_principal = victim_recovery_principal(&env, canister_id, &signer);
+    let session = Principal::self_authenticating([7; 32]);
+    confirm_pairing_session(&env, canister_id, id, recovery_principal, session);
+
+    api::email_recovery_credential_remove(&env, canister_id, p, id, VICTIM_ADDRESS)
+        .expect("remove call failed")
+        .expect("remove failed");
+
+    assert_pairing_session_ended(&env, canister_id, id, p, session);
+}
+
+#[test]
+fn replacing_the_recovery_email_ends_the_pairing_it_confirmed() {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let signer = dkim_signer::TestSigner::new(TEST_DOMAIN, TEST_SELECTOR);
+    let (id, p) = bind_victim_recovery_credential(&env, canister_id, &signer);
+    let recovery_principal = victim_recovery_principal(&env, canister_id, &signer);
+    let session = Principal::self_authenticating([7; 32]);
+    confirm_pairing_session(&env, canister_id, id, recovery_principal, session);
+
+    let challenge = api::email_recovery_credential_prepare_add(
+        &env,
+        canister_id,
+        p,
+        id,
+        EmailChallengeDnsInput {
+            address: TEST_ADDRESS_2.into(),
+            dns_proof: None,
+        },
+    )
+    .expect("prepare_add call failed")
+    .expect("prepare_add failed");
+    let signed = signer.sign_email(SignedEmailParams {
+        from: TEST_ADDRESS_2,
+        to: "register@id.ai",
+        subject: &challenge.nonce,
+        body: TEST_BODY,
+        timestamp: time(&env) / 1_000_000_000,
+    });
+    let resp = api::smtp_request(&env, canister_id, &signed.request).expect("smtp_request call");
+    assert!(matches!(resp, SmtpResponse::Ok {}));
+    let status = drive_doh_resolution(
+        &env,
+        canister_id,
+        &challenge.nonce,
+        &signer.public_txt_record(),
+    );
+    assert!(
+        matches!(status, EmailChallengeStatus::RegistrationSucceeded),
+        "replacing the recovery email should succeed, got {status:?}"
+    );
+
+    assert_pairing_session_ended(&env, canister_id, id, p, session);
 }
 
 // ===================================================================
