@@ -629,9 +629,10 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
     /// queued behind it, its sender's included, are offered next, and its lane's next
     /// pass starts after it. `ConsumeAndStop` removes the entry it is given and ends the
     /// pass, and `Stop` leaves it and ends the pass. Deferred and stopped entries keep
-    /// their timestamps, and the queue's clocks read as though they never left; sender
-    /// and lane cursors, group clocks and the state of a sender they emptied are not
-    /// restored.
+    /// their timestamps, and the queue's clocks read as though they never left. A sender
+    /// whose queue the pass emptied and then refilled with what it left keeps its own
+    /// state, its pressure clocks and lane turns included. Sender and lane cursors stay
+    /// where the pass moved them, and group clocks are not restored.
     pub(crate) fn take_pass(
         &mut self,
         max_examined: usize,
@@ -645,6 +646,7 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         let nonempty_since_ns = self.nonempty_since_ns;
         let at_capacity_since_ns = self.at_capacity_since_ns;
 
+        let mut emptied_senders = BTreeMap::new();
         let mut deferred_entries = Vec::new();
         let mut stopped_entry = None;
         let mut is_any_consumed = false;
@@ -654,7 +656,7 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             let Some(sender) = self.next_sender_in_rotation() else {
                 break;
             };
-            let Some(entry) = self.take_live_entry(&sender, now_ns) else {
+            let Some(entry) = self.take_live_entry(&sender, now_ns, &mut emptied_senders) else {
                 continue;
             };
             let taken = Taken { sender, entry };
@@ -675,6 +677,7 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         self.put_back_left_entries(
             deferred_entries,
             stopped_entry,
+            emptied_senders,
             nonempty_since_ns,
             at_capacity_since_ns,
         );
@@ -684,14 +687,16 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         self.forget_quiet_lanes(now_ns);
     }
 
-    /// Return the `deferred_entries` and the `stopped_entry` a pass left to the queue, and
-    /// where any were left, set the occupancy and pressure clocks back to
+    /// Return the `deferred_entries` and the `stopped_entry` a pass left to the queue, each
+    /// into its sender's queue, or the one `emptied_senders` kept for a sender the pass
+    /// emptied, and where any were left, set the occupancy and pressure clocks back to
     /// `nonempty_since_ns` and `at_capacity_since_ns`, read before the pass, as though
     /// those entries never left.
     fn put_back_left_entries(
         &mut self,
         deferred_entries: Vec<Taken<Sender, Item>>,
         stopped_entry: Option<Taken<Sender, Item>>,
+        mut emptied_senders: BTreeMap<Sender, SenderQueue<Item>>,
         nonempty_since_ns: Option<Timestamp>,
         at_capacity_since_ns: Option<Timestamp>,
     ) {
@@ -702,10 +707,14 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         // The stopped entry goes back first, so the resume stretch a deferral starts in
         // its lane runs through it.
         if let Some(taken) = stopped_entry {
-            self.put_back_entry(&taken.sender, taken.entry);
+            self.ensure_sender_queue(&taken.sender, &mut emptied_senders)
+                .add_entry(taken.entry);
+            self.stored_total += 1;
         }
         for taken in deferred_entries {
-            self.put_back_deferred_entry(&taken.sender, taken.entry);
+            self.ensure_sender_queue(&taken.sender, &mut emptied_senders)
+                .add_deferred_entry(taken.entry);
+            self.stored_total += 1;
         }
         self.nonempty_since_ns = nonempty_since_ns;
         // Occupancy only fell during the pass, so it was lowest where it ends.
@@ -900,35 +909,49 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         }
     }
 
-    fn put_back_entry(&mut self, sender: &Sender, entry: Entry<Item>) {
-        self.senders
-            .entry(sender.clone())
-            .or_insert_with(SenderQueue::new)
-            .add_entry(entry);
-        self.stored_total += 1;
-    }
-
-    fn put_back_deferred_entry(&mut self, sender: &Sender, entry: Entry<Item>) {
-        self.senders
-            .entry(sender.clone())
-            .or_insert_with(SenderQueue::new)
-            .add_deferred_entry(entry);
-        self.stored_total += 1;
+    /// The queue of `sender`, which is the one `emptied_senders` kept for it where a pass
+    /// emptied it, and a new one where it had none.
+    fn ensure_sender_queue(
+        &mut self,
+        sender: &Sender,
+        emptied_senders: &mut BTreeMap<Sender, SenderQueue<Item>>,
+    ) -> &mut SenderQueue<Item> {
+        self.senders.entry(sender.clone()).or_insert_with(|| {
+            emptied_senders
+                .remove(sender)
+                .unwrap_or_else(SenderQueue::new)
+        })
     }
 
     /// Discard expired entries before they consume lane turns.
-    fn take_live_entry(&mut self, sender: &Sender, now_ns: Timestamp) -> Option<Entry<Item>> {
+    fn take_live_entry(
+        &mut self,
+        sender: &Sender,
+        now_ns: Timestamp,
+        emptied_senders: &mut BTreeMap<Sender, SenderQueue<Item>>,
+    ) -> Option<Entry<Item>> {
         self.discard_sender_expired(sender, now_ns);
-        self.take_next_entry(sender, now_ns)
+        self.take_next_entry(sender, now_ns, emptied_senders)
     }
 
-    fn take_next_entry(&mut self, sender: &Sender, now_ns: Timestamp) -> Option<Entry<Item>> {
+    /// Take the sender's next entry, moving its queue into `emptied_senders` where that
+    /// was its last, so a pass that puts entries back can restore the sender's state.
+    fn take_next_entry(
+        &mut self,
+        sender: &Sender,
+        now_ns: Timestamp,
+        emptied_senders: &mut BTreeMap<Sender, SenderQueue<Item>>,
+    ) -> Option<Entry<Item>> {
         let max_pending_per_group = self.config.max_pending_per_group;
         let queue = self.senders.get_mut(sender)?;
         let (priority, expires_at_ns, key) = queue.take_lane_turn()?;
         let entry = queue.remove_entry(priority, expires_at_ns, &key, max_pending_per_group)?;
-        let emptied = queue.is_empty();
-        self.account_for_removal(sender, emptied);
+        if queue.is_empty() {
+            if let Some(emptied_queue) = self.senders.remove(sender) {
+                emptied_senders.insert(sender.clone(), emptied_queue);
+            }
+        }
+        self.account_for_removal();
         self.record_lane_held(sender, priority, now_ns);
         Some(entry)
     }
@@ -954,7 +977,9 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
                 }
                 let removed_entry =
                     queue.remove_entry(priority, expires_at_ns, &key, max_pending_per_group);
-                let emptied = queue.is_empty();
+                if queue.is_empty() {
+                    self.senders.remove(sender);
+                }
                 if let Some(entry) = removed_entry {
                     // The expiry it ended with, which a folded resend may have set: the
                     // app's own where that was the earlier, the backlog's window where not.
@@ -963,17 +988,14 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
                         item: entry.item,
                     });
                 }
-                self.account_for_removal(sender, emptied);
+                self.account_for_removal();
                 self.record_lane_held(sender, priority, expires_at_ns);
                 self.discarded_expired += 1;
             }
         }
     }
 
-    fn account_for_removal(&mut self, sender: &Sender, emptied: bool) {
-        if emptied {
-            self.senders.remove(sender);
-        }
+    fn account_for_removal(&mut self) {
         self.stored_total = self.stored_total.saturating_sub(1);
         if self.stored_total == 0 {
             self.nonempty_since_ns = None;
@@ -2218,7 +2240,8 @@ mod tests {
             }]
         );
 
-        backlog.take_pass(2, 15, |_| PassDecision::Defer);
+        // Every entry is deferred, so the pass empties the sender before putting them back.
+        backlog.take_pass(4, 15, |_| PassDecision::Defer);
 
         assert_eq!(
             refused(&mut backlog, 15),
@@ -2227,6 +2250,26 @@ mod tests {
                 cause: FullCause::Lane,
             }]
         );
+    }
+
+    #[test]
+    fn a_sender_whose_every_entry_is_deferred_keeps_its_backoff_running() {
+        // Two senders share eight slots, giving each a limit of four.
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(2, vec![item(9, 9)], 1);
+        admit_each(
+            &mut backlog,
+            1,
+            vec![item(1, 1), item(2, 2), item(3, 3), item(4, 4)],
+            1,
+        );
+        assert_eq!(sender_hint_at(&mut backlog, 5), 1_000);
+
+        backlog.take_pass(10, 15, |_| PassDecision::Defer);
+
+        assert_eq!(backlog.stored_total, 5);
+        assert_eq!(sender_hint_at(&mut backlog, 15), 2_000);
+        assert_consistent(&backlog);
     }
 
     #[test]
