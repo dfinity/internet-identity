@@ -110,15 +110,17 @@ runs:
             *) echo "Polling the artifacts failed (gh exit status $gh_exit_status): $status_line"; return 1 ;;
           esac
 
-          local response_etag response_body total_count
+          local response_etag response_body total_count names
           response_etag=$(awk 'NR > 1 && /^\r?$/ { exit } tolower($0) ~ /^etag:/ { sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print }' "$response_file")
           response_body=$(awk 'is_body { print } !is_body && /^\r?$/ { is_body = 1 }' "$response_file")
-          total_count=$(jq -r '.total_count' <<<"$response_body") || return 1
+          total_count=$(jq -e '.total_count | numbers' <<<"$response_body") || { echo "Polling the artifacts failed: no total_count in the response"; return 1; }
+          names=$(jq -r '.artifacts[].name' <<<"$response_body") || return 1
           if [ "$total_count" -gt "$artifacts_page_size" ]; then
-            uploaded_names=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$artifacts_url" --jq '.artifacts[].name') || return 1
-          else
-            uploaded_names=$(jq -r '.artifacts[].name' <<<"$response_body") || return 1
+            local later_page_names
+            later_page_names=$(run_with_timeout "$poll_timeout_seconds" gh api --paginate "$artifacts_url&page=2" --jq '.artifacts[].name') || return 1
+            names="$names"$'\n'"$later_page_names"
           fi
+          uploaded_names="$names"
           artifacts_etag="$response_etag"
         }
 
