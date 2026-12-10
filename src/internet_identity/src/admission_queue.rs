@@ -4,7 +4,9 @@
 //! A lane holds at most its turns' share of the sender cap, counting only the lanes
 //! busy within the expiry window, which is what it can drain before its entries expire.
 //! Entries in a lane are ordered by deadline, then key, so an entry due sooner is
-//! admitted only if what is due before it drains in time.
+//! admitted only if what is due before it drains in time. A lane's turns follow that
+//! order, except that after a pass defers an entry, the lane's next turns go to the
+//! entries after it and come back round to the start once those run out.
 //!
 //! Deduplication covers queued entries only. Resends can extend a deadline up to
 //! the entry's maximum lifetime. Callers supply trusted canister time and handle
@@ -154,6 +156,8 @@ pub(crate) struct Taken<Sender, Item> {
 pub(crate) enum PassDecision {
     /// Remove it from the queue.
     Consume,
+    /// Remove it from the queue and end the pass.
+    ConsumeAndStop,
     /// Leave it queued and offer the entries behind it.
     Defer,
     /// Leave it queued and end the pass.
@@ -203,6 +207,9 @@ struct SenderQueue<Item: QueueItem> {
     at_cap_since_ns: Option<Timestamp>,
     /// Per lane, starts on the first refusal at the lane cap.
     lane_full_since_ns: Vec<Option<Timestamp>>,
+    /// Per lane, the position of the entry a pass last deferred, so the lane's next turns
+    /// go to the entries after it before those ahead of it are offered again.
+    resume_after_by_priority: Vec<Option<(Timestamp, Item::Key)>>,
 }
 
 impl<Item: QueueItem> SenderQueue<Item> {
@@ -215,6 +222,7 @@ impl<Item: QueueItem> SenderQueue<Item> {
             turns_left: turns_for_lane::<Item>(0),
             at_cap_since_ns: None,
             lane_full_since_ns: vec![None; lane_count::<Item>()],
+            resume_after_by_priority: vec![None; lane_count::<Item>()],
         }
     }
 
@@ -299,6 +307,15 @@ impl<Item: QueueItem> SenderQueue<Item> {
         priority
     }
 
+    /// Store an entry a pass deferred, and resume its lane's turns after it.
+    fn add_deferred_entry(&mut self, entry: Entry<Item>) {
+        let position = (entry.expires_at_ns, entry.item.key());
+        let lane = self.add_entry(entry);
+        if let Some(resume_after) = self.resume_after_by_priority.get_mut(lane) {
+            *resume_after = Some(position);
+        }
+    }
+
     fn remove_entry(
         &mut self,
         priority: usize,
@@ -365,7 +382,7 @@ impl<Item: QueueItem> SenderQueue<Item> {
                 self.serving_priority = (self.serving_priority + 1) % levels;
                 self.turns_left = turns_for_lane::<Item>(self.serving_priority);
             }
-            match self.first_in_lane(self.serving_priority) {
+            match self.next_in_lane(self.serving_priority) {
                 Some((expires_at_ns, key)) => {
                     self.turns_left = self.turns_left.saturating_sub(1);
                     return Some((self.serving_priority, expires_at_ns, key));
@@ -374,6 +391,24 @@ impl<Item: QueueItem> SenderQueue<Item> {
             }
         }
         None
+    }
+
+    /// The entry the lane's next turn goes to: the first after the lane's resume position,
+    /// or, once none is left after it, the lane's first entry, which clears the position.
+    fn next_in_lane(&mut self, priority: usize) -> Option<(Timestamp, Item::Key)> {
+        let bucket = self.entries_by_priority.get(priority)?;
+        let resume_after = self.resume_after_by_priority.get_mut(priority)?;
+        if let Some(position) = resume_after.clone() {
+            if let Some(((expires_at_ns, key), _)) =
+                bucket.range((Excluded(position), Unbounded)).next()
+            {
+                return Some((*expires_at_ns, key.clone()));
+            }
+            *resume_after = None;
+        }
+        bucket
+            .first_key_value()
+            .map(|((expires_at_ns, key), _)| (*expires_at_ns, key.clone()))
     }
 
     fn first_in_lane(&self, priority: usize) -> Option<(Timestamp, Item::Key)> {
@@ -557,10 +592,12 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
     /// `max_examined`, and remove those it consumes.
     ///
     /// A deferred entry stays queued and is offered no more this pass, so the entries
-    /// queued behind it, its sender's included, are offered next. `Stop` leaves the
-    /// entry it is given and ends the pass. Deferred and stopped entries keep their
-    /// timestamps, and the queue's clocks read as though they never left; scheduling
-    /// cursors, group clocks and the state of a sender they emptied are not restored.
+    /// queued behind it, its sender's included, are offered next, and its lane's next
+    /// pass starts after it. `ConsumeAndStop` removes the entry it is given and ends the
+    /// pass, and `Stop` leaves it and ends the pass. Deferred and stopped entries keep
+    /// their timestamps, and the queue's clocks read as though they never left; sender
+    /// and lane cursors, group clocks and the state of a sender they emptied are not
+    /// restored.
     pub(crate) fn take_pass(
         &mut self,
         max_examined: usize,
@@ -574,9 +611,12 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         let nonempty_since_ns = self.nonempty_since_ns;
         let at_capacity_since_ns = self.at_capacity_since_ns;
 
-        let mut left_entries = Vec::new();
+        let mut deferred_entries = Vec::new();
+        let mut stopped_entry = None;
         let mut is_any_consumed = false;
         for _ in 0..max_examined {
+            use PassDecision::*;
+
             let Some(sender) = self.next_sender_in_rotation() else {
                 break;
             };
@@ -585,29 +625,57 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             };
             let taken = Taken { sender, entry };
             match decide(&taken) {
-                PassDecision::Consume => is_any_consumed = true,
-                PassDecision::Defer => left_entries.push(taken),
-                PassDecision::Stop => {
-                    left_entries.push(taken);
+                Consume => is_any_consumed = true,
+                ConsumeAndStop => {
+                    is_any_consumed = true;
+                    break;
+                }
+                Defer => deferred_entries.push(taken),
+                Stop => {
+                    stopped_entry = Some(taken);
                     break;
                 }
             }
         }
 
-        if !left_entries.is_empty() {
-            for taken in left_entries {
-                self.put_back_entry(&taken.sender, taken.entry);
-            }
-            self.nonempty_since_ns = nonempty_since_ns;
-            // Occupancy only fell during the pass, so it was lowest where it ends.
-            if self.stored_total >= self.config.pressure_cleared_below {
-                self.at_capacity_since_ns = at_capacity_since_ns;
-            }
-        }
+        self.put_back_left_entries(
+            deferred_entries,
+            stopped_entry,
+            nonempty_since_ns,
+            at_capacity_since_ns,
+        );
         if is_any_consumed {
             self.last_taken_ns = now_ns;
         }
         self.forget_quiet_lanes(now_ns);
+    }
+
+    /// Return the `deferred_entries` and the `stopped_entry` a pass left to the queue, and
+    /// where any were left, set the occupancy and pressure clocks back to
+    /// `nonempty_since_ns` and `at_capacity_since_ns`, read before the pass, as though
+    /// those entries never left.
+    fn put_back_left_entries(
+        &mut self,
+        deferred_entries: Vec<Taken<Sender, Item>>,
+        stopped_entry: Option<Taken<Sender, Item>>,
+        nonempty_since_ns: Option<Timestamp>,
+        at_capacity_since_ns: Option<Timestamp>,
+    ) {
+        if deferred_entries.is_empty() && stopped_entry.is_none() {
+            return;
+        }
+
+        for taken in deferred_entries {
+            self.put_back_deferred_entry(&taken.sender, taken.entry);
+        }
+        if let Some(taken) = stopped_entry {
+            self.put_back_entry(&taken.sender, taken.entry);
+        }
+        self.nonempty_since_ns = nonempty_since_ns;
+        // Occupancy only fell during the pass, so it was lowest where it ends.
+        if self.stored_total >= self.config.pressure_cleared_below {
+            self.at_capacity_since_ns = at_capacity_since_ns;
+        }
     }
 
     pub(crate) fn stats(&self, now_ns: Timestamp) -> QueueStats {
@@ -801,6 +869,14 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             .entry(sender.clone())
             .or_insert_with(SenderQueue::new)
             .add_entry(entry);
+        self.stored_total += 1;
+    }
+
+    fn put_back_deferred_entry(&mut self, sender: &Sender, entry: Entry<Item>) {
+        self.senders
+            .entry(sender.clone())
+            .or_insert_with(SenderQueue::new)
+            .add_deferred_entry(entry);
         self.stored_total += 1;
     }
 
@@ -1971,6 +2047,43 @@ mod tests {
         let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::Stop);
 
         assert_eq!(keys, vec![(1, 1)]);
+        assert_eq!(backlog.stored_total, 2);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn consume_and_stop_takes_the_entry_and_ends_the_pass() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1)], 1);
+        backlog.admit(2, vec![item(2, 2)], 1);
+
+        let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::ConsumeAndStop);
+
+        assert_eq!(keys, vec![(1, 1)]);
+        assert_eq!(backlog.stored_total, 1);
+        assert_eq!(backlog.stats(30).silence_ns, 0);
+        assert_eq!(
+            keys_offered(&mut backlog, 10, 40, |_| PassDecision::Consume),
+            vec![(2, 2)]
+        );
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn the_next_pass_offers_what_waits_behind_the_entries_a_spent_pass_deferred() {
+        let mut backlog = TestQueue::new(config(), 0);
+        admit_each(&mut backlog, 1, vec![item(1, 1), item(2, 2), item(3, 3)], 1);
+
+        let first_keys = keys_offered(&mut backlog, 2, 30, |_| PassDecision::Defer);
+        let second_keys = keys_offered(&mut backlog, 2, 40, |key| match key {
+            (3, 3) => PassDecision::Consume,
+            _ => PassDecision::Defer,
+        });
+        let third_keys = keys_offered(&mut backlog, 2, 50, |_| PassDecision::Defer);
+
+        assert_eq!(first_keys, vec![(1, 1), (2, 2)]);
+        assert_eq!(second_keys, vec![(3, 3), (1, 1)]);
+        assert_eq!(third_keys, vec![(2, 2), (1, 1)]);
         assert_eq!(backlog.stored_total, 2);
         assert_consistent(&backlog);
     }
