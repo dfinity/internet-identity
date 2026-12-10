@@ -212,36 +212,15 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
 
-  # The first half of the frontend test wasm: the assets, which need node but
-  # no Rust, so build-test-wasm-frontend sets Rust up meanwhile.
-  build-test-frontend-assets:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/install-node
-
-      - name: Install npm deps
-        run: npm ci --no-audit --no-fund
-
-      - name: Build frontend assets
-        run: ./scripts/build --frontend-assets
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: test-frontend-assets
-          path: dist/
-          if-no-files-found: error
-
-  # The second half of the frontend test wasm: the canister, which embeds the
-  # assets of build-test-frontend-assets.
+  # The frontend test wasm: the assets, built with node, then the canister that
+  # embeds them. It is also the one job that installs the npm dependencies when
+  # package-lock.json changes; the jobs that need them restore its cache.
   build-test-wasm-frontend:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
+    outputs:
+      node-modules-cache-key: ${{ steps.node-modules-key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
 
@@ -258,18 +237,33 @@ jobs:
       # scripts/build checks the node version for every canister.
       - uses: ./.github/actions/install-node
 
-      # Compiles the canister's dependencies while the assets build. The crate
-      # embeds dist when it compiles, so it needs one, even an empty one.
-      - name: Build frontend canister dependencies
-        run: |
-          mkdir -p dist
-          ./scripts/build --only-dependencies --frontend-canister
+      - id: node-modules-key
+        run: echo "key=node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.node-version', 'package-lock.json') }}" >> "$GITHUB_OUTPUT"
 
-      - uses: ./.github/actions/download-run-artifacts
+      - uses: actions/cache@v4
+        id: node-modules
         with:
-          names: test-frontend-assets
-          producer-prefixes: build-test-frontend-assets
-          path: dist
+          path: |
+            node_modules
+            src/*/node_modules
+          key: ${{ steps.node-modules-key.outputs.key }}
+
+      # A restored node_modules skips npm's install scripts, so they run here,
+      # the workspaces' first: they build the vite plugins the root's prepare loads.
+      - name: Install npm deps
+        env:
+          NODE_MODULES_CACHE_HIT: ${{ steps.node-modules.outputs.cache-hit }}
+        run: |
+          if [ "$NODE_MODULES_CACHE_HIT" = true ]; then
+            npm run postinstall --workspaces --if-present
+            npm run prepare
+            npm run postinstall
+          else
+            npm ci --no-audit --no-fund
+          fi
+
+      - name: Build frontend assets
+        run: ./scripts/build --frontend-assets
 
       - name: Build frontend canister
         run: ./scripts/build --frontend-canister
@@ -279,6 +273,36 @@ jobs:
           name: test-wasm-frontend
           path: internet_identity_frontend.wasm.gz
           if-no-files-found: error
+
+  # The one job that downloads Chromium when the Playwright version changes; the
+  # e2e jobs restore its cache.
+  install-playwright:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      cache-key: ${{ steps.playwright-key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: playwright-key
+        run: |
+          set -euo pipefail
+          playwright_version=$(jq -er '.packages["node_modules/playwright-core"].version' package-lock.json)
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "key=playwright-chromium-${{ runner.os }}-${{ runner.arch }}-$playwright_version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: playwright-browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-key.outputs.key }}
+
+      - name: Install Chromium
+        if: steps.playwright-browsers.outputs.cache-hit != 'true'
+        env:
+          PLAYWRIGHT_VERSION: ${{ steps.playwright-key.outputs.version }}
+        run: npx --yes "playwright@$PLAYWRIGHT_VERSION" install chromium
 
   # The latest release's wasm, for the upgrade and rollback canister tests,
   # downloaded once for all partitions: GitHub refuses some of the downloads
@@ -442,123 +466,78 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-  # Run the tests, user the output of the docker build as Wasm module
-  # (note: this runs _all_ cargo tests)
-  # canister-tests-run needs this job, so it is skipped along with it.
-  canister-tests-build:
-    # One word, so that each canister-tests-run partition can tell its own OS's
-    # build apart in download-run-artifacts.
-    name: canister-tests-build-${{ matrix.os }}
+  # The canister test archive for each OS, and the tests run from it (all cargo
+  # tests). Each OS is a job of its own, so that its tests need only its own
+  # archive and not the slower macOS one. The test jobs need their build, so
+  # they are skipped along with it when canister-tests-needed says so.
+  canister-tests-build-linux:
     needs: canister-tests-needed
     if: needs.canister-tests-needed.outputs.run == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
-      # Attempt to restore the pre-built test binaries from cache.
-      # The test binaries are only dependent on rust code, because the front-end code is bundled in the `wasm` file
-      # that is loaded by the test binaries.
-      # If the binary can be restored from cache, we skip the build step, including even setting up the toolchain etc.
-      - uses: actions/cache@v4
-        id: cache-test-archive
+      - uses: ./.github/actions/canister-tests-build
         with:
-          path: /tmp/test-archive
-          key: ${{ runner.os }}-rust-test-archive-nextest-${{ env.NEXTEST_VERSION }}-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
+          os: ubuntu-latest
 
-      - uses: ./.github/actions/bootstrap
-        if: steps.cache-test-archive.outputs.cache-hit != 'true'
-
-      - uses: actions/cache@v4
-        if: steps.cache-test-archive.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo
-            target
-          key: ${{ runner.os }}-rust-test-cache-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
-
-      - name: Install nextest
-        if: steps.cache-test-archive.outputs.cache-hit != 'true'
-        env:
-          NEXTEST_ASSET: ${{ matrix.os == 'macos-latest' && 'universal-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
-          NEXTEST_SHA256: ${{ matrix.os == 'macos-latest' && env.NEXTEST_MACOS_SHA256 || env.NEXTEST_LINUX_SHA256 }}
-        run: |
-          set -euo pipefail
-          download_dir=$(mktemp -d)
-          curl --fail --retry 5 --retry-all-errors -sSL \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-$NEXTEST_ASSET.tar.gz" \
-            -o "$download_dir/nextest.tar.gz"
-          echo "$NEXTEST_SHA256  $download_dir/nextest.tar.gz" | shasum -a 256 --check --strict -
-          tar -xzf "$download_dir/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
-
-      # Rustup only installs cargo on the first call, so we use a dedicated step to get a good idea of how
-      # time is spent in each step separately
-      - if: steps.cache-test-archive.outputs.cache-hit != 'true'
-        run: cargo check --help
-
-      - name: Create dummy assets
-        if: steps.cache-test-archive.outputs.cache-hit != 'true'
-        run: |
-          mkdir dist
-          touch dist/index.html
-
-      # Build the tests
-      - name: Build test archive
-        if: steps.cache-test-archive.outputs.cache-hit != 'true'
-        run: |
-          git checkout ${{ steps.git_info.outputs.commit_now }}
-          cargo nextest archive --archive-file canister-tests-${{ matrix.os }}.tar.zst --release
-          mkdir -p /tmp/test-archive/
-          cp canister-tests-${{ matrix.os }}.tar.zst /tmp/test-archive
-
-      - name: Restore test archive
-        if: steps.cache-test-archive.outputs.cache-hit == 'true'
-        run: |
-          mv /tmp/test-archive/canister-tests-${{ matrix.os }}.tar.zst .
-
-      - name: "Upload canister test archive"
-        uses: actions/upload-artifact@v4
-        with:
-          # name is the name used to display and retrieve the artifact
-          name: canister-tests-${{ matrix.os }}.tar.zst
-          # path is the name used as the file to upload and the name of the
-          # downloaded file
-          path: ./canister-tests-${{ matrix.os }}.tar.zst
-
-  canister-tests-run:
-    runs-on: ${{ matrix.os }}
+  canister-tests-build-macos:
+    needs: canister-tests-needed
+    if: needs.canister-tests-needed.outputs.run == 'true'
+    runs-on: macos-latest
     permissions:
       contents: read
-      actions: read
-    # The wasm and the test archive come from build-test-wasm and
-    # canister-tests-build, which this job downloads in a step rather than
-    # through `needs`: it sets up while they build, and each OS waits for its
-    # own archive only, not the slower macOS one.
-    needs: [canister-tests-needed]
-    if: needs.canister-tests-needed.outputs.run == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/canister-tests-build
+        with:
+          os: macos-latest
+
+  canister-tests-run-linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    needs:
+      [
+        canister-tests-build-linux,
+        build-test-wasm,
+        build-test-wasm-frontend,
+        fetch-test-tools,
+        fetch-previous-release-wasm,
+      ]
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
         partition: ["1/24", "2/24", "3/24", "4/24", "5/24", "6/24", "7/24", "8/24", "9/24", "10/24", "11/24", "12/24", "13/24", "14/24", "15/24", "16/24", "17/24", "18/24", "19/24", "20/24", "21/24", "22/24", "23/24", "24/24"]
     steps:
       - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/download-run-artifacts
+      # actions/download-artifact now and then stalls for minutes after the
+      # files are on disk, so a stalled download is cut off and tried again.
+      - name: Download the wasm, the test archive and the test tools
+        id: download
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
         with:
-          names: test-tools-canister-${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }} canister-tests-${{ matrix.os }}.tar.zst test-wasm-backend test-wasm-archive test-wasm-frontend previous-release-wasm
-          producer-prefixes: fetch-test-tools canister-tests-build-${{ matrix.os }} build-test-wasm build-test-frontend-assets fetch-previous-release-wasm
+          pattern: "{canister-tests-ubuntu-latest.tar.zst,test-wasm-*,previous-release-wasm,test-tools-canister-linux}"
+          merge-multiple: true
+
+      - name: Download the wasm, the test archive and the test tools (retry)
+        if: steps.download.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{canister-tests-ubuntu-latest.tar.zst,test-wasm-*,previous-release-wasm,test-tools-canister-linux}"
+          merge-multiple: true
 
       # PocketIC and nextest from fetch-test-tools; the tests find the server at
       # the repository root.
       - name: Unpack test tools
-        env:
-          TOOLS_PLATFORM: ${{ matrix.os == 'macos-latest' && 'macos' || 'linux' }}
         run: |
-          tar -xzf "canister-$TOOLS_PLATFORM.tar.gz"
+          tar -xzf canister-linux.tar.gz
           echo "POCKET_IC_BIN=$PWD/pocket-ic" >> "$GITHUB_ENV"
 
       - name: Run PocketIc
@@ -569,7 +548,61 @@ jobs:
         run: |
           # --partition count deals the tests out round-robin, so slow neighbouring tests land in different partitions.
           # Using the CI profile which includes retries, delays, and longer timeouts
-          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-${{ matrix.os }}.tar.zst --partition count:${{ matrix.partition }}
+          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-ubuntu-latest.tar.zst --partition count:${{ matrix.partition }}
+        env:
+          RUST_BACKTRACE: 1
+
+  canister-tests-run-macos:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    needs:
+      [
+        canister-tests-build-macos,
+        build-test-wasm,
+        build-test-wasm-frontend,
+        fetch-test-tools,
+        fetch-previous-release-wasm,
+      ]
+    strategy:
+      matrix:
+        partition: ["1/24", "2/24", "3/24", "4/24", "5/24", "6/24", "7/24", "8/24", "9/24", "10/24", "11/24", "12/24", "13/24", "14/24", "15/24", "16/24", "17/24", "18/24", "19/24", "20/24", "21/24", "22/24", "23/24", "24/24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the wasm, the test archive and the test tools
+        id: download
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{canister-tests-macos-latest.tar.zst,test-wasm-*,previous-release-wasm,test-tools-canister-macos}"
+          merge-multiple: true
+
+      - name: Download the wasm, the test archive and the test tools (retry)
+        if: steps.download.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{canister-tests-macos-latest.tar.zst,test-wasm-*,previous-release-wasm,test-tools-canister-macos}"
+          merge-multiple: true
+
+      # PocketIC and nextest from fetch-test-tools; the tests find the server at
+      # the repository root.
+      - name: Unpack test tools
+        run: |
+          tar -xzf canister-macos.tar.gz
+          echo "POCKET_IC_BIN=$PWD/pocket-ic" >> "$GITHUB_ENV"
+
+      - name: Run PocketIc
+        run: |
+          "${POCKET_IC_BIN}" --port-file pocket-ic-port &
+
+      - name: Run Tests
+        run: |
+          # --partition count deals the tests out round-robin, so slow neighbouring tests land in different partitions.
+          # Using the CI profile which includes retries, delays, and longer timeouts
+          ./cargo-nextest nextest run --profile ci --archive-file canister-tests-macos-latest.tar.zst --partition count:${{ matrix.partition }}
         env:
           RUST_BACKTRACE: 1
 
@@ -635,9 +668,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-    # The wasm comes from build-test-wasm, which this job downloads in a step
-    # rather than through `needs`, so that it sets up while the build runs.
+    needs:
+      [
+        build-test-wasm,
+        build-test-wasm-frontend,
+        fetch-test-tools,
+        install-playwright,
+      ]
     strategy:
       matrix:
         device: ["desktop", "mobile"]
@@ -658,10 +695,34 @@ jobs:
       # no wasm-pack, whose download fails when many shards fetch it at once.
       - uses: ./.github/actions/install-node
 
+      - uses: actions/cache/restore@v4
+        id: node-modules
+        with:
+          path: |
+            node_modules
+            src/*/node_modules
+          key: ${{ needs.build-test-wasm-frontend.outputs.node-modules-cache-key }}
+
       - name: Install npm deps
-        run: npm ci --no-audit --no-fund
+        env:
+          NODE_MODULES_CACHE_HIT: ${{ steps.node-modules.outputs.cache-hit }}
+        run: |
+          if [ "$NODE_MODULES_CACHE_HIT" = true ]; then
+            npm run postinstall --workspaces --if-present
+            npm run prepare
+            npm run postinstall
+          else
+            npm ci --no-audit --no-fund
+          fi
+
+      - uses: actions/cache/restore@v4
+        id: playwright-browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ needs.install-playwright.outputs.cache-key }}
 
       - name: Install Playwright Browsers
+        if: steps.playwright-browsers.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
       - name: Install icp-cli
@@ -675,10 +736,22 @@ jobs:
           echo node --version
           node --version
 
-      - uses: ./.github/actions/download-run-artifacts
+      - name: Download the wasm and the test tools
+        id: download
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v4
         with:
-          names: test-tools-e2e
-          producer-prefixes: fetch-test-tools
+          pattern: "{test-tools-e2e,test-wasm-backend,test-wasm-frontend}"
+          merge-multiple: true
+
+      - name: Download the wasm and the test tools (retry)
+        if: steps.download.outcome == 'failure'
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{test-tools-e2e,test-wasm-backend,test-wasm-frontend}"
+          merge-multiple: true
 
       # The network launcher, where scripts/dev-e2e-setup looks for it, and the
       # test app: the wasm at .test-app/test_app.wasm and the frontend (which
@@ -687,8 +760,8 @@ jobs:
       - name: Unpack test tools
         run: tar -xzf e2e-linux.tar.gz
 
-      # Starts what needs no wasm (the test OpenID providers, the icp network,
-      # empty canisters) while the wasm builds.
+      # Starts what needs no wasm: the test OpenID providers, the icp network
+      # and empty canisters.
       - name: Prepare e2e stacks
         run: scripts/dev-e2e-setup --prepare
 
@@ -700,11 +773,6 @@ jobs:
           DEVICE: ${{ matrix.device }}
           SHARD: ${{ matrix.shard }}
         run: scripts/e2e-shard-locations.mjs "$DEVICE" "${SHARD%_*}" "${SHARD#*_}" > "$RUNNER_TEMP/shard-locations"
-
-      - uses: ./.github/actions/download-run-artifacts
-        with:
-          names: test-wasm-backend test-wasm-frontend
-          producer-prefixes: build-test-wasm build-test-frontend-assets
 
       # Installs the canisters and starts the dev server, with
       # the wasm downloaded above.
@@ -759,20 +827,23 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions: {}
-    needs: [canister-tests-needed, canister-tests-run]
+    needs: [canister-tests-needed, canister-tests-run-linux, canister-tests-run-macos]
     steps:
       - env:
           NEEDED_RESULT: ${{ needs.canister-tests-needed.result }}
           TESTS_NEEDED: ${{ needs.canister-tests-needed.outputs.run }}
-          TESTS_RESULT: ${{ needs.canister-tests-run.result }}
+          LINUX_RESULT: ${{ needs.canister-tests-run-linux.result }}
+          MACOS_RESULT: ${{ needs.canister-tests-run-macos.result }}
         run: |
-          echo "canister-tests-needed: $NEEDED_RESULT (run=$TESTS_NEEDED), canister-tests-run: $TESTS_RESULT"
+          echo "canister-tests-needed: $NEEDED_RESULT (run=$TESTS_NEEDED), canister-tests-run-linux: $LINUX_RESULT, canister-tests-run-macos: $MACOS_RESULT"
           test "$NEEDED_RESULT" = success
           if [ "$TESTS_NEEDED" = true ]; then
-            test "$TESTS_RESULT" = success
+            expected_result=success
           else
-            test "$TESTS_RESULT" = skipped
+            expected_result=skipped
           fi
+          test "$LINUX_RESULT" = "$expected_result"
+          test "$MACOS_RESULT" = "$expected_result"
 
   # This prepares all the files necessary for a release (all flavors of Wasm, release notes).
   # On release tags, a new release is created and the assets are uploaded.
