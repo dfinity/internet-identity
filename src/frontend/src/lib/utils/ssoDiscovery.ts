@@ -2,9 +2,9 @@
  * SSO discovery for organization-based sign-in.
  *
  * The canister resolves an organization domain to its OIDC configuration and
- * caches the result; this module validates the domain, reads that result with
- * `get_sso_discovery_status`, starts the resolution with `discover_sso` while
- * there is none, and shapes the result for the auth UI.
+ * caches the result; this module validates the domain, starts or refreshes
+ * that resolution with `discover_sso`, reads it with
+ * `get_sso_discovery_status`, and shapes the result for the auth UI.
  */
 import { anonymousActor } from "$lib/globals";
 import type { SsoDiscovery } from "$lib/generated/internet_identity_types";
@@ -24,7 +24,7 @@ const MAX_DISCOVER_SSO_CALLS = 7;
 
 /**
  * How much the wait after a `Pending` read grows with each `discover_sso` call
- * made: no wait before the first call, then 1, 2, … seconds.
+ * made: 1 second after the first call, then 2, 3, … seconds.
  */
 const PENDING_GAP_STEP_MILLIS = 1_000;
 
@@ -210,15 +210,15 @@ const waitUntil = (
  * Resolve a domain's SSO configuration. Validates the domain, then runs one
  * sequential loop:
  *
- * 1. Read the status with `get_sso_discovery_status` (query). `Resolved` ends
- *    the lookup with the configuration. `Pending` goes on to step 2 at once on
- *    the first read, and after a gap of 1, 2, …, 6 seconds (growing with each
- *    `discover_sso` call made) on later reads. `Failed` waits until its
- *    `retry_after`, then goes on to step 2.
- * 2. Call `discover_sso` (update), which starts the fetch when none is
- *    running, and wait for its response until `LOOKUP_BUDGET_MILLIS` from
- *    the lookup's start at most, then go back to step 1. After `MAX_DISCOVER_SSO_CALLS` calls,
- *    step 2 is skipped and the loop only reads the status.
+ * 1. Call `discover_sso` (update), which starts the fetch when none is
+ *    running and refreshes a stale cached result and the domain's keys, and
+ *    wait for its response until `LOOKUP_BUDGET_MILLIS` from the lookup's
+ *    start at most. After `MAX_DISCOVER_SSO_CALLS` calls, this step is
+ *    skipped.
+ * 2. Read the status with `get_sso_discovery_status` (query). `Resolved` ends
+ *    the lookup with the configuration. `Pending` waits 1, 2, …, 6 seconds
+ *    (growing with each `discover_sso` call made), then goes back to step 1.
+ *    `Failed` waits until its `retry_after`, then goes back to step 1.
  *
  * The lookup fails with `failed` when the status reads `Failed` and no
  * `discover_sso` call can help within `LOOKUP_BUDGET_MILLIS` of its start:
@@ -245,6 +245,18 @@ export const discoverSsoConfig = async (
 
   for (;;) {
     throwIfAborted(signal);
+    if (discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS) {
+      discoverSsoCallCount++;
+      // A failed call starts no fetch, which the next status read reports as
+      // `Pending` or `Failed` like any other call that started none.
+      await waitUntil(
+        deadlineMillis,
+        signal,
+        anonymousActor.discover_sso(validatedDomain),
+      );
+      throwIfAborted(signal);
+    }
+
     const status = await anonymousActor.get_sso_discovery_status({
       org_domain: validatedDomain,
       target_app_origin: originArg,
@@ -286,18 +298,5 @@ export const discoverSsoConfig = async (
     }
 
     await waitUntil(resumeAtMillis, signal);
-    throwIfAborted(signal);
-
-    if (discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS) {
-      discoverSsoCallCount++;
-      // A failed call starts no fetch, which the next status read reports as
-      // `Pending` or `Failed` like any other call that started none.
-      await waitUntil(
-        deadlineMillis,
-        signal,
-        anonymousActor.discover_sso(validatedDomain),
-      );
-      throwIfAborted(signal);
-    }
   }
 };

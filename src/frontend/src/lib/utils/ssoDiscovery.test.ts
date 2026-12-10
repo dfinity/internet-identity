@@ -112,7 +112,7 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
     });
 
-    it("returns the cached configuration from one query without calling discover_sso", async () => {
+    it("calls discover_sso once, then returns the cached configuration from one query", async () => {
       vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
         Resolved: DISCOVERY,
       });
@@ -137,7 +137,14 @@ describe("ssoDiscovery", () => {
         org_domain: "dfinity.org",
         target_app_origin: [],
       });
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledWith("dfinity.org");
+      expect(
+        vi.mocked(anonymousActor.discover_sso).mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        vi.mocked(anonymousActor.get_sso_discovery_status).mock
+          .invocationCallOrder[0],
+      );
     });
 
     it("passes the target origin and returns the per-app resolvedClientId", async () => {
@@ -180,25 +187,28 @@ describe("ssoDiscovery", () => {
       if (error instanceof DomainNotConfiguredError) {
         expect(error.reason).toBe("origin-denied");
       }
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
-    it("calls discover_sso at once after a Pending read, then returns the configuration it resolves to", async () => {
+    it("calls discover_sso again 1 second after a Pending read, then returns the configuration it resolves to", async () => {
       vi.useFakeTimers();
       vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
         () =>
           Promise.resolve(
-            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 1
+            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 2
               ? { Resolved: DISCOVERY }
               : { Pending: null },
           ),
       );
 
-      const result = await discoverSsoConfig("dfinity.org");
-
-      expect(result.domain).toBe("dfinity.org");
+      const promise = discoverSsoConfig("dfinity.org");
+      await vi.advanceTimersByTimeAsync(999);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-      expect(anonymousActor.discover_sso).toHaveBeenCalledWith("dfinity.org");
+      await vi.advanceTimersByTimeAsync(1);
+
+      const result = await promise;
+      expect(result.domain).toBe("dfinity.org");
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
     });
 
@@ -254,13 +264,13 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
     });
 
-    it("waits until a Failed status's retry_after, then calls discover_sso once", async () => {
+    it("waits until a Failed status's retry_after, then calls discover_sso again", async () => {
       vi.useFakeTimers();
       const retryAfterMillis = Date.now() + 5_000;
       vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
         () =>
           Promise.resolve(
-            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 1
+            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 2
               ? { Resolved: DISCOVERY }
               : failedUntil(retryAfterMillis),
           ),
@@ -268,12 +278,12 @@ describe("ssoDiscovery", () => {
 
       const promise = discoverSsoConfig("dfinity.org");
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
 
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
     });
 
@@ -294,7 +304,7 @@ describe("ssoDiscovery", () => {
         expect(error.retryAfter).toEqual(new Date(retryAfterMillis));
       }
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
     it("fails with the retry time when the status reads Failed after all 7 discover_sso calls", async () => {
@@ -338,7 +348,7 @@ describe("ssoDiscovery", () => {
         expect(error.retryAfter).toBeUndefined();
         expect(error.detail).toBe('domain "a/b" has a path');
       }
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
     it("keeps calling discover_sso when a Failed status reads Pending after its retry_after", async () => {
@@ -351,12 +361,12 @@ describe("ssoDiscovery", () => {
 
       const promise = discoverSsoConfig("dfinity.org");
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1_000);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_000);
 
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
-      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(3);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(3);
     });
 
@@ -408,10 +418,10 @@ describe("ssoDiscovery", () => {
       const settled = discoverSsoConfig("dfinity.org", controller.signal).catch(
         (e: unknown) => e,
       );
-      // Pending, one `discover_sso`, Pending, then parked in the 1-second wait.
+      // One `discover_sso`, Pending, then parked in the 1-second wait.
       await vi.advanceTimersByTimeAsync(500);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
+      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
 
       controller.abort();
       await vi.advanceTimersByTimeAsync(60_000);
@@ -420,7 +430,7 @@ describe("ssoDiscovery", () => {
       expect(error).toBeInstanceOf(Error);
       expect(error).toHaveProperty("message", "SSO discovery aborted");
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
+      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
     });
 
     it("ends with the abort error once aborted while a discover_sso response is outstanding", async () => {
@@ -445,7 +455,7 @@ describe("ssoDiscovery", () => {
       const error = await settled;
       expect(error).toBeInstanceOf(Error);
       expect(error).toHaveProperty("message", "SSO discovery aborted");
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
+      expect(anonymousActor.get_sso_discovery_status).not.toHaveBeenCalled();
     });
 
     it("ends with the abort error once aborted during a status read, even when that read resolves", async () => {
@@ -460,13 +470,18 @@ describe("ssoDiscovery", () => {
       const settled = discoverSsoConfig("dfinity.org", controller.signal).catch(
         (e: unknown) => e,
       );
+      await vi.waitFor(() =>
+        expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(
+          1,
+        ),
+      );
       controller.abort();
       resolveStatus({ Resolved: DISCOVERY });
 
       const error = await settled;
       expect(error).toBeInstanceOf(Error);
       expect(error).toHaveProperty("message", "SSO discovery aborted");
-      expect(anonymousActor.discover_sso).not.toHaveBeenCalled();
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
     });
   });
