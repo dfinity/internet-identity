@@ -246,12 +246,14 @@ jobs:
           path: node_modules
           key: ${{ steps.node-modules-key.outputs.key }}
 
-      # A restored node_modules skips npm's install scripts, so they run here.
+      # A restored node_modules skips npm's install scripts, so they run here,
+      # the workspaces' first: they build the vite plugins the root's prepare loads.
       - name: Install npm deps
         env:
           NODE_MODULES_CACHE_HIT: ${{ steps.node-modules.outputs.cache-hit }}
         run: |
           if [ "$NODE_MODULES_CACHE_HIT" = true ]; then
+            npm run postinstall --workspaces --if-present
             npm run prepare
             npm run postinstall
           else
@@ -702,6 +704,7 @@ jobs:
           NODE_MODULES_CACHE_HIT: ${{ steps.node-modules.outputs.cache-hit }}
         run: |
           if [ "$NODE_MODULES_CACHE_HIT" = true ]; then
+            npm run postinstall --workspaces --if-present
             npm run prepare
             npm run postinstall
           else
