@@ -6,7 +6,8 @@
 //! Entries in a lane are ordered by deadline, then key, so an entry due sooner is
 //! admitted only if what is due before it drains in time. A lane's turns follow that
 //! order, except that after a pass defers an entry, the lane's next turns go to the
-//! entries after it and come back round to the start once those run out.
+//! entries after it, up to the lane's last entry when that stretch began, and then come
+//! back round to the start, so entries admitted meanwhile cannot keep it from returning.
 //!
 //! Deduplication covers queued entries only. Resends can extend a deadline up to
 //! the entry's maximum lifetime. Callers supply trusted canister time and handle
@@ -15,7 +16,7 @@
 use internet_identity_interface::internet_identity::types::Timestamp;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 
 pub(crate) trait QueueItem: Clone {
     /// Deduplication key within one sender.
@@ -197,6 +198,15 @@ struct GroupState {
 /// Ordered by deadline, then key.
 type PriorityBucket<Item> = BTreeMap<(Timestamp, <Item as QueueItem>::Key), Entry<Item>>;
 
+/// The entries of one lane its next turns go to after a pass deferred one of them: those
+/// positioned after `after_position`, the deferred entry's deadline and key, up to and
+/// including `through_position`, the lane's last entry when the stretch began.
+#[derive(Clone, Debug)]
+struct ResumeStretch<Key> {
+    after_position: (Timestamp, Key),
+    through_position: (Timestamp, Key),
+}
+
 struct SenderQueue<Item: QueueItem> {
     entries_by_priority: Vec<PriorityBucket<Item>>,
     placement: HashMap<Item::Key, Placed>,
@@ -207,9 +217,9 @@ struct SenderQueue<Item: QueueItem> {
     at_cap_since_ns: Option<Timestamp>,
     /// Per lane, starts on the first refusal at the lane cap.
     lane_full_since_ns: Vec<Option<Timestamp>>,
-    /// Per lane, the position of the entry a pass last deferred, so the lane's next turns
+    /// Per lane, the stretch after the entry a pass last deferred, so the lane's next turns
     /// go to the entries after it before those ahead of it are offered again.
-    resume_after_by_priority: Vec<Option<(Timestamp, Item::Key)>>,
+    resume_stretch_by_priority: Vec<Option<ResumeStretch<Item::Key>>>,
 }
 
 impl<Item: QueueItem> SenderQueue<Item> {
@@ -222,7 +232,7 @@ impl<Item: QueueItem> SenderQueue<Item> {
             turns_left: turns_for_lane::<Item>(0),
             at_cap_since_ns: None,
             lane_full_since_ns: vec![None; lane_count::<Item>()],
-            resume_after_by_priority: vec![None; lane_count::<Item>()],
+            resume_stretch_by_priority: vec![None; lane_count::<Item>()],
         }
     }
 
@@ -307,13 +317,31 @@ impl<Item: QueueItem> SenderQueue<Item> {
         priority
     }
 
-    /// Store an entry a pass deferred, and resume its lane's turns after it.
+    /// Store an entry a pass deferred, and resume its lane's turns after it: within the
+    /// lane's current stretch where the entry lies inside it, and otherwise in a new one
+    /// that runs to the lane's last entry.
     fn add_deferred_entry(&mut self, entry: Entry<Item>) {
         let position = (entry.expires_at_ns, entry.item.key());
         let lane = self.add_entry(entry);
-        if let Some(resume_after) = self.resume_after_by_priority.get_mut(lane) {
-            *resume_after = Some(position);
-        }
+        let Some(last_position) = self
+            .entries_by_priority
+            .get(lane)
+            .and_then(BTreeMap::last_key_value)
+            .map(|(last_position, _)| last_position.clone())
+        else {
+            return;
+        };
+        let Some(resume_stretch) = self.resume_stretch_by_priority.get_mut(lane) else {
+            return;
+        };
+        let through_position = match resume_stretch.take() {
+            Some(stretch) if position <= stretch.through_position => stretch.through_position,
+            Some(_) | None => last_position,
+        };
+        *resume_stretch = Some(ResumeStretch {
+            after_position: position,
+            through_position,
+        });
     }
 
     fn remove_entry(
@@ -393,18 +421,24 @@ impl<Item: QueueItem> SenderQueue<Item> {
         None
     }
 
-    /// The entry the lane's next turn goes to: the first after the lane's resume position,
-    /// or, once none is left after it, the lane's first entry, which clears the position.
+    /// The entry the lane's next turn goes to: the first in the lane's resume stretch, or,
+    /// once none is left in it, the lane's first entry, which clears the stretch.
     fn next_in_lane(&mut self, priority: usize) -> Option<(Timestamp, Item::Key)> {
         let bucket = self.entries_by_priority.get(priority)?;
-        let resume_after = self.resume_after_by_priority.get_mut(priority)?;
-        if let Some(position) = resume_after.clone() {
-            if let Some(((expires_at_ns, key), _)) =
-                bucket.range((Excluded(position), Unbounded)).next()
-            {
-                return Some((*expires_at_ns, key.clone()));
+        let resume_stretch = self.resume_stretch_by_priority.get_mut(priority)?;
+        if let Some(stretch) = resume_stretch.clone() {
+            if stretch.after_position < stretch.through_position {
+                if let Some(((expires_at_ns, key), _)) = bucket
+                    .range((
+                        Excluded(stretch.after_position),
+                        Included(stretch.through_position),
+                    ))
+                    .next()
+                {
+                    return Some((*expires_at_ns, key.clone()));
+                }
             }
-            *resume_after = None;
+            *resume_stretch = None;
         }
         bucket
             .first_key_value()
@@ -665,11 +699,13 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             return;
         }
 
-        for taken in deferred_entries {
-            self.put_back_deferred_entry(&taken.sender, taken.entry);
-        }
+        // The stopped entry goes back first, so the resume stretch a deferral starts in
+        // its lane runs through it.
         if let Some(taken) = stopped_entry {
             self.put_back_entry(&taken.sender, taken.entry);
+        }
+        for taken in deferred_entries {
+            self.put_back_deferred_entry(&taken.sender, taken.entry);
         }
         self.nonempty_since_ns = nonempty_since_ns;
         // Occupancy only fell during the pass, so it was lowest where it ends.
@@ -2085,6 +2121,54 @@ mod tests {
         assert_eq!(second_keys, vec![(3, 3), (1, 1)]);
         assert_eq!(third_keys, vec![(2, 2), (1, 1)]);
         assert_eq!(backlog.stored_total, 2);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn entries_admitted_after_a_deferral_wait_until_the_deferred_entry_is_offered_again() {
+        let mut backlog = TestQueue::new(config(), 0);
+        admit_each(&mut backlog, 1, vec![item(1, 1), item(2, 2)], 1);
+
+        let first_keys = keys_offered(&mut backlog, 1, 10, |_| PassDecision::Defer);
+        backlog.admit(1, vec![item(3, 3)], 20);
+        let second_keys = keys_offered(&mut backlog, 1, 30, |_| PassDecision::Consume);
+        backlog.admit(1, vec![item(4, 4)], 40);
+        let third_keys = keys_offered(&mut backlog, 1, 50, |_| PassDecision::Consume);
+
+        assert_eq!(first_keys, vec![(1, 1)]);
+        assert_eq!(second_keys, vec![(2, 2)]);
+        assert_eq!(third_keys, vec![(1, 1)]);
+        assert_eq!(backlog.stored_total, 2);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn an_entry_due_sooner_waits_only_for_the_stretch_after_a_deferral() {
+        let mut backlog = TestQueue::new(config(), 0);
+        admit_each(&mut backlog, 1, vec![item(1, 1), item(2, 2)], 1);
+
+        let first_keys = keys_offered(&mut backlog, 1, 10, |_| PassDecision::Defer);
+        backlog.admit(1, vec![expiring(3, 3, 60), item(4, 4)], 20);
+        let later_keys = keys_offered(&mut backlog, 2, 30, |_| PassDecision::Consume);
+
+        assert_eq!(first_keys, vec![(1, 1)]);
+        assert_eq!(later_keys, vec![(2, 2), (3, 3)]);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn the_entry_a_pass_stopped_at_is_offered_before_the_one_it_deferred() {
+        let mut backlog = TestQueue::new(config(), 0);
+        admit_each(&mut backlog, 1, vec![item(1, 1), item(2, 2)], 1);
+
+        let first_keys = keys_offered(&mut backlog, 2, 10, |key| match key {
+            (1, 1) => PassDecision::Defer,
+            _ => PassDecision::Stop,
+        });
+        let second_keys = keys_offered(&mut backlog, 1, 20, |_| PassDecision::Consume);
+
+        assert_eq!(first_keys, vec![(1, 1), (2, 2)]);
+        assert_eq!(second_keys, vec![(2, 2)]);
         assert_consistent(&backlog);
     }
 
