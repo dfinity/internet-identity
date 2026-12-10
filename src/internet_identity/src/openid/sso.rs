@@ -321,15 +321,26 @@ pub(super) fn requested_scopes(scopes_supported: Option<Vec<String>>) -> Vec<Str
 impl DiscoveredConfig {
     /// The client id `origin` signs in against: its per-app client if listed in
     /// `app_clients`, else the org's primary client — unless `gate_all_apps`
-    /// denies an unlisted origin (`Forbidden`).
+    /// denies an unlisted origin (`Forbidden`). An origin that keys matching it
+    /// list under different client ids is denied too (`Forbidden`): hashed keys
+    /// with different salts, or hashed from different gateway spellings, can't be
+    /// compared when the map is validated, only when an origin matches them.
     pub(super) fn resolve_client_for_origin(
         &self,
         origin: &ApplicationOrigin,
     ) -> Result<String, Forbidden> {
+        let mut listed_client_id: Option<&String> = None;
         for app in &self.app_clients {
-            if app.key.matches(origin) {
-                return Ok(app.client_id.clone());
+            if !app.key.matches(origin) {
+                continue;
             }
+            match listed_client_id {
+                Some(client_id) if *client_id != app.client_id => return Err(Forbidden),
+                _ => listed_client_id = Some(&app.client_id),
+            }
+        }
+        if let Some(client_id) = listed_client_id {
+            return Ok(client_id.clone());
         }
         if self.gate_all_apps {
             Err(Forbidden)
@@ -1563,6 +1574,80 @@ mod tests {
         assert_eq!(
             validate_app_clients(&entries).map(|clients| clients.len()),
             Ok(4)
+        );
+    }
+
+    #[test]
+    fn an_origin_matched_by_hashed_keys_with_different_clients_is_denied() {
+        let conflicting_key_pairs = [
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                hashed_key("https://payroll.ic0.app", "1b2c3d4e"),
+            ),
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                hashed_key("https://payroll.icp0.io", "9f3a7c2e"),
+            ),
+        ];
+        let app_client = |key: &str, client_id: &str| AppClient {
+            key: AppClientKey::parse(key).expect("a hashed key"),
+            client_id: client_id.to_string(),
+        };
+        for (first_key, second_key) in conflicting_key_pairs {
+            let entries = HashMap::from([
+                (first_key.clone(), "0oaONE".to_string()),
+                (second_key.clone(), "0oaTWO".to_string()),
+            ]);
+            assert!(
+                validate_app_clients(&entries).is_ok(),
+                "{first_key} and {second_key} can't be compared until an origin matches them"
+            );
+            let first_app_client = app_client(&first_key, "0oaONE");
+            let second_app_client = app_client(&second_key, "0oaTWO");
+            for app_clients in [
+                vec![first_app_client.clone(), second_app_client.clone()],
+                vec![second_app_client, first_app_client],
+            ] {
+                let discovery_config = DiscoveredConfig {
+                    app_clients,
+                    ..sample_config()
+                };
+                for origin in ["https://payroll.ic0.app", "https://payroll.icp0.io"] {
+                    assert_eq!(
+                        discovery_config.resolve_client_for_origin(&application_origin(origin)),
+                        Err(Forbidden),
+                        "{first_key} and {second_key} at {origin}"
+                    );
+                }
+                assert_eq!(
+                    discovery_config
+                        .resolve_client_for_origin(&application_origin("https://public.app")),
+                    Ok("client-123".to_string())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_origin_matched_by_hashed_keys_with_one_client_resolves_to_it() {
+        let entries = HashMap::from([
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                "0oaONE".to_string(),
+            ),
+            (
+                hashed_key("https://payroll.icp0.io", "1b2c3d4e"),
+                "0oaONE".to_string(),
+            ),
+        ]);
+        let discovery_config = DiscoveredConfig {
+            app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+            ..sample_config()
+        };
+        assert_eq!(
+            discovery_config
+                .resolve_client_for_origin(&application_origin("https://payroll.icp0.io")),
+            Ok("0oaONE".to_string())
         );
     }
 
