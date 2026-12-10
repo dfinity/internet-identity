@@ -3417,6 +3417,57 @@ mod sso_gating {
         Ok(())
     }
 
+    /// A bundle the previous release issued under a gateway spelling still carries
+    /// its SSO session across an upgrade when asked for under that spelling.
+    #[test]
+    fn a_bundle_issued_before_an_upgrade_keeps_its_sso_session_under_its_spelling(
+    ) -> Result<(), RejectResponse> {
+        const ICP0_ORIGIN: &str = "https://payroll.icp0.io";
+        let env = env();
+        let canister_id = install_ii_canister_with_arg_and_cycles(
+            &env,
+            II_WASM_PREVIOUS.clone(),
+            Some(InternetIdentityInit {
+                canister_creation_cycles_cost: Some(0),
+                ..Default::default()
+            }),
+            10_000_000_000_000,
+        );
+        let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(r#"{{"{ICP0_ORIGIN}":"{PER_APP_CLIENT}"}}"#);
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        let identity_number =
+            register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+        let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+        let prepared =
+            sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, ICP0_ORIGIN)
+                .expect("the per-app token signs in on the previous release");
+        let request_attributes = || {
+            api::prepare_icrc3_attributes_with_bundle(
+                &env,
+                canister_id,
+                Principal::self_authenticating(prepared.user_key.as_ref()),
+                sso_attr_request(identity_number, ICP0_ORIGIN),
+                prepared.sso_attr_bundle.as_ref(),
+                canister_id,
+            )
+        };
+        let attributes_before_upgrade = request_attributes()?;
+        assert!(
+            attributes_before_upgrade.is_ok(),
+            "the previous release certifies sso:<domain> attributes, got {attributes_before_upgrade:?}"
+        );
+
+        upgrade_ii_canister(&env, canister_id, II_WASM.clone());
+
+        let attributes_after_upgrade = request_attributes()?;
+        assert!(
+            attributes_after_upgrade.is_ok(),
+            "the bundle must still certify sso:<domain> attributes, got {attributes_after_upgrade:?}"
+        );
+        Ok(())
+    }
+
     /// `app_clients` that list one origin, under two gateway spellings, with two
     /// different client ids fail discovery, so no sign-in goes through them.
     #[test]
