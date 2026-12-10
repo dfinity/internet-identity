@@ -3364,6 +3364,59 @@ mod sso_gating {
         Ok(())
     }
 
+    /// A Chrome extension listed in `app_clients` resolves to its per-app client,
+    /// signs in with that client's token, and gets its `sso:<domain>` attributes.
+    #[test]
+    fn a_listed_chrome_extension_signs_in_against_its_client() -> Result<(), RejectResponse> {
+        const EXTENSION_ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let env = env();
+        let canister_id = install(&env);
+        let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(r#"{{"{EXTENSION_ORIGIN}":"{PER_APP_CLIENT}"}}"#);
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        let identity_number =
+            register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+        let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+
+        let status = api::get_sso_discovery_for_origin(
+            &env,
+            canister_id,
+            GATE_DOMAIN,
+            Some(EXTENSION_ORIGIN),
+        )?;
+        let SsoDiscoveryStatus::Resolved(discovery) = status else {
+            panic!("expected Resolved, got {status:?}");
+        };
+        assert_eq!(
+            discovery.resolved_client_id,
+            Some(PER_APP_CLIENT.to_string())
+        );
+
+        let prepared = sso_prepare_delegation_at(
+            &env,
+            canister_id,
+            &responses,
+            &per_app_jwt,
+            EXTENSION_ORIGIN,
+        )
+        .expect("the per-app token signs in");
+        assert_eq!(prepared.anchor_number, identity_number);
+
+        let attributes = api::prepare_icrc3_attributes_with_bundle(
+            &env,
+            canister_id,
+            Principal::self_authenticating(prepared.user_key.as_ref()),
+            sso_attr_request(identity_number, EXTENSION_ORIGIN),
+            prepared.sso_attr_bundle.as_ref(),
+            canister_id,
+        )?;
+        assert!(
+            attributes.is_ok(),
+            "the SSO session must certify sso:<domain> attributes, got {attributes:?}"
+        );
+        Ok(())
+    }
+
     /// `app_clients` that list one origin, under two gateway spellings, with two
     /// different client ids fail discovery, so no sign-in goes through them.
     #[test]
