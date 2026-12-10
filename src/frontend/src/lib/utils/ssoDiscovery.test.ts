@@ -360,6 +360,32 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(3);
     });
 
+    it("times out after 30 seconds when a discover_sso response never arrives", async () => {
+      vi.useFakeTimers();
+      const startedAtMillis = Date.now();
+      vi.mocked(anonymousActor.discover_sso).mockReturnValue(
+        new Promise<undefined>(() => undefined),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
+        Pending: null,
+      });
+
+      let settledAtOffsetMillis: number | undefined;
+      const settled = discoverSsoConfig("dfinity.org").catch((e: unknown) => {
+        settledAtOffsetMillis = Date.now() - startedAtMillis;
+        return e;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const error = await settled;
+      expect(error).toBeInstanceOf(DomainNotConfiguredError);
+      if (error instanceof DomainNotConfiguredError) {
+        expect(error.reason).toBe("timeout");
+      }
+      expect(settledAtOffsetMillis).toBe(30_000);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+    });
+
     it("starts nothing for a lookup that was already aborted", async () => {
       const controller = new AbortController();
       controller.abort();
@@ -395,6 +421,31 @@ describe("ssoDiscovery", () => {
       expect(error).toHaveProperty("message", "SSO discovery aborted");
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
+    });
+
+    it("ends with the abort error once aborted while a discover_sso response is outstanding", async () => {
+      vi.useFakeTimers();
+      vi.mocked(anonymousActor.discover_sso).mockReturnValue(
+        new Promise<undefined>(() => undefined),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
+        Pending: null,
+      });
+
+      const controller = new AbortController();
+      const settled = discoverSsoConfig("dfinity.org", controller.signal).catch(
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const error = await settled;
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toHaveProperty("message", "SSO discovery aborted");
+      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
     });
 
     it("ends with the abort error once aborted during a status read, even when that read resolves", async () => {

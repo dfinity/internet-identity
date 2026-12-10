@@ -181,12 +181,14 @@ const throwIfAborted = (signal?: AbortSignal): void => {
 
 /**
  * Resolve at `wakeAtMillis` (a `Date.now()` value), at once when that time has
- * passed, or early when `signal` aborts, so an aborted lookup makes no further
- * canister call.
+ * passed, early when `signal` aborts, so an aborted lookup makes no further
+ * canister call, and early when `call` settles, whether it resolves or
+ * rejects.
  */
-const sleepUntil = (
+const waitUntil = (
   wakeAtMillis: number,
   signal?: AbortSignal,
+  call?: Promise<unknown>,
 ): Promise<void> =>
   new Promise((resolve) => {
     const delayMillis = wakeAtMillis - Date.now();
@@ -194,15 +196,14 @@ const sleepUntil = (
       resolve();
       return;
     }
-    const onAbort = (): void => {
+    const finish = (): void => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
       resolve();
     };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMillis);
-    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(finish, delayMillis);
+    signal?.addEventListener("abort", finish, { once: true });
+    call?.then(finish, finish);
   });
 
 /**
@@ -215,7 +216,8 @@ const sleepUntil = (
  *    `discover_sso` call made) on later reads. `Failed` waits until its
  *    `retry_after`, then goes on to step 2.
  * 2. Call `discover_sso` (update), which starts the fetch when none is
- *    running, then go back to step 1. After `MAX_DISCOVER_SSO_CALLS` calls,
+ *    running, and wait for its response until `LOOKUP_BUDGET_MILLIS` from
+ *    the lookup's start at most, then go back to step 1. After `MAX_DISCOVER_SSO_CALLS` calls,
  *    step 2 is skipped and the loop only reads the status.
  *
  * The lookup fails with `failed` when the status reads `Failed` and no
@@ -283,14 +285,19 @@ export const discoverSsoConfig = async (
       resumeAtMillis = Math.min(Date.now() + pendingGapMillis, deadlineMillis);
     }
 
-    await sleepUntil(resumeAtMillis, signal);
+    await waitUntil(resumeAtMillis, signal);
     throwIfAborted(signal);
 
     if (discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS) {
       discoverSsoCallCount++;
       // A failed call starts no fetch, which the next status read reports as
       // `Pending` or `Failed` like any other call that started none.
-      await anonymousActor.discover_sso(validatedDomain).catch(() => undefined);
+      await waitUntil(
+        deadlineMillis,
+        signal,
+        anonymousActor.discover_sso(validatedDomain),
+      );
+      throwIfAborted(signal);
     }
   }
 };
