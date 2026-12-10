@@ -1,0 +1,85 @@
+name: "canister-tests-build"
+description: >
+  Build the canister test archive for the runner's OS and upload it as the
+  artifact canister-tests-<os>.tar.zst. The archive is restored from the cache
+  when no Rust source changed, which skips the toolchain setup as well. Shared
+  by the Ubuntu and macOS build jobs, which are separate jobs so that each OS's
+  test jobs need only their own build.
+inputs:
+  os:
+    description: The runner label the archive is built on and named after (ubuntu-latest or macos-latest).
+    required: true
+runs:
+  using: "composite"
+  steps:
+    # The test binaries depend on Rust code only: the frontend is bundled in
+    # the wasm the tests load.
+    - uses: actions/cache@v4
+      id: cache-test-archive
+      with:
+        path: /tmp/test-archive
+        key: ${{ runner.os }}-rust-test-archive-nextest-${{ env.NEXTEST_VERSION }}-${{ hashFiles('src/**/*.rs', 'Cargo.*', 'src/*/*.toml', 'rust-toolchain.toml') }}
+
+    - uses: ./.github/actions/bootstrap
+      if: steps.cache-test-archive.outputs.cache-hit != 'true'
+
+    - uses: actions/cache@v4
+      if: steps.cache-test-archive.outputs.cache-hit != 'true'
+      with:
+        path: |
+          ~/.cargo
+          target
+        key: ${{ runner.os }}-rust-test-cache-${{ hashFiles('Cargo.toml', 'rust-toolchain.toml', 'Cargo.lock') }}
+
+    - name: Install nextest
+      if: steps.cache-test-archive.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        NEXTEST_ASSET: ${{ inputs.os == 'macos-latest' && 'universal-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+        NEXTEST_SHA256: ${{ inputs.os == 'macos-latest' && env.NEXTEST_MACOS_SHA256 || env.NEXTEST_LINUX_SHA256 }}
+      run: |
+        set -euo pipefail
+        download_dir=$(mktemp -d)
+        curl --fail --retry 5 --retry-all-errors -sSL \
+          "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-$NEXTEST_ASSET.tar.gz" \
+          -o "$download_dir/nextest.tar.gz"
+        echo "$NEXTEST_SHA256  $download_dir/nextest.tar.gz" | shasum -a 256 --check --strict -
+        tar -xzf "$download_dir/nextest.tar.gz" -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+
+    # Rustup only installs cargo on the first call, so a step of its own shows
+    # how long that takes apart from the build.
+    - if: steps.cache-test-archive.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo check --help
+
+    - name: Create dummy assets
+      if: steps.cache-test-archive.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir dist
+        touch dist/index.html
+
+    - name: Build test archive
+      if: steps.cache-test-archive.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ARCHIVE_FILE: canister-tests-${{ inputs.os }}.tar.zst
+      run: |
+        set -euo pipefail
+        cargo nextest archive --archive-file "$ARCHIVE_FILE" --release
+        mkdir -p /tmp/test-archive/
+        cp "$ARCHIVE_FILE" /tmp/test-archive
+
+    - name: Restore test archive
+      if: steps.cache-test-archive.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        ARCHIVE_FILE: canister-tests-${{ inputs.os }}.tar.zst
+      run: mv "/tmp/test-archive/$ARCHIVE_FILE" .
+
+    - name: Upload canister test archive
+      uses: actions/upload-artifact@v4
+      with:
+        name: canister-tests-${{ inputs.os }}.tar.zst
+        path: ./canister-tests-${{ inputs.os }}.tar.zst
+        if-no-files-found: error
