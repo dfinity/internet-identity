@@ -3284,6 +3284,51 @@ mod sso_gating {
         Ok(())
     }
 
+    /// A session signed in at any gateway spelling of an app gets its `sso:<domain>`
+    /// attributes when it asks under that same spelling.
+    #[test]
+    fn an_sso_session_gets_its_attributes_under_the_gateway_spelling_it_signed_in_at(
+    ) -> Result<(), RejectResponse> {
+        for origin in GATEWAY_ORIGIN_SPELLINGS {
+            let env = env();
+            let canister_id = install(&env);
+            let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+            let app_clients = format!(r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}"}}"#);
+            let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+            let identity_number =
+                register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+            let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+            let prepared =
+                sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, origin)
+                    .expect("the per-app token signs in");
+
+            let attributes = api::prepare_icrc3_attributes_with_bundle(
+                &env,
+                canister_id,
+                Principal::self_authenticating(prepared.user_key.as_ref()),
+                PrepareIcrc3AttributeRequest {
+                    identity_number,
+                    origin: origin.to_string(),
+                    unmapped_origin: None,
+                    account_number: None,
+                    attributes: vec![AttributeSpec {
+                        key: format!("sso:{GATE_DOMAIN}:email"),
+                        value: None,
+                        omit_scope: false,
+                    }],
+                    nonce: vec![7u8; 32],
+                },
+                prepared.sso_attr_bundle.as_ref(),
+                canister_id,
+            )?;
+            assert!(
+                attributes.is_ok(),
+                "{origin}: the SSO session must certify sso:<domain> attributes, got {attributes:?}"
+            );
+        }
+        Ok(())
+    }
+
     /// A target origin that is not a bare, lowercase `scheme://host[:port]` is
     /// refused whichever client its token was issued for, and discovery reports
     /// no client for it.

@@ -3859,8 +3859,11 @@ mod attribute_sharing {
         } = request.try_into()?;
 
         // SSO session iff a certified bundle for this origin is attached; gates `sso:<domain>` attributes.
-        let sso_session =
-            openid::read_certified_sso_bundle().filter(|bundle| bundle.origin == origin);
+        // The bundle holds the canonical origin, so a request under another gateway spelling matches.
+        let sso_session = openid::read_certified_sso_bundle().filter(|bundle| {
+            ApplicationOrigin::try_from(origin.as_str())
+                .is_ok_and(|application_origin| application_origin.as_str() == bundle.origin)
+        });
         let sso_session_expiry_ns = sso_session.as_ref().map(|bundle| bundle.session_expiry_ns);
         let sso_session_domain = sso_session.map(|bundle| bundle.sso_domain);
         let (anchor, _) =
