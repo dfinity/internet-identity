@@ -132,17 +132,20 @@ describe("reported url", () => {
     });
   });
 
-  it("never reports the pairing link's fragment, which holds a registration id", () => {
-    window.history.replaceState(null, "", "/activate#Ab3dE");
-    initAnalytics({
-      Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode: [true] },
-    } as unknown as AnalyticsConfig);
-    analytics.pageView();
+  it.each([["/activate"], ["/pair"]])(
+    "never reports the fragment of the pairing link page %s, which holds a registration id",
+    (path) => {
+      window.history.replaceState(null, "", `${path}#Ab3dE`);
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode: [true] },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
 
-    expect(trackPageview).toHaveBeenCalledWith({
-      url: `${window.location.origin}/activate`,
-    });
-  });
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}${path}`,
+      });
+    },
+  );
 
   it.each([
     ["path mode", []],

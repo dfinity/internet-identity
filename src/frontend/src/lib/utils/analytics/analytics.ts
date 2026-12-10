@@ -106,7 +106,10 @@ const withAuthorizationOrigin = (
 };
 
 /** Page that receives a device pairing link, `/activate#<registration id>`. */
-const PAIRING_LINK_PATH = "/activate";
+const ACTIVATE_LINK_PATH = "/activate";
+
+/** Page that receives a device pairing link, `/pair#<registration id>`. */
+const PAIR_LINK_PATH = "/pair";
 
 /** Search parameter `/manage/access?activate=<registration id>` carries a pairing registration id in. */
 const REGISTRATION_ID_SEARCH_PARAM = "activate";
@@ -115,8 +118,8 @@ const REGISTRATION_ID_SEARCH_PARAM = "activate";
  * The tracker reports `location.href` unless told otherwise, fragment included. Plausible
  * reads the fragment only in hash mode, and the fragments of the notification app and of
  * the same-device link page are never a route: each holds a private one-shot link key. The
- * pairing link's fragment and the `activate` search parameter hold a registration id, which
- * claims a pending device pairing, so neither is reported in either mode.
+ * fragments of both pairing link pages and the `activate` search parameter hold a registration
+ * id, which claims a pending device pairing, so none of them is reported in either mode.
  */
 const reportedUrl = (href: string): string => {
   const url = new URL(href);
@@ -124,7 +127,8 @@ const reportedUrl = (href: string): string => {
     !hashMode ||
     url.pathname.startsWith(NOTIFICATION_APP_PATH) ||
     url.pathname.startsWith(SAME_DEVICE_LINK_PATH) ||
-    url.pathname.startsWith(PAIRING_LINK_PATH)
+    url.pathname.startsWith(ACTIVATE_LINK_PATH) ||
+    url.pathname.startsWith(PAIR_LINK_PATH)
   ) {
     url.hash = "";
   }
