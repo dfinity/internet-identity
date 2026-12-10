@@ -126,5 +126,11 @@ fn should_post_for_other_recipients_while_one_waits_on_its_relay() -> Result<(),
         "the second recipient's relay was never asked"
     );
     assert_eq!(pushed_urls, vec![BROWSER_ENDPOINT.to_string()]);
+
+    // The waiting notification is still in the backlog: once its relay answers, it goes out.
+    assert_eq!(
+        answer_outcalls(&env, 201),
+        vec![UNANSWERED_ENDPOINT.to_string()]
+    );
     Ok(())
 }
