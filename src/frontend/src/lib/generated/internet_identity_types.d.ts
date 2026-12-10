@@ -3482,13 +3482,13 @@ export interface _SERVICE {
       { 'Err' : DisableNotificationAppError }
   >,
   /**
-   * SSO discovery for the sign-in initiation flow. The frontend calls
+   * SSO discovery for the sign-in initiation flow. The frontend reads
+   * `get_sso_discovery_status` (query) until it reads `Resolved`, and while
+   * it reads `Pending`, or `Failed` once its `retry_after` has passed, calls
    * `discover_sso` (update), which starts the two-hop discovery fetch and the
-   * domain's key fetch, or refreshes a stale result, then polls
-   * `get_sso_discovery_status` (query) until it reads `Resolved` or `Failed`.
-   * While it reads `Pending` the frontend calls `discover_sso` again now and
-   * then: II starts no fetch while its outcall capacity is exhausted, and a
-   * call while a fetch is in flight starts no second one.
+   * domain's key fetch, or refreshes a stale result. II starts no fetch while
+   * its outcall capacity is exhausted, and a call while a fetch is in flight
+   * starts no second one.
    * 
    * The optional second argument is the target dapp origin; when supplied,
    * `resolved_client_id` reports the client that origin must use (`null` = denied).

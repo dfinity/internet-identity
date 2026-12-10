@@ -3083,8 +3083,8 @@ mod openid_api {
     }
 
     /// Drive the two-hop SSO discovery fetch and the domain's JWKS fetch for
-    /// `domain`. The frontend calls this, then polls `get_sso_discovery_status`,
-    /// calling this again while the status reads `Pending`.
+    /// `domain`. The frontend calls this while `get_sso_discovery_status` reads
+    /// `Pending`, or `Failed` once its `retry_after` has passed.
     #[update]
     fn discover_sso(domain: String) {
         // A value that is not a domain has nothing to fetch;
