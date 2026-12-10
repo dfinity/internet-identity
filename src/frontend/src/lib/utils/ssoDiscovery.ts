@@ -12,10 +12,10 @@ import { MAX_POLL_ATTEMPTS, pollDelay } from "$lib/utils/openidPoll";
 import { retryFor } from "$lib/utils/utils";
 
 /**
- * How many times a lookup calls `discover_sso` while the status reads
- * `Pending`. The canister starts no fetch when its outcall capacity is
- * exhausted and keeps reporting `Pending`, which reads the same as a fetch in
- * flight; calling again while a fetch is in flight starts no second one.
+ * How many times a lookup calls `discover_sso` until it settles. The canister
+ * starts no fetch when its outcall capacity is exhausted and keeps reporting
+ * `Pending`, which reads the same as a fetch in flight; calling again while a
+ * fetch is in flight starts no second one.
  * `retryFor` waits 0, 1, …, 6 seconds before the attempts, 21 seconds in all,
  * which fits inside the 30-second poll budget (`MAX_POLL_ATTEMPTS` polls at
  * `POLL_INTERVAL_MS` in `$lib/utils/openidPoll`).
@@ -173,10 +173,9 @@ const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
 /**
  * Resolve a domain's SSO configuration. Validates the domain, calls
  * `discover_sso` (update), then polls `get_sso_discovery_status` (query) until
- * it resolves or fails. While the query reads `Pending`, the update is called
- * again in the background, up to `DISCOVER_SSO_ATTEMPTS` times in all, so a
- * fetch the canister could not start yet is started once it can; this stops
- * when the lookup ends. An optional `signal` cancels the poll (the input
+ * it resolves or fails. Until the poll settles, the update is called again in
+ * the background, up to `DISCOVER_SSO_ATTEMPTS` times in all, so a fetch the
+ * canister could not start yet is started once it can. An optional `signal` cancels the poll (the input
  * debounce drops a stale lookup when the user keeps typing).
  *
  * @throws {Error} when `domain` is invalid, or the lookup is aborted.
@@ -207,12 +206,8 @@ export const discoverSsoConfig = async (
     }
     hasCalledDiscoverSso = true;
     await anonymousActor.discover_sso(validatedDomain);
-    const status = await anonymousActor.get_sso_discovery_status({
-      org_domain: validatedDomain,
-      target_app_origin: originArg,
-    });
-    if ("Pending" in status) {
-      throw new Error("SSO discovery still pending");
+    if (!isSettled) {
+      throw new Error("SSO discovery not settled yet");
     }
   }).catch(() => undefined);
 
