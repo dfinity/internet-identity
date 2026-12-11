@@ -3195,6 +3195,14 @@ mod sso_gating {
         format!("{}:{salt}", hex::encode(hasher.finalize()))
     }
 
+    /// The session key the gateway-spelling tests sign in with.
+    const DAPP_SESSION_KEY: &str = "dapp session key";
+    /// The bare spelling of the origin the malformed-origin tests vary.
+    const BARE_ORIGIN: &str = "https://payroll.ic0.app";
+    /// A `sub` no identity is registered under, so a registration that passes
+    /// the gate reaches the registration logic itself.
+    const UNREGISTERED_SUB: &str = "sso-unregistered-sub-0004";
+
     /// Drive `sso_prepare_delegation` for `jwt` at `origin` until it settles.
     fn sso_prepare_delegation_at(
         env: &PocketIc,
@@ -3206,7 +3214,7 @@ mod sso_gating {
         internet_identity_interface::internet_identity::types::SsoPrepareDelegationResponse,
         OpenIdDelegationError,
     > {
-        let session_key = ByteBuf::from("dapp session key");
+        let session_key = ByteBuf::from(DAPP_SESSION_KEY);
         drive_sso_until_ready(env, responses, || {
             api::sso_prepare_delegation(
                 env,
@@ -3222,9 +3230,37 @@ mod sso_gating {
         })
     }
 
+    /// Query `sso_get_delegation` for `jwt` at `origin`, for the delegation `prepared`.
+    fn sso_get_delegation_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        jwt: &str,
+        origin: &str,
+        prepared: &internet_identity_interface::internet_identity::types::SsoPrepareDelegationResponse,
+    ) -> OpenIdResult<
+        internet_identity_interface::internet_identity::types::SsoGetDelegationResponse,
+        OpenIdDelegationError,
+    > {
+        api::sso_get_delegation(
+            env,
+            canister_id,
+            test_principal(),
+            jwt,
+            &test_salt(),
+            &ByteBuf::from(DAPP_SESSION_KEY),
+            &prepared.expiration,
+            GATE_DOMAIN,
+            origin,
+            prepared.sso_attr_bundle.as_ref(),
+        )
+        .expect("sso_get_delegation call")
+    }
+
     /// An origin listed in `app_clients` under any gateway spelling, in cleartext
     /// or hashed, resolves to its per-app client under every gateway spelling: the
-    /// per-app token signs in, and a token for the org's II client is refused.
+    /// per-app token signs in and gets its delegation, a per-app registration
+    /// passes the gate, and a token for the org's II client is refused by
+    /// `sso_prepare_delegation`, `sso_get_delegation` and registration.
     #[test]
     fn a_listed_gateway_origin_resolves_to_its_client_under_every_gateway_spelling(
     ) -> Result<(), RejectResponse> {
@@ -3244,6 +3280,8 @@ mod sso_gating {
             let identity_number =
                 register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
             let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+            let (unregistered_per_app_jwt, _) = token(PER_APP_CLIENT, UNREGISTERED_SUB, &[]);
+            let (unregistered_ii_client_jwt, _) = token(II_CLIENT, UNREGISTERED_SUB, &[]);
 
             for origin in GATEWAY_ORIGIN_SPELLINGS {
                 let status = api::get_sso_discovery_for_origin(
@@ -3261,11 +3299,65 @@ mod sso_gating {
                     "{listed_key} at {origin}"
                 );
 
-                let per_app =
-                    sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, origin);
+                let prepared = sso_prepare_delegation_at(
+                    &env,
+                    canister_id,
+                    &responses,
+                    &per_app_jwt,
+                    origin,
+                )
+                .unwrap_or_else(|err| {
+                    panic!("{listed_key} at {origin}: the per-app token must sign in, got {err:?}")
+                });
+                assert_eq!(
+                    prepared.anchor_number, identity_number,
+                    "{listed_key} at {origin}"
+                );
+                let OpenIdResult::Ok(delegation) =
+                    sso_get_delegation_at(&env, canister_id, &per_app_jwt, origin, &prepared)
+                else {
+                    panic!("{listed_key} at {origin}: the per-app token must get its delegation");
+                };
+                assert_eq!(
+                    delegation.signed_delegation.delegation.pubkey,
+                    ByteBuf::from(DAPP_SESSION_KEY),
+                    "{listed_key} at {origin}"
+                );
+                verify_delegation(
+                    &env,
+                    prepared.user_key.clone(),
+                    &delegation.signed_delegation,
+                    &env.root_key().unwrap(),
+                );
+                let ii_client_delegation =
+                    sso_get_delegation_at(&env, canister_id, &ii_client_jwt, origin, &prepared);
                 assert!(
-                    matches!(&per_app, Ok(prepared) if prepared.anchor_number == identity_number),
-                    "{listed_key} at {origin}: the per-app token must sign in, got {per_app:?}"
+                    matches!(
+                        ii_client_delegation,
+                        OpenIdResult::Err(OpenIdDelegationError::JwtVerificationFailed)
+                    ),
+                    "{listed_key} at {origin}: the II-client token must get no delegation, got {ii_client_delegation:?}"
+                );
+
+                // A gated token can't register on its own, so passing the gate
+                // shows as `SsoNormalLoginRequired`.
+                let per_app_registration =
+                    register_via_sso_gate(&env, canister_id, &unregistered_per_app_jwt, origin);
+                assert!(
+                    matches!(
+                        per_app_registration,
+                        Err(IdRegFinishError::SsoNormalLoginRequired)
+                    ),
+                    "{listed_key} at {origin}: a per-app registration must pass the gate, got {per_app_registration:?}"
+                );
+                let ii_client_registration =
+                    register_via_sso_gate(&env, canister_id, &unregistered_ii_client_jwt, origin);
+                assert!(
+                    matches!(
+                        ii_client_registration,
+                        Err(IdRegFinishError::InvalidAuthnMethod(_))
+                    ),
+                    "{listed_key} at {origin}: an II-client registration must be refused, got {ii_client_registration:?}"
                 );
 
                 let ii_client = sso_prepare_delegation_at(
@@ -3330,8 +3422,9 @@ mod sso_gating {
     }
 
     /// A target origin that is not a bare, lowercase `scheme://host[:port]` is
-    /// refused whichever client its token was issued for, and discovery reports
-    /// no client for it.
+    /// refused by `sso_prepare_delegation`, `sso_get_delegation` and registration
+    /// whichever client its token was issued for, and discovery reports no client
+    /// for it. The same calls under the bare origin get past the origin check.
     #[test]
     fn an_origin_that_is_not_a_bare_origin_is_refused() -> Result<(), RejectResponse> {
         let env = env();
@@ -3341,6 +3434,27 @@ mod sso_gating {
         let responses = responses(well_known(&app_clients, false, "sub"), jwks);
         register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
         let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+        let (unregistered_per_app_jwt, _) = token(PER_APP_CLIENT, UNREGISTERED_SUB, &[]);
+        let (unregistered_ii_client_jwt, _) = token(II_CLIENT, UNREGISTERED_SUB, &[]);
+
+        let prepared =
+            sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, BARE_ORIGIN)
+                .expect("the per-app token signs in at the bare origin");
+        let bare_delegation =
+            sso_get_delegation_at(&env, canister_id, &per_app_jwt, BARE_ORIGIN, &prepared);
+        assert!(
+            matches!(bare_delegation, OpenIdResult::Ok(_)),
+            "the per-app token gets its delegation at the bare origin, got {bare_delegation:?}"
+        );
+        let bare_registration =
+            register_via_sso_gate(&env, canister_id, &unregistered_per_app_jwt, BARE_ORIGIN);
+        assert!(
+            matches!(
+                bare_registration,
+                Err(IdRegFinishError::SsoNormalLoginRequired)
+            ),
+            "a per-app registration passes the origin check at the bare origin, got {bare_registration:?}"
+        );
 
         for origin in [
             "https://PAYROLL.ic0.app",
@@ -3358,6 +3472,21 @@ mod sso_gating {
                 assert!(
                     matches!(result, Err(OpenIdDelegationError::JwtVerificationFailed)),
                     "{origin}: expected a refusal, got {result:?}"
+                );
+                let delegation = sso_get_delegation_at(&env, canister_id, jwt, origin, &prepared);
+                assert!(
+                    matches!(
+                        delegation,
+                        OpenIdResult::Err(OpenIdDelegationError::JwtVerificationFailed)
+                    ),
+                    "{origin}: expected no delegation, got {delegation:?}"
+                );
+            }
+            for jwt in [&unregistered_per_app_jwt, &unregistered_ii_client_jwt] {
+                let registration = register_via_sso_gate(&env, canister_id, jwt, origin);
+                assert!(
+                    matches!(registration, Err(IdRegFinishError::InvalidAuthnMethod(_))),
+                    "{origin}: expected a refused registration, got {registration:?}"
                 );
             }
         }
