@@ -134,3 +134,21 @@ test("should not resolve canister id from malformed origin", async () => {
     }),
   ).toEqual("not_found");
 });
+
+test("should not resolve canister id when the origin redirects", async () => {
+  // With `redirect: "error"`, fetch rejects on a redirect response.
+  const fetchMock = vi.fn();
+  fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  global.fetch = fetchMock;
+
+  expect(
+    await resolveCanisterId({
+      origin: "https://example.com",
+    }),
+  ).toEqual("not_found");
+  expect(fetchMock).toHaveBeenCalledWith("https://example.com", {
+    method: "HEAD",
+    redirect: "error",
+    credentials: "omit",
+  });
+});

@@ -286,6 +286,8 @@ Requirements:
 - Derivation Origin must expose the `/.well-known/ii-alternative-origins` file.
 - The `/.well-known/ii-alternative-origins` file must be hosted by an ICP canister that must implement the `http_request` query call.
 - The alternative origins must be present in the file `/.well-known/ii-alternative-origins` of the derivation origin requested.
+- A derivation origin on a custom domain must answer a request for `/` directly, without a redirect. Canister id URLs on `icp0.io`, `ic0.app`, `icp.net` and `internetcomputer.org` skip this request.
+- The `/.well-known/ii-alternative-origins` file is fetched from the canister's URL on `icp0.io` (`https://<canister-id>.icp0.io/.well-known/ii-alternative-origins`) and must be served there directly, without a redirect.
 - The alternative origin's application must set the desired Derivation Origin when [logging in the user with AuthClient](https://github.com/dfinity/icp-js-core/blob/a6aa6e2eb58cf2cbae92156b957293e40f458323/packages/auth-client/src/index.ts#L132).
 
 ### JSON Schema {#alternative-frontend-origins-schema}
@@ -324,7 +326,7 @@ Requirements:
 ```
 
 :::note
-The path `/.well-known/ii-alternative-origins` will always be requested using the non-raw `https://<canister_id>.ic0.app` domain (even if the `derivationOrigin` uses a `.raw`) and _must_ be delivered as a certified asset. Requests to `/.well-known/ii-alternative-origins` _must_ be answered with a `200` HTTP status code. More specifically Internet Identity _will not_ follow redirects and fail with an error instead. These measures are required in order to prevent malicious boundary nodes or replicas from tampering with `ii-alternative-origins`.
+The path `/.well-known/ii-alternative-origins` will always be requested using the non-raw `https://<canister_id>.icp0.io` domain (even if the `derivationOrigin` uses a `.raw`) and _must_ be delivered as a certified asset. Requests to `/.well-known/ii-alternative-origins` _must_ be answered with a `200` HTTP status code. More specifically Internet Identity _will not_ follow redirects and fail with an error instead. These measures are required in order to prevent malicious boundary nodes or replicas from tampering with `ii-alternative-origins`.
 :::
 
 :::note
