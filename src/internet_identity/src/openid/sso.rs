@@ -18,6 +18,7 @@ use super::domain::Domain;
 use super::verify::{Descriptor, SsoProvider};
 use super::OpenIDJWTVerificationError;
 use crate::openid::AudClaim;
+use crate::origin::ApplicationOrigin;
 use crate::single_flight_cache::{
     self, CacheConfig, Cached, FillOutcome, RetryBackoff, SingleFlightCache,
 };
@@ -166,51 +167,82 @@ pub(super) struct AppClient {
 }
 
 /// An `app_clients` key: a cleartext origin or a salted hash
-/// (`sha256(origin || salt)` hex + hex `salt`).
+/// (`sha256(origin || salt)` hex + hex `salt`). Both designate an
+/// [`ApplicationOrigin`]: a cleartext key is held in that form, and a hashed
+/// key is the hash of any spelling that folds onto it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AppClientKey {
-    Cleartext(String),
+    Cleartext(ApplicationOrigin),
     Hashed { hash: String, salt: String },
 }
 
 impl AppClientKey {
     /// Parse a raw `app_clients` key: hashed iff it has the exact `<hex>:<hex>`
-    /// shape, else cleartext.
-    fn parse(raw: &str) -> Self {
+    /// shape, else a cleartext origin, which must be a bare origin.
+    fn parse(raw: &str) -> Result<Self, String> {
         if let Some((hash, salt)) = raw.split_once(':') {
             let is_hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
             if is_hex(hash) && is_hex(salt) {
-                return AppClientKey::Hashed {
+                return Ok(AppClientKey::Hashed {
                     hash: hash.to_ascii_lowercase(),
                     salt: salt.to_string(),
-                };
+                });
             }
         }
-        AppClientKey::Cleartext(raw.to_string())
+        let origin = ApplicationOrigin::try_from(raw)
+            .map_err(|reason| format!("app_clients key is not an origin: {reason}"))?;
+        Ok(AppClientKey::Cleartext(origin))
     }
 
     /// Does this key designate `origin`?
-    fn matches(&self, origin: &str) -> bool {
+    fn matches(&self, origin: &ApplicationOrigin) -> bool {
         match self {
-            AppClientKey::Cleartext(o) => o == origin,
-            AppClientKey::Hashed { hash, salt } => {
+            AppClientKey::Cleartext(key_origin) => key_origin == origin,
+            AppClientKey::Hashed { hash, salt } => origin.spellings().iter().any(|spelling| {
                 let mut hasher = Sha256::new();
-                hasher.update(origin.as_bytes());
+                hasher.update(spelling.as_bytes());
                 hasher.update(salt.as_bytes());
                 let computed = hex::encode(hasher.finalize());
                 computed.eq_ignore_ascii_case(hash)
-            }
+            }),
+        }
+    }
+
+    /// Do this key and `other_key` designate the same origin, as far as their
+    /// forms let it be known? Two hashed keys with different salts can't be
+    /// compared, and count as distinct.
+    fn designates_same_origin_as(&self, other_key: &AppClientKey) -> bool {
+        use AppClientKey::*;
+        match (self, other_key) {
+            (Cleartext(origin), Cleartext(other_origin)) => origin == other_origin,
+            (Cleartext(origin), hashed_key @ Hashed { .. }) => hashed_key.matches(origin),
+            (hashed_key @ Hashed { .. }, Cleartext(origin)) => hashed_key.matches(origin),
+            (
+                Hashed { hash, salt },
+                Hashed {
+                    hash: other_hash,
+                    salt: other_salt,
+                },
+            ) => hash == other_hash && salt == other_salt,
         }
     }
 }
 
-/// An origin denied under `gate_all_apps` (not listed in `app_clients`).
+/// Why an origin is denied a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Forbidden;
+pub(super) enum Forbidden {
+    /// The origin is not listed in `app_clients` and `gate_all_apps` is set.
+    Unlisted,
+    /// Keys in `app_clients` that match the origin name different client ids.
+    ConflictingClients,
+}
 
 /// Parse the raw `app_clients` map, rejecting (never truncating) a map over
 /// `MAX_APP_CLIENTS` entries or `MAX_APP_CLIENTS_BYTES` — truncation could
-/// silently drop a gated origin into the open fallback.
+/// silently drop a gated origin into the open fallback. For the same reason two
+/// keys designating one origin with different client ids reject the whole map.
+/// A key that is neither a hashed key nor a bare origin designates no origin:
+/// its entry is skipped and the other entries still apply.
 pub(super) fn validate_app_clients(
     entries: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<AppClient>, String> {
@@ -241,12 +273,39 @@ pub(super) fn validate_app_clients(
                 "app_clients client_id exceeds the {MAX_APP_CLIENT_ID_LENGTH}-byte cap"
             ));
         }
+        let Ok(key) = AppClientKey::parse(key) else {
+            continue;
+        };
         app_clients.push(AppClient {
-            key: AppClientKey::parse(key),
+            key,
             client_id: client_id.clone(),
         });
     }
+    check_one_client_per_origin(&app_clients)?;
     Ok(app_clients)
+}
+
+/// Refuse `app_clients` in which two keys designate the same origin with
+/// different client ids, so the client an origin resolves to never depends on
+/// the order the entries are read in. Pairwise over at most `MAX_APP_CLIENTS`
+/// entries.
+fn check_one_client_per_origin(app_clients: &[AppClient]) -> Result<(), String> {
+    let mut remaining_app_clients = app_clients;
+    while let Some((app_client, other_app_clients)) = remaining_app_clients.split_first() {
+        for other_app_client in other_app_clients {
+            if app_client.client_id != other_app_client.client_id
+                && app_client
+                    .key
+                    .designates_same_origin_as(&other_app_client.key)
+            {
+                return Err(
+                    "app_clients lists one origin under two different client ids".to_string(),
+                );
+            }
+        }
+        remaining_app_clients = other_app_clients;
+    }
+    Ok(())
 }
 
 /// The [`REQUESTED_SCOPES`] a provider advertises in `scopes_supported`, each
@@ -267,15 +326,32 @@ pub(super) fn requested_scopes(scopes_supported: Option<Vec<String>>) -> Vec<Str
 impl DiscoveredConfig {
     /// The client id `origin` signs in against: its per-app client if listed in
     /// `app_clients`, else the org's primary client — unless `gate_all_apps`
-    /// denies an unlisted origin (`Forbidden`).
-    pub(super) fn resolve_client_for_origin(&self, origin: &str) -> Result<String, Forbidden> {
+    /// denies an unlisted origin (`Forbidden::Unlisted`). An origin that keys
+    /// matching it list under different client ids is denied whatever
+    /// `gate_all_apps` says (`Forbidden::ConflictingClients`): hashed keys
+    /// with different salts, or hashed from different gateway spellings, can't be
+    /// compared when the map is validated, only when an origin matches them.
+    pub(super) fn resolve_client_for_origin(
+        &self,
+        origin: &ApplicationOrigin,
+    ) -> Result<String, Forbidden> {
+        let mut listed_client_id: Option<&String> = None;
         for app in &self.app_clients {
-            if app.key.matches(origin) {
-                return Ok(app.client_id.clone());
+            if !app.key.matches(origin) {
+                continue;
+            }
+            match listed_client_id {
+                Some(client_id) if *client_id != app.client_id => {
+                    return Err(Forbidden::ConflictingClients)
+                }
+                _ => listed_client_id = Some(&app.client_id),
             }
         }
+        if let Some(client_id) = listed_client_id {
+            return Ok(client_id.clone());
+        }
         if self.gate_all_apps {
-            Err(Forbidden)
+            Err(Forbidden::Unlisted)
         } else {
             Ok(self.client_id.clone())
         }
@@ -907,6 +983,10 @@ mod tests {
         pub(super) static TEST_JWKS: RefCell<HashMap<String, Vec<Jwk>>> = RefCell::new(HashMap::new());
     }
 
+    fn application_origin(origin: &str) -> ApplicationOrigin {
+        ApplicationOrigin::try_from(origin).expect("a bare origin")
+    }
+
     fn reset() {
         set_test_now(1_700_000_000);
         TEST_ALLOW_INSECURE.with_borrow_mut(|b| *b = false);
@@ -1179,22 +1259,22 @@ mod tests {
         let discovery_config = DiscoveredConfig {
             app_clients: vec![
                 AppClient {
-                    key: AppClientKey::Cleartext("https://payroll.com".to_string()),
+                    key: AppClientKey::Cleartext(application_origin("https://payroll.com")),
                     client_id: "0oaPAYROLL".to_string(),
                 },
                 AppClient {
-                    key: AppClientKey::Cleartext("https://admin.internal.app".to_string()),
+                    key: AppClientKey::Cleartext(application_origin("https://admin.internal.app")),
                     client_id: "0oaADMIN".to_string(),
                 },
             ],
             ..sample_config()
         };
         assert_eq!(
-            discovery_config.resolve_client_for_origin("https://payroll.com"),
+            discovery_config.resolve_client_for_origin(&application_origin("https://payroll.com")),
             Ok("0oaPAYROLL".to_string())
         );
         assert_eq!(
-            discovery_config.resolve_client_for_origin("https://public.app"),
+            discovery_config.resolve_client_for_origin(&application_origin("https://public.app")),
             Ok("client-123".to_string())
         );
     }
@@ -1218,11 +1298,11 @@ mod tests {
             ..sample_config()
         };
         assert_eq!(
-            discovery_config.resolve_client_for_origin(origin),
+            discovery_config.resolve_client_for_origin(&application_origin(origin)),
             Ok("0oaCHAT".to_string())
         );
         assert_eq!(
-            discovery_config.resolve_client_for_origin("https://evil.app"),
+            discovery_config.resolve_client_for_origin(&application_origin("https://unlisted.app")),
             Ok("client-123".to_string())
         );
     }
@@ -1231,19 +1311,19 @@ mod tests {
     fn gate_all_apps_default_deny() {
         let discovery_config = DiscoveredConfig {
             app_clients: vec![AppClient {
-                key: AppClientKey::Cleartext("https://payroll.com".to_string()),
+                key: AppClientKey::Cleartext(application_origin("https://payroll.com")),
                 client_id: "0oaPAYROLL".to_string(),
             }],
             gate_all_apps: true,
             ..sample_config()
         };
         assert_eq!(
-            discovery_config.resolve_client_for_origin("https://payroll.com"),
+            discovery_config.resolve_client_for_origin(&application_origin("https://payroll.com")),
             Ok("0oaPAYROLL".to_string())
         );
         assert_eq!(
-            discovery_config.resolve_client_for_origin("https://public.app"),
-            Err(Forbidden)
+            discovery_config.resolve_client_for_origin(&application_origin("https://public.app")),
+            Err(Forbidden::Unlisted)
         );
     }
 
@@ -1284,14 +1364,19 @@ mod tests {
     #[test]
     fn app_clients_over_long_key_rejected() {
         let mut entries = std::collections::HashMap::new();
+        let hashed_key_of_length =
+            |length: usize| format!("{}:{}", "a".repeat(64), "b".repeat(length - 65));
         entries.insert(
-            "a".repeat(MAX_APP_CLIENT_KEY_LENGTH + 1),
+            hashed_key_of_length(MAX_APP_CLIENT_KEY_LENGTH + 1),
             "client".to_string(),
         );
         assert!(validate_app_clients(&entries).is_err());
 
         entries.clear();
-        entries.insert("a".repeat(MAX_APP_CLIENT_KEY_LENGTH), "client".to_string());
+        entries.insert(
+            hashed_key_of_length(MAX_APP_CLIENT_KEY_LENGTH),
+            "client".to_string(),
+        );
         assert!(validate_app_clients(&entries).is_ok());
     }
 
@@ -1299,7 +1384,11 @@ mod tests {
     fn app_clients_over_byte_budget_rejected() {
         // Entries at both per-field maximums: 510 bytes each.
         let entry = |i: usize| {
-            let key = format!("{i:03}{}", "k".repeat(MAX_APP_CLIENT_KEY_LENGTH - 3));
+            let key = format!(
+                "{i:03}{}:{}",
+                "a".repeat(61),
+                "b".repeat(MAX_APP_CLIENT_KEY_LENGTH - 65)
+            );
             (key, "c".repeat(MAX_APP_CLIENT_ID_LENGTH))
         };
         let fitting =
@@ -1366,14 +1455,263 @@ mod tests {
     fn app_client_key_parse_distinguishes_cleartext_from_hashed() {
         assert_eq!(
             AppClientKey::parse("https://payroll.com"),
-            AppClientKey::Cleartext("https://payroll.com".to_string())
+            Ok(AppClientKey::Cleartext(application_origin(
+                "https://payroll.com"
+            )))
         );
         assert_eq!(
             AppClientKey::parse("b5d4045c:9f3a7c2e"),
-            AppClientKey::Hashed {
+            Ok(AppClientKey::Hashed {
                 hash: "b5d4045c".to_string(),
                 salt: "9f3a7c2e".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn app_client_key_parse_folds_a_gateway_origin() {
+        assert_eq!(
+            AppClientKey::parse("https://payroll.icp0.io"),
+            Ok(AppClientKey::Cleartext(application_origin(
+                "https://payroll.ic0.app"
+            )))
+        );
+    }
+
+    #[test]
+    fn app_client_key_parse_refuses_a_key_that_is_not_a_bare_origin() {
+        for key in [
+            "payroll.com",
+            "https://payroll.com/",
+            "https://PAYROLL.com",
+            "https://payroll.com:443",
+        ] {
+            assert!(AppClientKey::parse(key).is_err(), "{key} should be refused");
+        }
+    }
+
+    #[test]
+    fn app_clients_skip_a_key_that_is_not_a_bare_origin() {
+        for malformed_key in [
+            "payroll.com",
+            "https://payroll.com/",
+            "https://PAYROLL.com",
+            "https://payroll.com:443",
+        ] {
+            let entries = HashMap::from([
+                (malformed_key.to_string(), "0oaMALFORMED".to_string()),
+                ("https://admin.ic0.app".to_string(), "0oaADMIN".to_string()),
+            ]);
+            let discovery_config = DiscoveredConfig {
+                app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+                gate_all_apps: true,
+                ..sample_config()
+            };
+            assert_eq!(
+                discovery_config.app_clients,
+                vec![AppClient {
+                    key: AppClientKey::Cleartext(application_origin("https://admin.ic0.app")),
+                    client_id: "0oaADMIN".to_string(),
+                }],
+                "{malformed_key}"
+            );
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://admin.icp0.io")),
+                Ok("0oaADMIN".to_string()),
+                "{malformed_key}"
+            );
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://payroll.com")),
+                Err(Forbidden::Unlisted),
+                "{malformed_key}"
+            );
+        }
+    }
+
+    fn hashed_key(origin: &str, salt: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(origin.as_bytes());
+        hasher.update(salt.as_bytes());
+        format!("{}:{salt}", hex::encode(hasher.finalize()))
+    }
+
+    #[test]
+    fn app_clients_naming_one_origin_twice_with_different_clients_are_refused() {
+        for second_key in [
+            "https://payroll.icp0.io".to_string(),
+            "https://payroll.icp.net".to_string(),
+            hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+            hashed_key("https://payroll.icp0.io", "9f3a7c2e"),
+            hashed_key("https://payroll.icp.net", "9f3a7c2e"),
+        ] {
+            let entries = HashMap::from([
+                ("https://payroll.ic0.app".to_string(), "0oaONE".to_string()),
+                (second_key.clone(), "0oaTWO".to_string()),
+            ]);
+            assert!(
+                validate_app_clients(&entries).is_err(),
+                "{second_key} should conflict"
+            );
+        }
+        let hashed_entries = HashMap::from([
+            (
+                hashed_key("https://payroll.com", "ab"),
+                "0oaONE".to_string(),
+            ),
+            (
+                hashed_key("https://payroll.com", "ab").replacen('a', "A", 1),
+                "0oaTWO".to_string(),
+            ),
+        ]);
+        assert!(validate_app_clients(&hashed_entries).is_err());
+    }
+
+    #[test]
+    fn app_clients_naming_one_origin_twice_with_one_client_are_accepted() {
+        let entries = HashMap::from([
+            ("https://payroll.ic0.app".to_string(), "0oaONE".to_string()),
+            ("https://payroll.icp0.io".to_string(), "0oaONE".to_string()),
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                "0oaONE".to_string(),
+            ),
+            ("https://other.ic0.app".to_string(), "0oaTWO".to_string()),
+        ]);
+        assert_eq!(
+            validate_app_clients(&entries).map(|clients| clients.len()),
+            Ok(4)
+        );
+    }
+
+    #[test]
+    fn an_origin_matched_by_hashed_keys_with_different_clients_is_denied() {
+        let conflicting_key_pairs = [
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                hashed_key("https://payroll.ic0.app", "1b2c3d4e"),
+            ),
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                hashed_key("https://payroll.icp0.io", "9f3a7c2e"),
+            ),
+        ];
+        let app_client = |key: &str, client_id: &str| AppClient {
+            key: AppClientKey::parse(key).expect("a hashed key"),
+            client_id: client_id.to_string(),
+        };
+        for (first_key, second_key) in conflicting_key_pairs {
+            let entries = HashMap::from([
+                (first_key.clone(), "0oaONE".to_string()),
+                (second_key.clone(), "0oaTWO".to_string()),
+            ]);
+            assert!(
+                validate_app_clients(&entries).is_ok(),
+                "{first_key} and {second_key} can't be compared until an origin matches them"
+            );
+            let first_app_client = app_client(&first_key, "0oaONE");
+            let second_app_client = app_client(&second_key, "0oaTWO");
+            for app_clients in [
+                vec![first_app_client.clone(), second_app_client.clone()],
+                vec![second_app_client, first_app_client],
+            ] {
+                let discovery_config = DiscoveredConfig {
+                    app_clients,
+                    ..sample_config()
+                };
+                for origin in ["https://payroll.ic0.app", "https://payroll.icp0.io"] {
+                    assert_eq!(
+                        discovery_config.resolve_client_for_origin(&application_origin(origin)),
+                        Err(Forbidden::ConflictingClients),
+                        "{first_key} and {second_key} at {origin}"
+                    );
+                }
+                assert_eq!(
+                    discovery_config
+                        .resolve_client_for_origin(&application_origin("https://public.app")),
+                    Ok("client-123".to_string())
+                );
             }
+        }
+    }
+
+    #[test]
+    fn an_origin_matched_by_hashed_keys_with_one_client_resolves_to_it() {
+        let entries = HashMap::from([
+            (
+                hashed_key("https://payroll.ic0.app", "9f3a7c2e"),
+                "0oaONE".to_string(),
+            ),
+            (
+                hashed_key("https://payroll.icp0.io", "1b2c3d4e"),
+                "0oaONE".to_string(),
+            ),
+        ]);
+        let discovery_config = DiscoveredConfig {
+            app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+            ..sample_config()
+        };
+        assert_eq!(
+            discovery_config
+                .resolve_client_for_origin(&application_origin("https://payroll.icp0.io")),
+            Ok("0oaONE".to_string())
+        );
+    }
+
+    const GATEWAY_SPELLINGS: [&str; 3] = [
+        "https://payroll.ic0.app",
+        "https://payroll.icp0.io",
+        "https://payroll.icp.net",
+    ];
+
+    #[test]
+    fn app_client_hashed_key_matches_under_every_gateway_spelling() {
+        for hashed_spelling in GATEWAY_SPELLINGS {
+            let entries = HashMap::from([(
+                hashed_key(hashed_spelling, "9f3a7c2e"),
+                "0oaPAYROLL".to_string(),
+            )]);
+            let discovery_config = DiscoveredConfig {
+                app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+                gate_all_apps: true,
+                ..sample_config()
+            };
+            for origin in GATEWAY_SPELLINGS {
+                assert_eq!(
+                    discovery_config.resolve_client_for_origin(&application_origin(origin)),
+                    Ok("0oaPAYROLL".to_string()),
+                    "key hashed from {hashed_spelling}, request at {origin}"
+                );
+            }
+            assert_eq!(
+                discovery_config
+                    .resolve_client_for_origin(&application_origin("https://other.ic0.app")),
+                Err(Forbidden::Unlisted),
+                "key hashed from {hashed_spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_client_hashed_key_of_a_custom_domain_matches_that_domain_alone() {
+        let entries = HashMap::from([(
+            hashed_key("https://payroll.com", "9f3a7c2e"),
+            "0oaPAYROLL".to_string(),
+        )]);
+        let discovery_config = DiscoveredConfig {
+            app_clients: validate_app_clients(&entries).expect("valid app_clients"),
+            gate_all_apps: true,
+            ..sample_config()
+        };
+        assert_eq!(
+            discovery_config.resolve_client_for_origin(&application_origin("https://payroll.com")),
+            Ok("0oaPAYROLL".to_string())
+        );
+        assert_eq!(
+            discovery_config
+                .resolve_client_for_origin(&application_origin("https://payroll.ic0.app")),
+            Err(Forbidden::Unlisted)
         );
     }
 

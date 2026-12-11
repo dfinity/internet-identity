@@ -24,6 +24,24 @@ impl ApplicationOrigin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Every spelling that folds onto this origin: one per gateway domain for a gateway
+    /// origin, this origin alone for any other.
+    pub fn spellings(&self) -> Vec<String> {
+        let origin = self.as_str();
+        let Some(subdomain) = origin.strip_prefix("https://").and_then(|rest| {
+            GATEWAY_DOMAINS
+                .iter()
+                .find_map(|domain| rest.strip_suffix(&format!(".{domain}")))
+        }) else {
+            return vec![origin.to_string()];
+        };
+        GATEWAY_DOMAINS
+            .iter()
+            .map(|domain| format!("https://{subdomain}.{domain}"))
+            .filter(|spelling| remap_to_legacy_domain(spelling) == origin)
+            .collect()
+    }
 }
 
 impl fmt::Display for ApplicationOrigin {
@@ -50,8 +68,22 @@ impl TryFrom<&str> for ApplicationOrigin {
         // One comparison against the browser's own serialization, so credentials, path,
         // query, fragment, trailing slash, an explicit default port and uppercase host
         // all fail here. The scheme is not restricted: an origin this canister already
-        // signs in at is one it can be asked about.
-        if url.origin().ascii_serialization() != origin {
+        // signs in at is one it can be asked about. The url crate gives a Chrome
+        // extension an opaque origin, so its serialization is built from the extension
+        // id the way Chrome writes it: lowercase, with no port.
+        let browser_serialization = if url.scheme() == CHROME_EXTENSION_SCHEME {
+            url.host_str()
+                .filter(|extension_id| {
+                    !extension_id.is_empty()
+                        && extension_id.chars().all(|character| {
+                            character.is_ascii_lowercase() || character.is_ascii_digit()
+                        })
+                })
+                .map(|extension_id| format!("{CHROME_EXTENSION_SCHEME}://{extension_id}"))
+        } else {
+            Some(url.origin().ascii_serialization())
+        };
+        if browser_serialization.as_deref() != Some(origin) {
             return Err("origin must be a bare scheme://host[:port]".to_string());
         }
         Ok(Self(remap_to_legacy_domain(origin)))
@@ -76,6 +108,10 @@ impl OriginSha256 {
         &self.0
     }
 }
+
+/// The scheme of a Chrome extension's origin, `chrome-extension://<extension id>`, which
+/// II signs in at like any web origin.
+const CHROME_EXTENSION_SCHEME: &str = "chrome-extension";
 
 /// The canister gateway domains an origin may name.
 const GATEWAY_DOMAINS: &[&str] = &["ic0.app", "icp0.io", "icp.net"];
@@ -256,6 +292,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn accepts_a_chrome_extension_origin() {
+        assert_eq!(
+            parsed("chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
+            Ok("chrome-extension://abcdefghijklmnopabcdefghijklmnop".into())
+        );
+    }
+
+    #[test]
+    fn rejects_a_chrome_extension_origin_chrome_never_serializes() {
+        for spelling in [
+            "chrome-extension://",
+            "chrome-extension://abcdefghijklmnop/",
+            "chrome-extension://abcdefghijklmnop/index.html",
+            "chrome-extension://abcdefghijklmnop?q=1",
+            "chrome-extension://abcdefghijklmnop#f",
+            "chrome-extension://abcdefghijklmnop:8080",
+            "chrome-extension://user@abcdefghijklmnop",
+            "chrome-extension://ABCDEFGHIJKLMNOP",
+            "chrome-extension://abc%64efghijklmnop",
+            "chrome-extension:abcdefghijklmnop",
+            "moz-extension://abcdefghijklmnop",
+        ] {
+            assert!(parsed(spelling).is_err(), "{spelling} should be refused");
+        }
+    }
+
     /// A site that is not on a canister gateway is left exactly as it was.
     #[test]
     fn an_origin_off_the_gateways_is_left_alone() {
@@ -270,6 +333,50 @@ mod tests {
         state::persistent_state_mut(|s| {
             s.notifications_allow_insecure_sender_list = Some(allow);
         });
+    }
+
+    fn spellings(origin: &str) -> Vec<String> {
+        ApplicationOrigin::try_from(origin)
+            .expect("a bare origin")
+            .spellings()
+    }
+
+    #[test]
+    fn a_gateway_origin_is_spelled_on_every_gateway_domain() {
+        for origin in [
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.icp0.io",
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+        ] {
+            assert_eq!(
+                spellings(origin),
+                [
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.icp0.io",
+                    "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+                ],
+                "{origin}"
+            );
+        }
+        assert_eq!(
+            spellings("https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp0.io"),
+            [
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.ic0.app",
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp0.io",
+                "https://vt36r-2qaaa-aaaad-aad5a-cai.raw.icp.net",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_origin_that_is_no_gateway_origin_has_one_spelling() {
+        for origin in [
+            "https://app.example",
+            "https://ic0.app",
+            "http://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+        ] {
+            assert_eq!(spellings(origin), [origin], "{origin}");
+        }
     }
 
     fn fetchable(origin: &str) -> Result<String, String> {

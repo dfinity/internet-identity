@@ -22,6 +22,7 @@
 //! the victim's anchor. A foreign domain matches nothing and fails safe.
 
 use super::{sso, verify, Cached, Domain, OpenIDJWTVerificationError, OpenIdCredential};
+use crate::origin::ApplicationOrigin;
 use crate::state;
 use internet_identity_interface::internet_identity::types::openid::OpenIdDelegationError;
 use internet_identity_interface::internet_identity::types::{AnchorNumber, IdRegFinishError};
@@ -56,7 +57,7 @@ pub fn verify_sso_jwt(
     jwt: &str,
     salt: &[u8; 32],
     discovery_domain: &Domain,
-    origin: &str,
+    origin: &ApplicationOrigin,
 ) -> Result<Cached<VerifiedSsoLogin>, OpenIDJWTVerificationError> {
     let discovery_config = match sso::peek_discovery(discovery_domain) {
         Cached::Pending => return Ok(Cached::Pending),
@@ -65,11 +66,7 @@ pub fn verify_sso_jwt(
 
     let expected_client = discovery_config
         .resolve_client_for_origin(origin)
-        .map_err(|_| {
-            OpenIDJWTVerificationError::GenericError(format!(
-                "origin '{origin}' is denied for domain '{discovery_domain}' (gate_all_apps)"
-            ))
-        })?;
+        .map_err(|forbidden| denied_origin_error(&forbidden, origin, discovery_domain))?;
 
     let keys = match sso::read_jwks(&discovery_config.jwks_uri) {
         Cached::Pending => return Ok(Cached::Pending),
@@ -98,6 +95,21 @@ pub fn verify_sso_jwt(
         stable_identifier_claim: discovery_config.stable_identifier_claim,
         session_max_age_ns: discovery_config.session_max_age_ns,
     }))
+}
+
+fn denied_origin_error(
+    forbidden: &sso::Forbidden,
+    origin: &ApplicationOrigin,
+    discovery_domain: &Domain,
+) -> OpenIDJWTVerificationError {
+    use sso::Forbidden::*;
+    let reason = match forbidden {
+        Unlisted => "it is not listed in app_clients and gate_all_apps is set",
+        ConflictingClients => "app_clients lists it under different client ids",
+    };
+    OpenIDJWTVerificationError::GenericError(format!(
+        "origin '{origin}' is denied for domain '{discovery_domain}': {reason}"
+    ))
 }
 
 pub struct SsoResolvedIdentity {
@@ -239,7 +251,7 @@ pub fn verify_sso_for_registration(
     jwt: &str,
     salt: &[u8; 32],
     discovery_domain: &Domain,
-    origin: &str,
+    origin: &ApplicationOrigin,
 ) -> Result<Cached<OpenIdCredential>, IdRegFinishError> {
     let verification_outcome = match verify_sso_jwt(jwt, salt, discovery_domain, origin) {
         Ok(Cached::Pending) => return Ok(Cached::Pending),
@@ -267,6 +279,10 @@ mod tests {
     const PER_APP_CLIENT: &str = "0oaPAYROLL";
     const GATED_ORIGIN: &str = "https://payroll.com";
 
+    fn application_origin(origin: &str) -> ApplicationOrigin {
+        ApplicationOrigin::try_from(origin).expect("a bare origin")
+    }
+
     /// Discovery config whose II client is `TEST_AUD`, matching `VALID_JWT`'s `aud`.
     fn sso_gate_config(
         app_clients: Vec<sso::AppClient>,
@@ -293,7 +309,7 @@ mod tests {
             VALID_JWT,
             &test_salt(),
             &Domain::try_from(SSO_DOMAIN).unwrap(),
-            "https://public.app",
+            &application_origin("https://public.app"),
         ) {
             Ok(Cached::Ready(v)) => {
                 assert_eq!(v.credential.aud, TEST_AUD);
@@ -310,7 +326,7 @@ mod tests {
     #[test]
     fn sso_gate_refuses_token_minted_for_another_app() {
         let app_clients = vec![sso::AppClient {
-            key: sso::AppClientKey::Cleartext(GATED_ORIGIN.to_string()),
+            key: sso::AppClientKey::Cleartext(application_origin(GATED_ORIGIN)),
             client_id: PER_APP_CLIENT.to_string(),
         }];
         sso::test_setup_discovery(
@@ -322,7 +338,7 @@ mod tests {
             VALID_JWT,
             &test_salt(),
             &Domain::try_from(SSO_DOMAIN).unwrap(),
-            GATED_ORIGIN
+            &application_origin(GATED_ORIGIN)
         )
         .is_err());
     }
@@ -334,7 +350,7 @@ mod tests {
             VALID_JWT,
             &test_salt(),
             &Domain::try_from(SSO_DOMAIN).unwrap(),
-            "https://unlisted.app"
+            &application_origin("https://unlisted.app")
         )
         .is_err());
     }
