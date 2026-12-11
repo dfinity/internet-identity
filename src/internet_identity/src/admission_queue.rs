@@ -594,17 +594,20 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         while num_offered < max_offered {
             use PassDecision::*;
 
+            if passed_over_senders.len() >= self.senders.len() {
+                break;
+            }
             let Some(sender) = self.next_sender_in_rotation() else {
                 break;
             };
+            if passed_over_senders.contains(&sender) {
+                continue;
+            }
             let skipped_keys = skipped_keys_by_sender.entry(sender.clone()).or_default();
             let Some((priority, entry)) = self.next_live_entry(&sender, skipped_keys, now_ns)
             else {
                 if self.senders.contains_key(&sender) {
                     passed_over_senders.insert(sender);
-                }
-                if passed_over_senders.len() >= self.senders.len() {
-                    break;
                 }
                 continue;
             };
@@ -2055,6 +2058,34 @@ mod tests {
         assert_eq!(keys, vec![(1, 1), (2, 1), (3, 1), (3, 2), (3, 3), (3, 4)]);
         assert_eq!(backlog.stored_total, 4);
         assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_senders_lane_order_does_not_depend_on_how_long_a_pass_passed_it_over() {
+        let next_pass_keys = |num_ready: u8| {
+            let mut backlog = TestQueue::new(
+                QueueConfig {
+                    max_entries: 30,
+                    max_entries_per_sender: 30,
+                    ..config()
+                },
+                0,
+            );
+            backlog.admit(1, vec![in_lane(1, 1, 0), in_lane(1, 2, 1)], 1);
+            admit_each(
+                &mut backlog,
+                2,
+                (1..=num_ready).map(|id| item(2, id)).collect(),
+                1,
+            );
+            keys_offered(&mut backlog, 30, 10, |(group, _)| match group {
+                1 => PassDecision::Skip,
+                _ => PassDecision::Take,
+            });
+            keys_offered(&mut backlog, 30, 20, |_| PassDecision::Take)
+        };
+
+        assert_eq!(next_pass_keys(4), next_pass_keys(5));
     }
 
     #[test]
