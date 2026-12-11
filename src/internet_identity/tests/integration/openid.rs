@@ -3189,22 +3189,24 @@ const FIRST_SSO_SUB: &str = "first-sso-account";
 /// The `sub` of another account at the same SSO provider.
 const SECOND_SSO_SUB: &str = "second-sso-account";
 
-/// A synthetic SSO JWT for `sub`, bound to `salt` and `principal`, issued by
-/// the IdP that [`sso_http_responses`] discovers for `SSO_CLIENT_ID`, plus the
-/// discovery and JWKS responses on `domain` that verify it.
+/// A synthetic SSO JWT for `sub` with audience `client_id`, bound to `salt`
+/// and `principal` and issued at `now_millis`, plus the discovery and JWKS
+/// responses on `domain` that verify it, with `domain` publishing `client_id`.
 fn sso_account_jwt(
     sub: &str,
     salt: &[u8; 32],
     principal: &Principal,
     domain: &str,
+    client_id: &str,
+    now_millis: u64,
 ) -> (String, Vec<(String, String)>) {
-    let iat_secs = SSO_ACCOUNT_TEST_TIME_MILLIS / 1_000 - 300;
+    let iat_secs = now_millis / 1_000 - 300;
     let (jwt, jwks_json) =
         crate::attributes::build_fake_google_jwt_and_jwks(crate::attributes::FakeJwtInput {
             salt,
             principal,
             issuer: "https://accounts.google.com",
-            aud: SSO_CLIENT_ID,
+            aud: client_id,
             sub,
             email: &format!("{sub}@{domain}"),
             name: sub,
@@ -3213,7 +3215,7 @@ fn sso_account_jwt(
             exp_secs: iat_secs + 3_600,
             extra_claims: &[],
         });
-    let mut responses = sso_http_responses();
+    let mut responses = sso_responses_with_hop1(client_id, "Example");
     responses[0].0 = format!("https://{domain}/.well-known/ii-openid-configuration");
     responses[2].1 = jwks_json;
     (jwt, responses)
@@ -3245,9 +3247,23 @@ impl SsoTestIdentity {
         }
     }
 
-    /// Links the SSO account `sub` through the discovery domain `domain`.
-    fn add_sso_account(&self, sub: &str, domain: &str) -> Result<(), OpenIdCredentialAddError> {
-        let (jwt, responses) = sso_account_jwt(sub, &self.salt, &self.principal, domain);
+    /// Links the SSO account `sub` through the discovery domain `domain`,
+    /// which publishes `client_id`, with a JWT issued at the current time.
+    fn add_sso_account(
+        &self,
+        sub: &str,
+        domain: &str,
+        client_id: &str,
+    ) -> Result<(), OpenIdCredentialAddError> {
+        let now_millis = time(&self.env) / 1_000_000;
+        let (jwt, responses) = sso_account_jwt(
+            sub,
+            &self.salt,
+            &self.principal,
+            domain,
+            client_id,
+            now_millis,
+        );
         drive_sso_until_ready(&self.env, &responses, || {
             api::openid_credential_add_with_discovery(
                 &self.env,
@@ -3285,10 +3301,10 @@ impl SsoTestIdentity {
 fn sso_credential_add_refuses_second_account_on_same_domain() {
     let identity = SsoTestIdentity::new();
     identity
-        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN)
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
         .expect("first SSO account add failed");
 
-    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN);
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
 
     assert!(
         matches!(
@@ -3304,16 +3320,52 @@ fn sso_credential_add_refuses_second_account_on_same_domain() {
     );
 }
 
+/// The client ID a discovery domain publishes once it moves its sign-in to
+/// another app registration at its identity provider.
+const CHANGED_SSO_CLIENT_ID: &str = "changed-sso-client.apps.googleusercontent.com";
+
+/// How far to move the clock so the canister holds no cached discovery or JWKS
+/// result for a domain: past discovery freshness (1 hour) plus its stale window
+/// (7 days).
+const SSO_CACHE_EXPIRY: Duration = Duration::from_secs(8 * 24 * 60 * 60);
+
+/// The one-account-per-domain rule follows the domain, not the provider
+/// configuration: after the domain publishes another client ID, an account
+/// verified under that client ID is still refused while the first is linked.
+#[test]
+fn sso_credential_add_refuses_second_account_after_domain_changes_client_id() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+    identity.env.advance_time(SSO_CACHE_EXPIRY);
+
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, CHANGED_SSO_CLIENT_ID);
+
+    assert!(
+        matches!(
+            &result,
+            Err(OpenIdCredentialAddError::InternalCanisterError(message))
+                if message.contains("already linked")
+        ),
+        "expected the account under {CHANGED_SSO_CLIENT_ID} on {SSO_DOMAIN} to be refused, got {result:?}"
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
+
 /// Accounts at different SSO discovery domains link side by side.
 #[test]
 fn sso_credential_add_accepts_second_account_on_other_domain() {
     let identity = SsoTestIdentity::new();
     identity
-        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN)
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
         .expect("first SSO account add failed");
 
     identity
-        .add_sso_account(SECOND_SSO_SUB, OTHER_SSO_DOMAIN)
+        .add_sso_account(SECOND_SSO_SUB, OTHER_SSO_DOMAIN, SSO_CLIENT_ID)
         .expect("SSO account add on another domain failed");
 
     assert_eq!(
@@ -3334,10 +3386,10 @@ fn sso_credential_add_accepts_second_account_on_other_domain() {
 fn sso_credential_add_of_linked_account_reports_already_registered() {
     let identity = SsoTestIdentity::new();
     identity
-        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN)
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
         .expect("first SSO account add failed");
 
-    let result = identity.add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN);
+    let result = identity.add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
 
     assert_eq!(
         result,
