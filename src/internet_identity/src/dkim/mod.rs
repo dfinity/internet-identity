@@ -76,7 +76,7 @@ pub use verify::verify as verify_dkim;
 // `crate::email_recovery::submit_leaf` admits the DKIM TXT and
 // finishes the signature check).
 #[allow(unused_imports)]
-pub(crate) use canonicalize::relaxed_body;
+pub(crate) use canonicalize::{relaxed_body, relaxed_header_value};
 #[allow(unused_imports)]
 pub(crate) use dns_record::{parse_dkim_txt, DkimDnsRecord, KeyType};
 #[allow(unused_imports)]
