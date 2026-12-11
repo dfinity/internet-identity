@@ -2519,18 +2519,29 @@ mod sso_gating {
         jwt: &str,
         origin: &str,
     ) -> Result<u64, IdRegFinishError> {
-        let start = identity_registration_start(env, canister_id, test_principal())
+        register_via_sso_gate_as(env, canister_id, test_principal(), jwt, origin)
+    }
+
+    /// [`register_via_sso_gate`] as `sender`; `jwt`'s nonce must bind `sender`.
+    fn register_via_sso_gate_as(
+        env: &PocketIc,
+        canister_id: Principal,
+        sender: Principal,
+        jwt: &str,
+        origin: &str,
+    ) -> Result<u64, IdRegFinishError> {
+        let start = identity_registration_start(env, canister_id, sender)
             .expect("API call failed")
             .expect("registration start failed");
         if let RegistrationFlowNextStep::CheckCaptcha { .. } = start.next_step {
-            check_captcha(env, canister_id, test_principal(), "a".to_string())
+            check_captcha(env, canister_id, sender, "a".to_string())
                 .expect("API call failed")
                 .expect("check_captcha failed");
         }
         openid_identity_registration_finish(
             env,
             canister_id,
-            test_principal(),
+            sender,
             &OpenIDRegFinishArg {
                 jwt: jwt.to_owned(),
                 salt: test_salt(),
@@ -3230,6 +3241,20 @@ mod sso_gating {
         })
     }
 
+    /// Register at `origin` with a token for `aud` and a `sub` no identity is
+    /// registered under, in a registration flow of its own: a failed registration
+    /// leaves its sender's flow in progress, so each attempt gets its own sender.
+    fn register_unregistered_sub_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        aud: &str,
+        origin: &str,
+    ) -> Result<u64, IdRegFinishError> {
+        let sender = Principal::self_authenticating(format!("{aud} at {origin}"));
+        let (jwt, _) = token_for(&sender, aud, UNREGISTERED_SUB, &[]);
+        register_via_sso_gate_as(env, canister_id, sender, &jwt, origin)
+    }
+
     /// Query `sso_get_delegation` for `jwt` at `origin`, for the delegation `prepared`.
     fn sso_get_delegation_at(
         env: &PocketIc,
@@ -3280,8 +3305,6 @@ mod sso_gating {
             let identity_number =
                 register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
             let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
-            let (unregistered_per_app_jwt, _) = token(PER_APP_CLIENT, UNREGISTERED_SUB, &[]);
-            let (unregistered_ii_client_jwt, _) = token(II_CLIENT, UNREGISTERED_SUB, &[]);
 
             for origin in GATEWAY_ORIGIN_SPELLINGS {
                 let status = api::get_sso_discovery_for_origin(
@@ -3342,7 +3365,7 @@ mod sso_gating {
                 // A gated token can't register on its own, so passing the gate
                 // shows as `SsoNormalLoginRequired`.
                 let per_app_registration =
-                    register_via_sso_gate(&env, canister_id, &unregistered_per_app_jwt, origin);
+                    register_unregistered_sub_at(&env, canister_id, PER_APP_CLIENT, origin);
                 assert!(
                     matches!(
                         per_app_registration,
@@ -3351,7 +3374,7 @@ mod sso_gating {
                     "{listed_key} at {origin}: a per-app registration must pass the gate, got {per_app_registration:?}"
                 );
                 let ii_client_registration =
-                    register_via_sso_gate(&env, canister_id, &unregistered_ii_client_jwt, origin);
+                    register_unregistered_sub_at(&env, canister_id, II_CLIENT, origin);
                 assert!(
                     matches!(
                         ii_client_registration,
@@ -3434,8 +3457,6 @@ mod sso_gating {
         let responses = responses(well_known(&app_clients, false, "sub"), jwks);
         register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
         let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
-        let (unregistered_per_app_jwt, _) = token(PER_APP_CLIENT, UNREGISTERED_SUB, &[]);
-        let (unregistered_ii_client_jwt, _) = token(II_CLIENT, UNREGISTERED_SUB, &[]);
 
         let prepared =
             sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, BARE_ORIGIN)
@@ -3447,7 +3468,7 @@ mod sso_gating {
             "the per-app token gets its delegation at the bare origin, got {bare_delegation:?}"
         );
         let bare_registration =
-            register_via_sso_gate(&env, canister_id, &unregistered_per_app_jwt, BARE_ORIGIN);
+            register_unregistered_sub_at(&env, canister_id, PER_APP_CLIENT, BARE_ORIGIN);
         assert!(
             matches!(
                 bare_registration,
@@ -3482,8 +3503,8 @@ mod sso_gating {
                     "{origin}: expected no delegation, got {delegation:?}"
                 );
             }
-            for jwt in [&unregistered_per_app_jwt, &unregistered_ii_client_jwt] {
-                let registration = register_via_sso_gate(&env, canister_id, jwt, origin);
+            for aud in [PER_APP_CLIENT, II_CLIENT] {
+                let registration = register_unregistered_sub_at(&env, canister_id, aud, origin);
                 assert!(
                     matches!(registration, Err(IdRegFinishError::InvalidAuthnMethod(_))),
                     "{origin}: expected a refused registration, got {registration:?}"
