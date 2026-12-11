@@ -183,7 +183,7 @@ const throwIfAborted = (signal?: AbortSignal): void => {
  * Resolve at `wakeAtMillis` (a `Date.now()` value), at once when that time has
  * passed, early when `signal` aborts, so an aborted lookup makes no further
  * canister call, and early when `call` settles, whether it resolves or
- * rejects.
+ * rejects. A rejection of `call` is always handled, also after this resolved.
  */
 const waitUntil = (
   wakeAtMillis: number,
@@ -193,6 +193,7 @@ const waitUntil = (
   new Promise((resolve) => {
     const delayMillis = wakeAtMillis - Date.now();
     if (delayMillis <= 0 || signal?.aborted === true) {
+      call?.catch(() => undefined);
       resolve();
       return;
     }
@@ -213,21 +214,23 @@ const waitUntil = (
  * 1. Call `discover_sso` (update), which starts the fetch when none is
  *    running and refreshes a stale cached result and the domain's keys, and
  *    wait for its response until `LOOKUP_BUDGET_MILLIS` from the lookup's
- *    start at most. After `MAX_DISCOVER_SSO_CALLS` calls, this step is
- *    skipped.
- * 2. Read the status with `get_sso_discovery_status` (query). `Resolved` ends
- *    the lookup with the configuration. `Pending` waits 1, 2, …, 6 seconds
- *    (growing with each `discover_sso` call made), then goes back to step 1.
- *    `Failed` waits until its `retry_after`, then goes back to step 1.
+ *    start at most. After `MAX_DISCOVER_SSO_CALLS` calls, or once that
+ *    budget has passed, this step is skipped.
+ * 2. Read the status with `get_sso_discovery_status` (query), waiting for it
+ *    until the end of that budget at most. `Resolved` ends the lookup with
+ *    the configuration. `Pending` waits 1, 2, …, 6 seconds (growing with
+ *    each `discover_sso` call made), then goes back to step 1. `Failed` waits
+ *    until its `retry_after`, and at least as long as `Pending` would, then
+ *    goes back to step 1.
  *
  * The lookup fails with `failed` when the status reads `Failed` and no
  * `discover_sso` call can help within `LOOKUP_BUDGET_MILLIS` of its start:
- * `Failed` carries no `retry_after`, its `retry_after` lies past that budget,
+ * `Failed` carries no `retry_after`, the wait after it ends past that budget,
  * or the calls are used up. It fails with `timeout` when the status still
- * reads `Pending` once that budget has passed. An optional `signal` ends the
- * lookup at any point, before its next canister call (the input debounce
- * drops a stale lookup when the user keeps typing). With `origin`, the result
- * carries the client that origin signs in with.
+ * reads `Pending`, or no status arrives, once that budget has passed. An
+ * optional `signal` ends the lookup at any point, without a further canister
+ * call (the input debounce drops a stale lookup when the user keeps typing).
+ * With `origin`, the result carries the client that origin signs in with.
  *
  * @throws {Error} when `domain` is invalid, or the lookup is aborted.
  * @throws {DomainNotConfiguredError} when the origin is denied (`origin-denied`),
@@ -245,7 +248,10 @@ export const discoverSsoConfig = async (
 
   for (;;) {
     throwIfAborted(signal);
-    if (discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS) {
+    if (
+      discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS &&
+      Date.now() < deadlineMillis
+    ) {
       discoverSsoCallCount++;
       // A failed call starts no fetch, which the next status read reports as
       // `Pending` or `Failed` like any other call that started none.
@@ -257,24 +263,44 @@ export const discoverSsoConfig = async (
       throwIfAborted(signal);
     }
 
-    const status = await anonymousActor.get_sso_discovery_status({
-      org_domain: validatedDomain,
-      target_app_origin: originArg,
-    });
+    let statusReadSettled = false;
+    const statusRead = anonymousActor
+      .get_sso_discovery_status({
+        org_domain: validatedDomain,
+        target_app_origin: originArg,
+      })
+      .finally(() => {
+        statusReadSettled = true;
+      });
+    await waitUntil(deadlineMillis, signal, statusRead);
     throwIfAborted(signal);
+    if (!statusReadSettled) {
+      throw new DomainNotConfiguredError("timeout");
+    }
+    const status = await statusRead;
 
     if ("Resolved" in status) {
       return toResult(status.Resolved);
     }
 
-    let resumeAtMillis: number;
+    const pendingGapMillis = Math.min(
+      discoverSsoCallCount * PENDING_GAP_STEP_MILLIS,
+      MAX_PENDING_GAP_MILLIS,
+    );
+    let resumeAtMillis = Date.now() + pendingGapMillis;
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
       const retryAfterMillis =
         retryAfterNs !== undefined ? nanosToMillis(retryAfterNs) : undefined;
+      // `retry_after` is read on the canister's clock; the pending gap keeps
+      // the calls spread out when it looks past on a browser clock that runs
+      // ahead.
+      if (retryAfterMillis !== undefined) {
+        resumeAtMillis = Math.max(resumeAtMillis, retryAfterMillis);
+      }
       if (
         retryAfterMillis === undefined ||
-        retryAfterMillis > deadlineMillis ||
+        resumeAtMillis >= deadlineMillis ||
         discoverSsoCallCount >= MAX_DISCOVER_SSO_CALLS
       ) {
         throw new DomainNotConfiguredError(
@@ -285,18 +311,10 @@ export const discoverSsoConfig = async (
           status.Failed.reason[0],
         );
       }
-      resumeAtMillis = retryAfterMillis;
-    } else {
-      if (Date.now() >= deadlineMillis) {
-        throw new DomainNotConfiguredError("timeout");
-      }
-      const pendingGapMillis = Math.min(
-        discoverSsoCallCount * PENDING_GAP_STEP_MILLIS,
-        MAX_PENDING_GAP_MILLIS,
-      );
-      resumeAtMillis = Math.min(Date.now() + pendingGapMillis, deadlineMillis);
+    } else if (Date.now() >= deadlineMillis) {
+      throw new DomainNotConfiguredError("timeout");
     }
 
-    await waitUntil(resumeAtMillis, signal);
+    await waitUntil(Math.min(resumeAtMillis, deadlineMillis), signal);
   }
 };
