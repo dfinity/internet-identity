@@ -444,7 +444,7 @@ mod tests {
         state::notification_backlog_mut(now_ns, |backlog| {
             backlog.take_pass(usize::MAX, now_ns, |offered| {
                 queued_items.push(offered.entry.item.clone());
-                PassDecision::Consume
+                PassDecision::Take
             })
         });
         queued_items

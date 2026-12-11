@@ -360,7 +360,7 @@ mod tests {
         let mut taken = Vec::new();
         backlog.take_pass(limit, now_ns, |offered| {
             taken.push(offered.clone());
-            PassDecision::Consume
+            PassDecision::Take
         });
         taken
     }

@@ -414,9 +414,13 @@ fn seal_and_post(mut deliveries: Vec<Delivery>, pass_bytes: &[u8; 32], now_ns: T
 /// examined, so items that wake nothing cannot run on.
 ///
 /// The budget counts posts rather than the items they came from. The item that reaches
-/// it ends the pass as it is consumed, so the next pass starts at the item after it, and
+/// it ends the pass as it is taken, so the next pass starts at the item after it, and
 /// it may expand past the budget. The real gate on over-committing is the permit a post
 /// has to acquire before it leaves, which settles what it cannot get as rejected.
+///
+/// An item waiting on the check of a relay it reaches is skipped: it stays where it is
+/// in its queue and the pass goes on to the items behind it. An item waiting on Internet
+/// Identity's push key ends the pass, since every other item waits on that key too.
 ///
 /// `run_pass` runs the backlog's [`crate::admission_queue::AdmissionQueue::take_pass`]
 /// with the decision it is given, and `fan_out` plans one item into the deliveries it is
@@ -443,9 +447,9 @@ fn plan_from_backlog<Sender, Item>(
         // An item that woke nobody is still spent: only something on its way is reason
         // to leave one where it is.
         match fan_out(taken, &mut deliveries) {
-            Planned if deliveries.len() >= budget => PassDecision::ConsumeAndStop,
-            Planned => PassDecision::Consume,
-            WaitingForRelay => PassDecision::Defer,
+            Planned if deliveries.len() >= budget => PassDecision::TakeAndStop,
+            Planned => PassDecision::Take,
+            WaitingForRelay => PassDecision::Skip,
             WaitingForKey => PassDecision::Stop,
         }
     });
