@@ -228,9 +228,14 @@ impl AppClientKey {
     }
 }
 
-/// An origin denied under `gate_all_apps` (not listed in `app_clients`).
+/// Why an origin is denied a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Forbidden;
+pub(super) enum Forbidden {
+    /// The origin is not listed in `app_clients` and `gate_all_apps` is set.
+    Unlisted,
+    /// Keys in `app_clients` that match the origin name different client ids.
+    ConflictingClients,
+}
 
 /// Parse the raw `app_clients` map, rejecting (never truncating) a map over
 /// `MAX_APP_CLIENTS` entries or `MAX_APP_CLIENTS_BYTES` — truncation could
@@ -321,8 +326,9 @@ pub(super) fn requested_scopes(scopes_supported: Option<Vec<String>>) -> Vec<Str
 impl DiscoveredConfig {
     /// The client id `origin` signs in against: its per-app client if listed in
     /// `app_clients`, else the org's primary client — unless `gate_all_apps`
-    /// denies an unlisted origin (`Forbidden`). An origin that keys matching it
-    /// list under different client ids is denied too (`Forbidden`): hashed keys
+    /// denies an unlisted origin (`Forbidden::Unlisted`). An origin that keys
+    /// matching it list under different client ids is denied whatever
+    /// `gate_all_apps` says (`Forbidden::ConflictingClients`): hashed keys
     /// with different salts, or hashed from different gateway spellings, can't be
     /// compared when the map is validated, only when an origin matches them.
     pub(super) fn resolve_client_for_origin(
@@ -335,7 +341,9 @@ impl DiscoveredConfig {
                 continue;
             }
             match listed_client_id {
-                Some(client_id) if *client_id != app.client_id => return Err(Forbidden),
+                Some(client_id) if *client_id != app.client_id => {
+                    return Err(Forbidden::ConflictingClients)
+                }
                 _ => listed_client_id = Some(&app.client_id),
             }
         }
@@ -343,7 +351,7 @@ impl DiscoveredConfig {
             return Ok(client_id.clone());
         }
         if self.gate_all_apps {
-            Err(Forbidden)
+            Err(Forbidden::Unlisted)
         } else {
             Ok(self.client_id.clone())
         }
@@ -1315,7 +1323,7 @@ mod tests {
         );
         assert_eq!(
             discovery_config.resolve_client_for_origin(&application_origin("https://public.app")),
-            Err(Forbidden)
+            Err(Forbidden::Unlisted)
         );
     }
 
@@ -1516,7 +1524,7 @@ mod tests {
             assert_eq!(
                 discovery_config
                     .resolve_client_for_origin(&application_origin("https://payroll.com")),
-                Err(Forbidden),
+                Err(Forbidden::Unlisted),
                 "{malformed_key}"
             );
         }
@@ -1615,7 +1623,7 @@ mod tests {
                 for origin in ["https://payroll.ic0.app", "https://payroll.icp0.io"] {
                     assert_eq!(
                         discovery_config.resolve_client_for_origin(&application_origin(origin)),
-                        Err(Forbidden),
+                        Err(Forbidden::ConflictingClients),
                         "{first_key} and {second_key} at {origin}"
                     );
                 }
@@ -1679,7 +1687,7 @@ mod tests {
             assert_eq!(
                 discovery_config
                     .resolve_client_for_origin(&application_origin("https://other.ic0.app")),
-                Err(Forbidden),
+                Err(Forbidden::Unlisted),
                 "key hashed from {hashed_spelling}"
             );
         }
@@ -1703,7 +1711,7 @@ mod tests {
         assert_eq!(
             discovery_config
                 .resolve_client_for_origin(&application_origin("https://payroll.ic0.app")),
-            Err(Forbidden)
+            Err(Forbidden::Unlisted)
         );
     }
 

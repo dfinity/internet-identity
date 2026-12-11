@@ -66,11 +66,7 @@ pub fn verify_sso_jwt(
 
     let expected_client = discovery_config
         .resolve_client_for_origin(origin)
-        .map_err(|_| {
-            OpenIDJWTVerificationError::GenericError(format!(
-                "origin '{origin}' is denied for domain '{discovery_domain}' (gate_all_apps)"
-            ))
-        })?;
+        .map_err(|forbidden| denied_origin_error(&forbidden, origin, discovery_domain))?;
 
     let keys = match sso::read_jwks(&discovery_config.jwks_uri) {
         Cached::Pending => return Ok(Cached::Pending),
@@ -99,6 +95,21 @@ pub fn verify_sso_jwt(
         stable_identifier_claim: discovery_config.stable_identifier_claim,
         session_max_age_ns: discovery_config.session_max_age_ns,
     }))
+}
+
+fn denied_origin_error(
+    forbidden: &sso::Forbidden,
+    origin: &ApplicationOrigin,
+    discovery_domain: &Domain,
+) -> OpenIDJWTVerificationError {
+    use sso::Forbidden::*;
+    let reason = match forbidden {
+        Unlisted => "it is not listed in app_clients and gate_all_apps is set",
+        ConflictingClients => "app_clients lists it under different client ids",
+    };
+    OpenIDJWTVerificationError::GenericError(format!(
+        "origin '{origin}' is denied for domain '{discovery_domain}': {reason}"
+    ))
 }
 
 pub struct SsoResolvedIdentity {
