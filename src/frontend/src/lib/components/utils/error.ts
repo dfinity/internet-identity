@@ -1,4 +1,7 @@
-import { isWebAuthnCancelError } from "$lib/utils/webAuthnErrorUtils";
+import {
+  isWebAuthnCancelError,
+  WebAuthnCredentialMissingError,
+} from "$lib/utils/webAuthnErrorUtils";
 import { toaster } from "$lib/components/utils/toaster";
 import { isCanisterError } from "$lib/utils/utils";
 import type {
@@ -12,7 +15,11 @@ import type {
   OpenIdCredentialRemoveError,
   OpenIdDelegationError,
 } from "$lib/generated/internet_identity_types";
-import { OAuthProviderError, isOpenIdCancelError } from "$lib/utils/openID";
+import {
+  OAuthProviderError,
+  PopupBlockedError,
+  isOpenIdCancelError,
+} from "$lib/utils/openID";
 import {
   AuthenticationV2Events,
   authenticationV2Funnel,
@@ -20,11 +27,55 @@ import {
 import { t } from "$lib/stores/locale.store";
 
 export const handleError = (error: unknown) => {
+  if (error instanceof PopupBlockedError) {
+    toaster.warning({
+      title: t`Pop-up blocked`,
+      description: t`Your browser blocked the sign-in window. Try again. If it keeps happening, check your browser's pop-up settings.`,
+    });
+    return;
+  }
+
   // Handle browser errors
   if (isWebAuthnCancelError(error) || isOpenIdCancelError(error)) {
     toaster.info({
       title: t`Operation canceled`,
       description: t`The interaction was canceled or timed out. Please try again.`,
+    });
+    return;
+  }
+
+  // The WebAuthn ceremony returned no passkey without reporting an error. This
+  // is a rare, hard-to-reproduce edge case, so keep the toast message itself
+  // non-technical but offer a "copy details" action that puts the full
+  // diagnostic (origins and user agent — II's own config, no user data) on the
+  // clipboard for a support report, and log the error with its full context.
+  if (error instanceof WebAuthnCredentialMissingError) {
+    // Log the error itself (keeping its stack) alongside the context, so the
+    // failing step can be told apart across registration, migration, access-
+    // method management and sign-in.
+    console.error(error, error.context);
+    const { ceremony, origin, rpId, primaryOrigin, userAgent } = error.context;
+    const diagnosticDetails = `${ceremony} · ${origin} · rp ${rpId ?? "default"} · primary ${primaryOrigin ?? "none"} · ${userAgent}`;
+    toaster.error({
+      duration: Infinity,
+      closable: true,
+      title:
+        ceremony === "create"
+          ? t`Couldn't add your passkey`
+          : t`Couldn't sign in with your passkey`,
+      description: t`Your browser didn't return a passkey. Please try again.`,
+      action: {
+        label: t`Copy details`,
+        onClick: () => {
+          // Best-effort copy for a support report; the details are also in the
+          // console. Running the write inside a promise lets the one handler
+          // swallow both a rejected clipboard and a synchronous throw when the
+          // Clipboard API is unavailable (e.g. an insecure context).
+          void Promise.resolve()
+            .then(() => navigator.clipboard.writeText(diagnosticDetails))
+            .catch(() => {});
+        },
+      },
     });
     return;
   }

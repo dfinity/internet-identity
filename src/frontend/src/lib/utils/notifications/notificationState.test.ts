@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// vapidKeyStore opens an IndexedDB store at import; the resolver under test
-// never touches it. The decline cooldown is mocked so the logic stays pure.
-vi.mock("./vapidKeyStore", () => ({ loadVapidKey: vi.fn() }));
 vi.mock("./notificationDiagnostics", () => ({ recordPermission: vi.fn() }));
 vi.mock("$lib/utils/describeBrowser", () => ({
   browserAndSystem: vi.fn(() => ({
@@ -17,31 +14,39 @@ vi.mock("./pushSubscription", () => ({
   isPushSupported: vi.fn(() => true),
   currentDeviceSubscription: vi.fn(),
 }));
+vi.mock("$lib/utils/notifications/appStatus", () => ({
+  browserAppStatus: vi.fn(),
+}));
+vi.mock("./deviceApp", () => ({ deviceHasDonorIdentity: vi.fn() }));
+vi.mock("./alreadyInstalled", () => ({ saidAlreadyInstalled: vi.fn() }));
 
 import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import {
-  notificationsUnavailableHere,
+  notificationsNeedInstallHere,
   readBrowserPushState,
   readDeviceState,
   readGranted,
   resolveOptIn,
   resolveOptInScreen,
   watchNotificationPermission,
+  type BrowserDeviceState,
   type BrowserPushState,
-  type DeviceNotificationState,
 } from "./notificationState";
 import { browserAndSystem } from "$lib/utils/describeBrowser";
 import { currentDeviceSubscription, isPushSupported } from "./pushSubscription";
-import { loadVapidKey } from "./vapidKeyStore";
 import { browserKeyActor, UnregisteredBrowserError } from "./browserActor";
+import { browserAppStatus } from "$lib/utils/notifications/appStatus";
+import type { NotificationAppInfo } from "$lib/generated/internet_identity_types";
+import { deviceHasDonorIdentity } from "./deviceApp";
+import { saidAlreadyInstalled } from "./alreadyInstalled";
+import { recordPermission } from "./notificationDiagnostics";
 
 const ORIGIN = "https://app.example";
 const IDENTITY = BigInt(10_000);
 
-const state = (
-  over: Partial<DeviceNotificationState>,
-): DeviceNotificationState => ({
+const state = (over: Partial<BrowserDeviceState>): BrowserDeviceState => ({
+  source: "browser",
   supported: true,
   permission: "default",
   subscribed: false,
@@ -101,17 +106,18 @@ describe("resolveOptInScreen", () => {
   });
 });
 
-describe("notificationsUnavailableHere", () => {
+describe("notificationsNeedInstallHere", () => {
   it("is false where the browser can deliver notifications", () => {
-    expect(notificationsUnavailableHere()).toBe(false);
+    expect(notificationsNeedInstallHere()).toBe(false);
   });
 
   it.each([["Ios"], ["Ipados"]])("is true on %s", (os) => {
-    vi.mocked(browserAndSystem).mockReturnValue({
+    // Once, not for good: a platform left behind here would send every resolution below down the Home Screen app's path.
+    vi.mocked(browserAndSystem).mockReturnValueOnce({
       os: { [os]: null },
       brand: { Safari: null },
     } as never);
-    expect(notificationsUnavailableHere()).toBe(true);
+    expect(notificationsNeedInstallHere()).toBe(true);
   });
 });
 
@@ -122,11 +128,7 @@ describe("readBrowserPushState and readDeviceState", () => {
   const reporting = (endpoint?: string) => {
     vi.mocked(browserKeyActor).mockResolvedValue({
       get_webpush_subscription_status: vi.fn(() =>
-        Promise.resolve(
-          endpoint === undefined
-            ? []
-            : [{ endpoint, pool_len: 30, issued_at_ns: BigInt(0) }],
-        ),
+        Promise.resolve(endpoint === undefined ? [] : [{ endpoint }]),
       ),
     } as unknown as ActorSubclass<_SERVICE>);
   };
@@ -150,11 +152,6 @@ describe("readBrowserPushState and readDeviceState", () => {
     vi.mocked(currentDeviceSubscription).mockResolvedValue({
       endpoint: ENDPOINT,
     } as PushSubscription);
-    vi.mocked(loadVapidKey).mockResolvedValue({
-      endpoint: ENDPOINT,
-      privateKey: {} as CryptoKey,
-      publicKeyRaw: new Uint8Array(),
-    });
   });
 
   it("is registered when the canister names the endpoint this browser holds", async () => {
@@ -197,21 +194,6 @@ describe("readBrowserPushState and readDeviceState", () => {
 
   /** The endpoint the browser holds is only ours while we still hold its key:
    *  anything else is another identity's re-subscribe. */
-  it("is not subscribed when the key we kept names another endpoint", async () => {
-    vi.mocked(loadVapidKey).mockResolvedValue({
-      endpoint: "https://relay.example/stale",
-      privateKey: {} as CryptoKey,
-      publicKeyRaw: new Uint8Array(),
-    });
-    await expect(readBrowserPushState()).resolves.toMatchObject({
-      endpoint: undefined,
-    });
-    await expect(deviceState()).resolves.toMatchObject({
-      subscribed: false,
-      registered: false,
-    });
-    expect(browserKeyActor).not.toHaveBeenCalled();
-  });
 
   /** Nothing is on screen yet when this runs, so a failure has to be a value the
    *  resolver can turn into a screen rather than a rejection with nowhere to go. */
@@ -247,21 +229,15 @@ describe("resolveOptIn", () => {
     vi.mocked(currentDeviceSubscription).mockResolvedValue({
       endpoint: ENDPOINT,
     } as PushSubscription);
-    vi.mocked(loadVapidKey).mockResolvedValue({
-      endpoint: ENDPOINT,
-      privateKey: {} as CryptoKey,
-      publicKeyRaw: new Uint8Array(),
-    });
     vi.mocked(browserKeyActor).mockResolvedValue({
       get_webpush_subscription_status: vi.fn(() =>
-        Promise.resolve([
-          { endpoint: ENDPOINT, pool_len: 30, issued_at_ns: BigInt(0) },
-        ]),
+        Promise.resolve([{ endpoint: ENDPOINT }]),
       ),
     } as unknown as ActorSubclass<_SERVICE>);
   });
 
   const ready = {
+    source: "browser",
     supported: true,
     permission: "granted" as NotificationPermission,
     subscribed: true,
@@ -275,10 +251,11 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
         browser: readBrowserPushState(),
       }),
-    ).resolves.toEqual({ screen: "skip", granted: true });
+    ).resolves.toMatchObject({ screen: "skip", granted: true });
   });
 
   it("asks a set-up browser whose app is not allowed, carrying what it found", async () => {
@@ -286,10 +263,16 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(false),
         browser: readBrowserPushState(),
       }),
-    ).resolves.toEqual({ screen: "enable", state: ready, consented: false });
+    ).resolves.toEqual({
+      screen: "enable",
+      state: ready,
+      consented: false,
+      installFirst: false,
+    });
   });
 
   /** A browser that could not be read is not a browser with nothing to ask. The
@@ -299,6 +282,7 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(false),
         browser: Promise.resolve(undefined),
       }),
@@ -316,6 +300,7 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(false),
         browser: readBrowserPushState(),
       }),
@@ -342,6 +327,7 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor,
         browser,
       }),
@@ -360,6 +346,7 @@ describe("resolveOptIn", () => {
       resolveOptIn({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor,
         browser: readBrowserPushState(),
       }),
@@ -378,11 +365,7 @@ describe("readGranted", () => {
   const registeredOn = (endpoint?: string) =>
     vi.mocked(browserKeyActor).mockResolvedValue({
       get_webpush_subscription_status: vi.fn(() =>
-        Promise.resolve(
-          endpoint === undefined
-            ? []
-            : [{ endpoint, pool_len: 30, issued_at_ns: BigInt(0) }],
-        ),
+        Promise.resolve(endpoint === undefined ? [] : [{ endpoint }]),
       ),
     } as unknown as ActorSubclass<_SERVICE>);
 
@@ -393,11 +376,6 @@ describe("readGranted", () => {
     vi.mocked(currentDeviceSubscription).mockResolvedValue({
       endpoint: ENDPOINT,
     } as PushSubscription);
-    vi.mocked(loadVapidKey).mockResolvedValue({
-      endpoint: ENDPOINT,
-      privateKey: {} as CryptoKey,
-      publicKeyRaw: new Uint8Array(),
-    });
     registeredOn(ENDPOINT);
   });
 
@@ -406,6 +384,7 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
       }),
     ).resolves.toBe(true);
@@ -416,6 +395,7 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(false),
       }),
     ).resolves.toBe(false);
@@ -429,6 +409,7 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
       }),
     ).resolves.toBe(false);
@@ -440,6 +421,7 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
       }),
     ).resolves.toBe(false);
@@ -451,6 +433,7 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
       }),
     ).resolves.toBe(false);
@@ -462,9 +445,33 @@ describe("readGranted", () => {
       readGranted({
         identityNumber: IDENTITY,
         origin: ORIGIN,
+        isInstalledApp: false,
         actor: actorGranting(true),
       }),
     ).resolves.toBe(false);
+  });
+
+  it("reads this browser while the app's consent is still being read", async () => {
+    let release: (granted: boolean) => void = () => undefined;
+    const consent = new Promise<boolean>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(currentDeviceSubscription).mockImplementation(() => {
+      release(true);
+      return Promise.resolve({ endpoint: ENDPOINT } as PushSubscription);
+    });
+    const actor = {
+      notification_consent_granted: vi.fn(() => consent),
+    } as unknown as ActorSubclass<_SERVICE>;
+
+    await expect(
+      readGranted({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        isInstalledApp: false,
+      }),
+    ).resolves.toBe(true);
   });
 });
 
@@ -576,5 +583,310 @@ describe("watchNotificationPermission", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(onAllowed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("where a Home Screen app delivers", () => {
+  const appStatus = vi.mocked(browserAppStatus);
+  const donor = vi.mocked(deviceHasDonorIdentity);
+  const saidSo = vi.mocked(saidAlreadyInstalled);
+
+  const actorGranting = (granted: boolean) =>
+    ({
+      notification_consent_granted: vi.fn(() => Promise.resolve(granted)),
+    }) as unknown as ActorSubclass<_SERVICE>;
+
+  const app = (over: Partial<NotificationAppInfo> = {}) =>
+    ({ subscribed: true, enabled: true, ...over }) as NotificationAppInfo;
+
+  const resolve = (consented: boolean) =>
+    resolveOptIn({
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      isInstalledApp: false,
+      actor: actorGranting(consented),
+      browser: Promise.resolve(undefined),
+    });
+
+  const granted = (consented: boolean) =>
+    readGranted({
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      isInstalledApp: false,
+      actor: actorGranting(consented),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // Reset, not clear: a queued one-shot answer outlives a clear and would answer the next case here.
+    appStatus.mockReset();
+    vi.mocked(browserAndSystem).mockReturnValue({
+      os: { Ios: null },
+      brand: { Safari: null },
+    } as never);
+    donor.mockResolvedValue(false);
+    saidSo.mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    vi.mocked(browserAndSystem).mockReturnValue({
+      os: { Macos: null },
+      brand: { Chrome: null },
+    } as never);
+  });
+
+  describe("resolveOptIn", () => {
+    it("asks, and claims nothing, where the app could not be read", async () => {
+      appStatus.mockResolvedValue({ kind: "unanswered", reason: "offline" });
+
+      await expect(resolve(false)).resolves.toEqual({
+        screen: "enable",
+        state: { source: "app", subscribed: false, enabled: false },
+        consented: false,
+        installFirst: false,
+      });
+      expect(donor).not.toHaveBeenCalled();
+      expect(saidSo).not.toHaveBeenCalled();
+    });
+
+    it("offers the install where this browser points at no app", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+
+      await expect(resolve(false)).resolves.toMatchObject({
+        screen: "enable",
+        installFirst: true,
+      });
+      expect(donor).toHaveBeenCalledTimes(1);
+    });
+
+    /// The press takes the app over; the resolution only asks whether there is one to
+    /// take, and nothing here writes.
+    it("asks rather than installs where another identity here has an app", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      donor.mockResolvedValue(true);
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "enable",
+        installFirst: false,
+      });
+      expect(appStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes the user's word that this device already has one", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      saidSo.mockResolvedValue(true);
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "skip",
+        granted: true,
+      });
+    });
+
+    /// Their word is that the device has the app, which says nothing about whether this
+    /// dapp may notify them. Skipping on it answers the dapp no and never asks again.
+    it("still asks about a dapp this identity has not allowed", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      saidSo.mockResolvedValue(true);
+
+      await expect(resolve(false)).resolves.toEqual({
+        screen: "enable",
+        state: { source: "app", subscribed: false, enabled: false },
+        consented: false,
+        installFirst: false,
+      });
+    });
+
+    /// The donor list would not open, so nothing was learned about this device: offering
+    /// the install would hand a second app to a phone that already has one.
+    it("offers no install where the donors could not be read", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      donor.mockResolvedValue(undefined);
+      saidSo.mockResolvedValue(false);
+
+      await expect(resolve(false)).resolves.toEqual({
+        screen: "enable",
+        state: { source: "app", subscribed: false, enabled: false },
+        consented: false,
+        installFirst: false,
+      });
+    });
+
+    it("asks where the app is there but this identity has it switched off", async () => {
+      appStatus.mockResolvedValue({
+        kind: "app",
+        app: app({ enabled: false }),
+      });
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "enable",
+        installFirst: false,
+      });
+    });
+
+    it("offers the install where the app holds no subscription", async () => {
+      appStatus.mockResolvedValue({
+        kind: "app",
+        app: app({ subscribed: false }),
+      });
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "enable",
+        installFirst: true,
+      });
+    });
+
+    it("records no permission of this browser's for a device the app delivers on", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+
+      await resolve(true);
+
+      expect(recordPermission).not.toHaveBeenCalled();
+    });
+
+    it("answers without waiting for the browser probe", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+
+      await expect(
+        resolveOptIn({
+          identityNumber: IDENTITY,
+          origin: ORIGIN,
+          isInstalledApp: false,
+          actor: actorGranting(true),
+          browser: new Promise(() => undefined),
+        }),
+      ).resolves.toMatchObject({ screen: "skip", granted: true });
+    });
+
+    /// One read and no write: the resolution picks a screen, and every state-changing
+    /// step belongs to the press that answers it.
+    it("reads the canister once and claims nothing", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+
+      await resolve(true);
+
+      expect(appStatus).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("readGranted", () => {
+    it("is granted where the app this browser points at delivers", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+      await expect(granted(true)).resolves.toBe(true);
+    });
+
+    it("is not granted where this identity has the app switched off", async () => {
+      appStatus.mockResolvedValue({
+        kind: "app",
+        app: app({ enabled: false }),
+      });
+      await expect(granted(true)).resolves.toBe(false);
+    });
+
+    it("is not granted where the app could not be read", async () => {
+      appStatus.mockResolvedValue({ kind: "unanswered", reason: "offline" });
+      await expect(granted(true)).resolves.toBe(false);
+    });
+
+    it("agrees with the resolution on the user's word that the app is there", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      saidSo.mockResolvedValue(true);
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "skip",
+        granted: true,
+      });
+      await expect(granted(true)).resolves.toBe(true);
+    });
+
+    it("is not granted on their word alone where this app is not allowed", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      saidSo.mockResolvedValue(true);
+      await expect(granted(false)).resolves.toBe(false);
+    });
+
+    it("is not granted where nothing says this device has an app", async () => {
+      appStatus.mockResolvedValue({ kind: "no-app" });
+      await expect(granted(true)).resolves.toBe(false);
+    });
+
+    it("reads the app while its consent is still being read", async () => {
+      let release: (consented: boolean) => void = () => undefined;
+      const consent = new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+      appStatus.mockImplementation(() => {
+        release(true);
+        return Promise.resolve({ kind: "app", app: app() });
+      });
+      const actor = {
+        notification_consent_granted: vi.fn(() => consent),
+      } as unknown as ActorSubclass<_SERVICE>;
+
+      await expect(
+        readGranted({
+          identityNumber: IDENTITY,
+          origin: ORIGIN,
+          actor,
+          isInstalledApp: false,
+        }),
+      ).resolves.toBe(true);
+    });
+  });
+});
+
+describe("where the app that asked is installed and subscribes for itself", () => {
+  const actorGranting = (granted: boolean) =>
+    ({
+      notification_consent_granted: vi.fn(() => Promise.resolve(granted)),
+    }) as unknown as ActorSubclass<_SERVICE>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // A phone, where every other path offers the Home Screen app.
+    vi.mocked(browserAndSystem).mockReturnValue({
+      os: { Ios: "17.4" },
+    } as unknown as ReturnType<typeof browserAndSystem>);
+  });
+
+  it("asks for consent alone, offering no install and reading no device", async () => {
+    await expect(
+      resolveOptIn({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        isInstalledApp: true,
+        actor: actorGranting(false),
+        browser: new Promise(() => undefined),
+      }),
+    ).resolves.toEqual({
+      screen: "enable",
+      state: { source: "installed-app" },
+      consented: false,
+      installFirst: false,
+    });
+    expect(browserAppStatus).not.toHaveBeenCalled();
+  });
+
+  it("has nothing to ask once the app is allowed", async () => {
+    await expect(
+      resolveOptIn({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        isInstalledApp: true,
+        actor: actorGranting(true),
+        browser: new Promise(() => undefined),
+      }),
+    ).resolves.toMatchObject({ screen: "skip", granted: true });
+  });
+
+  it("is granted on consent alone", async () => {
+    await expect(
+      readGranted({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        isInstalledApp: true,
+        actor: actorGranting(true),
+      }),
+    ).resolves.toBe(true);
+    expect(browserAppStatus).not.toHaveBeenCalled();
   });
 });

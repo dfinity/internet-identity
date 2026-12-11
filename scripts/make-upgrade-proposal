@@ -12,10 +12,10 @@ source "$SOURCE_DIR/frontend-arg-helpers.bash"
 # IANA root-anchor fetcher (used to fill dnssec_config in BE init args).
 # shellcheck source=fetch-iana-root-anchors.bash
 source "$SOURCE_DIR/fetch-iana-root-anchors.bash"
-# Default DoH allowlist — shared with deploy-common.bash so beta and
-# prod deploys agree on which domains use the DoH-fallback path.
-# shellcheck source=default-doh-domains.bash
-source "$SOURCE_DIR/default-doh-domains.bash"
+# Default DoH reserved domains — shared with deploy-common.bash so beta
+# and prod deploys agree on which domains get reserved outcall capacity.
+# shellcheck source=default-doh-reserved-domains.bash
+source "$SOURCE_DIR/default-doh-reserved-domains.bash"
 # NNS-aware proposal-tag resolution: skips rejected/open tags so
 # "the last release" really means "the last release that shipped".
 # shellcheck source=proposal-status.bash
@@ -101,6 +101,12 @@ NOT_MOCKED_COMMANDS=(
   confirm_proposal_arguments
 )
 
+# Names a command the way checklist steps and MOCK_JSON entries are keyed:
+# each argument shell-escaped with `printf %q`, joined by single spaces.
+command_key() {
+  printf "%q " "$@" | sed 's/ $//'
+}
+
 execute() {
   if ! [ "${MOCK_JSON:-}" ]; then
     "$@"
@@ -112,7 +118,7 @@ execute() {
       return
     fi
   done
-  cmd=$(printf "%q " "$@" | sed 's/ $//')
+  cmd=$(command_key "$@")
   entry="$(jq --arg command "$cmd" '.behavior[] | select(.command == $command)' "$MOCK_JSON")"
   if ! [ "$entry" ]; then
     echo "No mock behavior for: $cmd" >&2
@@ -195,7 +201,7 @@ checklist_add() {
 
 confirm_cmd() {
   local cmd
-  cmd=$(printf "%q " "$@" | sed 's/ $//')
+  cmd=$(command_key "$@")
   value="$(checklist_get "$cmd")"
   if [ "$value" ]; then
     echo "$cmd: Was already done. Skipping."
@@ -294,6 +300,33 @@ should_upgrade_backend() {
 should_upgrade_frontend() {
   local upgrade_type="$1"
   [[ "$upgrade_type" == "frontend" || "$upgrade_type" == "both" ]]
+}
+
+# The release tag goes on HEAD, so a local main with unpushed commits
+# would ship them in the release and list them in the proposals.
+# Releasing from a commit off upstream main (e.g. a hotfix branch) is
+# still possible, but only after confirming the commits it adds.
+confirm_release_from_head() {
+  local input
+  if [ "${MOCK_JSON:-}" ]; then
+    return
+  fi
+  git fetch --quiet "$REPO_HTTPS_URL" main
+  if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+    return
+  fi
+  echo
+  echo "HEAD is not on main of $REPO_HTTPS_URL. Tagging it would also release:"
+  echo
+  git --no-pager log --oneline FETCH_HEAD..HEAD
+  echo
+  echo "To release upstream main instead: git switch --detach FETCH_HEAD"
+  echo "To tag HEAD anyway, enter 'y':"
+  if ! read -r input || [[ $input != "y" ]]; then
+    echo "Aborting. After switching commits, resume with:" >&2
+    echo "  ./scripts/make-upgrade-proposal --continue --name $(printf "%q" "$TAG_NAME")" >&2
+    exit 1
+  fi
 }
 
 is_release_sop_script_newest_version() {
@@ -674,17 +707,18 @@ didc_assist_ii_init() {
   run_didc_command_for_ii_init assist | awk '/\(/ {flag=1} flag {print} /\)/ {flag=0}'
 }
 
-# Default DoH allowlist for the email-recovery flow on production.
-# Reads `DEFAULT_DOH_ALLOWED_DOMAINS` from `default-doh-domains.bash`
-# (sourced at the top of this script) so beta and prod always agree.
+# Default DoH reserved domains for the email flows on production.
+# Reads `DEFAULT_DOH_RESERVED_DOMAINS` from
+# `default-doh-reserved-domains.bash` (sourced at the top of this script)
+# so beta and prod always agree.
 #
-# The `II_DOH_DOMAINS` env var overrides — including with the empty
-# string, which yields `allowed_domains = vec {}` (DoH disabled,
-# DNSSEC-only). The check looks for "is the var *set*", not "is it
-# non-empty", so the documented "empty disables" semantics work.
-default_doh_domains_for_prod() {
-  if [ -n "${II_DOH_DOMAINS+set}" ]; then
-    echo "$II_DOH_DOMAINS"
+# The `II_DOH_RESERVED_DOMAINS` env var overrides — including with the
+# empty string, which yields `reserved_domains = opt vec {}` (no domain
+# reserved). The check looks for "is the var *set*", not "is it
+# non-empty", so the documented "empty reserves none" semantics work.
+default_doh_reserved_domains_for_prod() {
+  if [ -n "${II_DOH_RESERVED_DOMAINS+set}" ]; then
+    echo "$II_DOH_RESERVED_DOMAINS"
     return
   fi
   # Bash array → comma-separated for the patcher. printf with `,` as
@@ -693,12 +727,12 @@ default_doh_domains_for_prod() {
   # deploy-common.bash and by `build_doh_config_candid_for_prod`'s
   # equivalent below, which both skip empty elements.
   local IFS=,
-  echo "${DEFAULT_DOH_ALLOWED_DOMAINS[*]}"
+  echo "${DEFAULT_DOH_RESERVED_DOMAINS[*]}"
 }
 
-# Render the DoH allowlist as a Candid `opt opt DohConfig` value.
+# Render the DoH config as a Candid `opt opt DohConfig` value.
 build_doh_config_candid_for_prod() {
-  local list_csv="$(default_doh_domains_for_prod)"
+  local list_csv="$(default_doh_reserved_domains_for_prod)"
   local list=""
   local IFS=','
   for d in $list_csv; do
@@ -708,7 +742,7 @@ build_doh_config_candid_for_prod() {
   done
   cat <<EOF
 opt opt record {
-      allowed_domains = vec { $list};
+      reserved_domains = opt vec { $list};
       max_cache_age_secs = opt (3600 : nat64);
     }
 EOF
@@ -716,7 +750,7 @@ EOF
 
 # After didc-assist has produced a Candid arg file, replace whatever
 # the user typed (or didn't) for `dnssec_config` and `doh_config` with
-# values fetched live from IANA + the curated DoH allowlist. This keeps
+# values fetched live from IANA + the curated DoH reserved domains. This keeps
 # the rest of the didc-assist flow (each opt field can stay as null
 # = preserve, or be set explicitly) untouched while making sure these
 # two fields land with operator-controlled values rather than human-
@@ -1414,8 +1448,8 @@ if [ "$IS_RECONFIGURE" = "true" ]; then
   jq -n \
     --arg release_tag "$TAG_NAME" \
     --arg upgrade_type "$RECONFIGURE_TYPE" \
-    --arg git_fetch_cmd "git fetch $REPO_HTTPS_URL --tags --force" \
-    --arg git_tag_cmd "git tag -f $TAG_NAME" \
+    --arg git_fetch_cmd "$(command_key git fetch "$REPO_HTTPS_URL" --tags --force)" \
+    --arg git_tag_cmd "$(command_key git tag -f "$TAG_NAME")" \
     '[
       {name: "Release tag",                 value: $release_tag},
       {name: "Upgrade type",                value: $upgrade_type},
@@ -1462,7 +1496,10 @@ echo "Upgrade type: $UPGRADE_TYPE"
 echo ""
 
 confirm_cmd git fetch "$REPO_HTTPS_URL" --tags --force
-confirm_cmd git tag -f $TAG_NAME
+if [ -z "$(checklist_get "$(command_key git tag -f "$TAG_NAME")")" ]; then
+  confirm_release_from_head
+fi
+confirm_cmd git tag -f "$TAG_NAME"
 record "Release commit" git rev-parse $TAG_NAME
 record "New tag pushed" git push "$REPO_HTTPS_URL" $TAG_NAME
 confirm_cmd wait_for_release

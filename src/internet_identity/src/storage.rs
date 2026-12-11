@@ -101,26 +101,41 @@ use ic_stable_structures::{
 };
 use identity_jose::jwk::Jwk;
 use internet_identity_interface::archive::types::BufferedEntry;
+use sha2::{Digest, Sha256};
 
 use crate::browser_key::VerifiedBrowserKeys;
 use crate::delegation::{self, calculate_session_seed_with_salt, frontend_length_within_limit};
+use crate::notifications::delivery_metrics;
+use crate::notifications::installed_app::{NotificationApp, NotificationAppId, PendingProbe};
 use crate::openid::{Domain, OpenIdCredentialKey};
+use crate::origin::OriginSha256;
 use crate::state::PersistentState;
 use crate::stats::event_stats::AggregationKey;
 use crate::stats::event_stats::{EventData, EventKey};
 use crate::storage::account::{
     AccountReference, Session, DEFAULT_SESSION_IDLE_NS, MIN_SESSION_IDLE_NS,
 };
-use crate::storage::anchor::{Anchor, BrowserError, MAX_BROWSERS};
+use crate::storage::anchor::{
+    Anchor, BrowserError, InboxNotification, InboxNotificationKind, ReadySubscription,
+    WebPushSubscription, MAX_BROWSERS,
+};
 use crate::storage::memory_wrapper::MemoryWrapper;
 use crate::storage::registration_rates::RegistrationRates;
 use crate::storage::storable::account::StorableAccount;
 use crate::storage::storable::account_key::StorableAccountKey;
 use crate::storage::storable::account_number::StorableAccountNumber;
 use crate::storage::storable::accounts_counter::StorableAccountsCounter;
-use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
+use crate::storage::storable::anchor_application_config::{
+    AnchorApplicationConfig, PwaSubscription, StorablePwaSlot, StorablePwaSubscription,
+};
 use crate::storage::storable::application::StorableOriginSha256;
 use crate::storage::storable::application_number::StorableApplicationNumber;
+use crate::storage::storable::browser::StorableBrowser;
+use crate::storage::storable::notification_app::{
+    StorableNotificationApp, StorableNotificationAppId, StorableNotificationAppRef,
+};
+use crate::storage::storable::notifications::webpush::pwa_subscription_holder::StorablePwaSubscriptionHolder;
+use crate::storage::storable::notifications::webpush::subscription::StorableWebPushSubscription;
 use crate::storage::storable::passkey_credential::StorablePasskeyCredential;
 use crate::storage::storable::recovery_key::StorableRecoveryKey;
 use crate::storage::storable::session_handle::StorableSessionHandle;
@@ -215,6 +230,15 @@ const NEXT_APPLICATION_NUMBER_MEMORY_INDEX: u8 = 33u8;
 const LOOKUP_ACCOUNT_WITH_PRINCIPAL_MEMORY_INDEX: u8 = 34u8;
 const LOOKUP_SESSION_WITH_PRINCIPAL_MEMORY_INDEX: u8 = 35u8;
 const NEXT_SESSION_ID_MEMORY_INDEX: u8 = 36u8;
+const NOTIFICATION_APP_MEMORY_INDEX: u8 = 37u8;
+const NEXT_NOTIFICATION_APP_ID_MEMORY_INDEX: u8 = 38u8;
+const NEXT_IDENTITY_NOTIFICATION_ID_MEMORY_INDEX: u8 = 39u8;
+// Abandoned along with the per-entry installed app subscriptions it indexed, which were
+// keyed by browser entry alone:
+// const DEPRECATED_LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_INDEX: u8 = 40u8;
+/// The installed web app subscription that holds each push endpoint, by the endpoint's
+/// SHA-256: what a subscribe looks an endpoint up by, to refuse one another slot holds.
+const LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_INDEX: u8 = 41u8;
 
 const ANCHOR_MEMORY_ID: MemoryId = MemoryId::new(ANCHOR_MEMORY_INDEX);
 const ARCHIVE_BUFFER_MEMORY_ID: MemoryId = MemoryId::new(ARCHIVE_BUFFER_MEMORY_INDEX);
@@ -306,6 +330,21 @@ const LOOKUP_ACCOUNT_WITH_PRINCIPAL_MEMORY_ID: MemoryId =
 /// Monotonic [`SessionId`] allocator. A revoked session's id is retired, never reissued,
 /// which is what makes the revocation final: the id is an input to the session seed.
 const NEXT_SESSION_ID_MEMORY_ID: MemoryId = MemoryId::new(NEXT_SESSION_ID_MEMORY_INDEX);
+
+/// The Home Screen apps installed from this canister's browsers, one record per app.
+const NOTIFICATION_APP_MEMORY_ID: MemoryId = MemoryId::new(NOTIFICATION_APP_MEMORY_INDEX);
+
+/// Monotonic [`NotificationAppId`] allocator: an id is retired with its record, never reissued.
+const NEXT_NOTIFICATION_APP_ID_MEMORY_ID: MemoryId =
+    MemoryId::new(NEXT_NOTIFICATION_APP_ID_MEMORY_INDEX);
+
+/// Monotonic allocator for Internet Identity's own notification ids.
+const NEXT_IDENTITY_NOTIFICATION_ID_MEMORY_ID: MemoryId =
+    MemoryId::new(NEXT_IDENTITY_NOTIFICATION_ID_MEMORY_INDEX);
+
+/// Which installed app entry holds a push endpoint, by the endpoint's SHA-256.
+const LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_ID: MemoryId =
+    MemoryId::new(LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_INDEX);
 
 // The bucket size 128 is relatively low, to avoid wasting memory when using
 // multiple virtual memories for smaller amounts of data.
@@ -443,6 +482,20 @@ pub struct Storage<M: Memory> {
     /// Memory wrapper used to report the size of the session-id allocator.
     next_session_id_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
     next_session_id_memory: StableCell<StorableSessionId, ManagedMemory<M>>,
+    /// Memory wrapper used to report the size of the notification app records.
+    notification_app_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
+    notification_app_memory:
+        StableBTreeMap<StorableNotificationAppId, StorableNotificationApp, ManagedMemory<M>>,
+    /// Memory wrapper used to report the size of the notification app id allocator.
+    next_notification_app_id_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
+    next_notification_app_id_memory: StableCell<StorableNotificationAppId, ManagedMemory<M>>,
+    /// Memory wrapper used to report the size of the identity notification id allocator.
+    next_identity_notification_id_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
+    next_identity_notification_id_memory: StableCell<NotificationId, ManagedMemory<M>>,
+    /// Memory wrapper used to report the size of the installed app endpoint lookup.
+    lookup_pwa_webpush_subscription_with_endpoint_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
+    lookup_pwa_webpush_subscription_with_endpoint_memory:
+        StableBTreeMap<[u8; 32], StorablePwaSubscriptionHolder, ManagedMemory<M>>,
     lookup_account_with_principal_memory_wrapper: MemoryWrapper<ManagedMemory<M>>,
     lookup_account_with_principal_memory:
         StableBTreeMap<Principal, StorableAccountKey, ManagedMemory<M>>,
@@ -587,6 +640,13 @@ impl<M: Memory + Clone> Storage<M> {
         let stable_account_counter_memory = memory_manager.get(STABLE_ACCOUNT_COUNTER_MEMORY_ID);
         let next_application_number_memory = memory_manager.get(NEXT_APPLICATION_NUMBER_MEMORY_ID);
         let next_session_id_memory = memory_manager.get(NEXT_SESSION_ID_MEMORY_ID);
+        let notification_app_memory = memory_manager.get(NOTIFICATION_APP_MEMORY_ID);
+        let next_notification_app_id_memory =
+            memory_manager.get(NEXT_NOTIFICATION_APP_ID_MEMORY_ID);
+        let next_identity_notification_id_memory =
+            memory_manager.get(NEXT_IDENTITY_NOTIFICATION_ID_MEMORY_ID);
+        let lookup_pwa_webpush_subscription_with_endpoint_memory =
+            memory_manager.get(LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_ID);
         let lookup_account_with_principal_memory =
             memory_manager.get(LOOKUP_ACCOUNT_WITH_PRINCIPAL_MEMORY_ID);
         let lookup_session_with_principal_memory =
@@ -679,6 +739,27 @@ impl<M: Memory + Clone> Storage<M> {
             next_session_id_memory_wrapper: MemoryWrapper::new(next_session_id_memory.clone()),
             next_session_id_memory: StableCell::init(next_session_id_memory, 0)
                 .expect("next_session_id_memory"),
+            notification_app_memory_wrapper: MemoryWrapper::new(notification_app_memory.clone()),
+            notification_app_memory: StableBTreeMap::init(notification_app_memory),
+            next_notification_app_id_memory_wrapper: MemoryWrapper::new(
+                next_notification_app_id_memory.clone(),
+            ),
+            next_notification_app_id_memory: StableCell::init(next_notification_app_id_memory, 0)
+                .expect("next_notification_app_id_memory"),
+            next_identity_notification_id_memory_wrapper: MemoryWrapper::new(
+                next_identity_notification_id_memory.clone(),
+            ),
+            next_identity_notification_id_memory: StableCell::init(
+                next_identity_notification_id_memory,
+                0,
+            )
+            .expect("next_identity_notification_id_memory"),
+            lookup_pwa_webpush_subscription_with_endpoint_memory_wrapper: MemoryWrapper::new(
+                lookup_pwa_webpush_subscription_with_endpoint_memory.clone(),
+            ),
+            lookup_pwa_webpush_subscription_with_endpoint_memory: StableBTreeMap::init(
+                lookup_pwa_webpush_subscription_with_endpoint_memory,
+            ),
             lookup_account_with_principal_memory_wrapper: MemoryWrapper::new(
                 lookup_account_with_principal_memory.clone(),
             ),
@@ -915,6 +996,7 @@ impl<M: Memory + Clone> Storage<M> {
             previous_passkey_credentials,
             previous_recovery_keys,
             previous_email_recovery,
+            previous_browsers,
         ) = if let Some(StorableAnchor {
             // The following fields need to be compared with the previous anchor
             openid_credentials,
@@ -922,11 +1004,12 @@ impl<M: Memory + Clone> Storage<M> {
             recovery_keys,
             email_recovery,
 
+            browsers,
+
             // The following fields do not require merging.
             created_at_ns: _,
             name: _,
             verified_emails: _,
-            browsers: _,
             next_browser_id: _,
             session_count: _,
         }) = previous_anchor_maybe
@@ -936,10 +1019,11 @@ impl<M: Memory + Clone> Storage<M> {
                 passkey_credentials.unwrap_or_default(),
                 recovery_keys.unwrap_or_default(),
                 email_recovery.unwrap_or_default(),
+                browsers.unwrap_or_default(),
             )
         } else {
             // Should never happen in practice, since each anchor number should correspond to a `StorableAnchor`.
-            (vec![], vec![], vec![], vec![])
+            (vec![], vec![], vec![], vec![], vec![])
         };
         // `storable_anchor.verified_emails` is not synced through any
         // reverse-lookup index — verified emails are addressable only
@@ -975,6 +1059,12 @@ impl<M: Memory + Clone> Storage<M> {
             anchor_number,
             &previous_passkey_credentials,
             &current_passkey_credentials,
+        );
+
+        self.sync_notification_apps_with_anchor(
+            anchor_number,
+            &previous_browsers,
+            storable_anchor.browsers.as_deref().unwrap_or_default(),
         );
 
         // The reverse address index for email recovery: map
@@ -1301,9 +1391,7 @@ impl<M: Memory + Clone> Storage<M> {
         budget: usize,
     ) -> usize {
         let expired: Vec<Principal> = self
-            .mcp_registration_memory
-            .range(start..)
-            .chain(self.mcp_registration_memory.range(..start))
+            .mcp_registrations_wrapping_from(start)
             .take(budget)
             .filter(|(_, entry)| entry.expires_at_ns <= now_ns)
             .map(|(principal, _)| principal)
@@ -1312,6 +1400,18 @@ impl<M: Memory + Clone> Storage<M> {
             self.mcp_registration_memory.remove(principal);
         }
         expired.len()
+    }
+
+    /// Every MCP registration, in principal order starting at `start` and wrapping around:
+    /// the keys from `start` to the last one, `start` included, then the keys from the
+    /// first one up to `start`, `start` excluded. Each registration is yielded once.
+    fn mcp_registrations_wrapping_from(
+        &self,
+        start: Principal,
+    ) -> impl Iterator<Item = (Principal, StorableMcpRegistration)> + '_ {
+        self.mcp_registration_memory
+            .range(start..)
+            .chain(self.mcp_registration_memory.range(..start))
     }
 
     /// Read `anchor_number`'s synced trusted-MCP-server config. Returns the
@@ -1431,6 +1531,246 @@ impl<M: Memory + Clone> Storage<M> {
                 .insert(hash, anchor_number);
         }
         Ok(())
+    }
+
+    /// Keeps each app record's anchor list in step with the apps this anchor's browsers
+    /// point at, and deletes a record the last browser has just stopped pointing at. The
+    /// list is also the reference count.
+    fn sync_notification_apps_with_anchor(
+        &mut self,
+        anchor_number: AnchorNumber,
+        previous_browsers: &[StorableBrowser],
+        current_browsers: &[StorableBrowser],
+    ) {
+        let apps_of = |browsers: &[StorableBrowser]| {
+            browsers
+                .iter()
+                .filter_map(|browser| match browser.notification_app {
+                    Some(StorableNotificationAppRef::Linked(app_id, _)) => Some(app_id),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let previous = apps_of(previous_browsers);
+        let current = apps_of(current_browsers);
+
+        for app_id in previous.difference(&current) {
+            let Some(mut app) = self.notification_app_memory.get(app_id) else {
+                // There is no reference left to count down and nothing here can rebuild
+                // one, so the write carries on: an anchor must not fail over bookkeeping
+                // it cannot fix.
+                ic_cdk::println!(
+                    "ERROR: Anchor number {} stopped pointing at notification app {}, which has \
+                     no record.",
+                    anchor_number,
+                    app_id,
+                );
+                continue;
+            };
+            app.anchors.remove(&anchor_number);
+            if app.anchors.is_empty() {
+                self.delete_notification_app(*app_id);
+                continue;
+            }
+            self.notification_app_memory.insert(*app_id, app);
+        }
+
+        for app_id in current.difference(&previous) {
+            let Some(mut app) = self.notification_app_memory.get(app_id) else {
+                ic_cdk::println!(
+                    "ERROR: Anchor number {} began pointing at notification app {}, which has \
+                     no record.",
+                    anchor_number,
+                    app_id,
+                );
+                continue;
+            };
+            if !app.anchors.insert(anchor_number) {
+                continue;
+            }
+            self.notification_app_memory.insert(*app_id, app);
+        }
+    }
+
+    /// Stores what the app has registered for Web Push, and stamps its liveness.
+    ///
+    /// The only writer is the app itself. A browser pointing at it turns its own
+    /// delivery off by clearing the `enabled` flag on its reference, through
+    /// `Anchor::disable_notification_app`, never by clearing this: the subscription
+    /// belongs to the app and every other identity delivers through it.
+    ///
+    /// Errors where `app_id` names no record, so a caller never reports a registration
+    /// that was dropped.
+    pub fn set_notification_app_subscription(
+        &mut self,
+        app_id: NotificationAppId,
+        subscription: Option<WebPushSubscription>,
+        now: Timestamp,
+    ) -> Result<(), StorageError> {
+        self.write_notification_app_subscription(app_id, subscription, Some(now))
+    }
+
+    /// Replaces what an app's payloads are sealed with, leaving `last_used_ns` where it
+    /// is.
+    ///
+    /// A refresh is this canister's own work rather than a call from the app, and whether
+    /// the app has called is the whole of the evidence that it is still installed:
+    /// deleting a Home Screen app tells the canister nothing and the push service goes on
+    /// accepting for it. Stamping here would say a deleted app had just been heard from,
+    /// and no probe could ever go unanswered.
+    pub fn refresh_notification_app_subscription(
+        &mut self,
+        app_id: NotificationAppId,
+        subscription: Option<WebPushSubscription>,
+    ) -> Result<(), StorageError> {
+        self.write_notification_app_subscription(app_id, subscription, None)
+    }
+
+    fn write_notification_app_subscription(
+        &mut self,
+        app_id: NotificationAppId,
+        subscription: Option<WebPushSubscription>,
+        used_at_ns: Option<Timestamp>,
+    ) -> Result<(), StorageError> {
+        let stored = self
+            .notification_app_memory
+            .get(&app_id)
+            .ok_or(StorageError::NotificationAppNotFound { app_id })?;
+        // The record is read back only to keep its own fields.
+        let mut app = NotificationApp::from(stored);
+        app.webpush_subscription = subscription;
+        if let Some(now) = used_at_ns {
+            app.last_used_ns = now;
+        }
+        self.notification_app_memory
+            .insert(app_id, StorableNotificationApp::from(app));
+        Ok(())
+    }
+
+    /// Stamps that the app `app_id` names has just called, which is the only evidence
+    /// there is that an installed app still exists. Only the app it belongs to counts.
+    pub fn stamp_notification_app_use(
+        &mut self,
+        app_id: NotificationAppId,
+        app_principal: Principal,
+        now: Timestamp,
+    ) {
+        let Some(mut app) = self.notification_app_of(app_id, app_principal) else {
+            return;
+        };
+        app.last_used_ns = now;
+        self.notification_app_memory
+            .insert(app.id, StorableNotificationApp::from(app));
+    }
+
+    /// Counted rather than taken from the clock: block time is the same for every message
+    /// in a round, and an acknowledgement matches by id. Saturates at the ceiling.
+    pub fn allocate_identity_notification_id(&mut self) -> NotificationId {
+        let id = *self.next_identity_notification_id_memory.get();
+        let _ = self
+            .next_identity_notification_id_memory
+            .set(id.saturating_add(1));
+        id
+    }
+
+    /// Records that an entry has just asked `app_id` to prove it is still installed.
+    ///
+    /// Kept on the record rather than on the entry that asked, because the answer lands
+    /// here: an app answers by calling, which moves `last_used`. One ask at a time serves
+    /// every identity pointing at it, which is also what stops a device with many
+    /// identities buying one outcall per entry.
+    pub fn set_notification_app_probe(
+        &mut self,
+        app_id: NotificationAppId,
+        notification_id: NotificationId,
+        now: Timestamp,
+    ) {
+        // The ask is kept so an answer can be recognised.
+        let Some(mut app) = self.notification_app(app_id) else {
+            return;
+        };
+        app.pending_probe = Some(PendingProbe {
+            notification_id,
+            asked_at_ns: now,
+        });
+        self.notification_app_memory
+            .insert(app_id, StorableNotificationApp::from(app));
+    }
+
+    /// The record `app_id` names, if it is still there.
+    pub fn notification_app(&self, app_id: NotificationAppId) -> Option<NotificationApp> {
+        self.notification_app_memory
+            .get(&app_id)
+            .map(NotificationApp::from)
+    }
+
+    /// The anchors pointing at `app_id`, in ascending order and stable across calls.
+    pub fn anchors_with_notification_app(&self, app_id: NotificationAppId) -> Vec<AnchorNumber> {
+        self.notification_app_memory
+            .get(&app_id)
+            .map(|app| app.anchors.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Forgets a record. Its id is retired with it.
+    fn delete_notification_app(&mut self, app_id: NotificationAppId) {
+        if self.notification_app_memory.remove(&app_id).is_none() {
+            // An id is handed out with the record it names and retired with it, so an id
+            // reaching here names a record.
+            ic_cdk::println!(
+                "ERROR: Notification app {} has no record to forget.",
+                app_id,
+            );
+        }
+    }
+
+    /// Drops every reference to `app_id`.
+    ///
+    /// `Err` where an anchor could not be read or written, naming the first that failed.
+    /// Every other anchor is still attempted, so a failure here is a partial one and the
+    /// references that were dropped stay dropped.
+    pub fn forget_notification_app(
+        &mut self,
+        app_id: NotificationAppId,
+    ) -> Result<(), StorageError> {
+        let mut failure = None;
+        for anchor_number in self.anchors_with_notification_app(app_id) {
+            let mut anchor = match self.read(anchor_number) {
+                Ok(anchor) => anchor,
+                Err(err) => {
+                    ic_cdk::println!(
+                        "Failed to read anchor {anchor_number} to drop notification app {app_id}"
+                    );
+                    failure = failure.or(Some(err));
+                    continue;
+                }
+            };
+            anchor.drop_notification_app(app_id);
+            if let Err(err) = self.write(anchor) {
+                ic_cdk::println!(
+                    "Failed to drop notification app {app_id} from anchor {anchor_number}: {err}"
+                );
+                failure = failure.or(Some(err));
+            }
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Forgets a record no anchor points at. The record is committed with the reply even
+    /// where that reply is an `Err`.
+    ///
+    /// A reference outlives the record it names, so a browser can leave one that is
+    /// already gone: nothing to forget is an answer here, not a fault.
+    pub(crate) fn delete_notification_app_if_unreferenced(&mut self, app_id: NotificationAppId) {
+        if !self.anchors_with_notification_app(app_id).is_empty() {
+            return;
+        }
+        if self.notification_app_memory.contains_key(&app_id) {
+            self.delete_notification_app(app_id);
+        }
     }
 
     fn sync_anchor_with_passkey_pubkey_index(
@@ -1606,22 +1946,22 @@ impl<M: Memory + Clone> Storage<M> {
             .get(&key.clone().into())
     }
 
-    /// The origin of an app II still holds.
-    pub fn lookup_origin_with_application_number(
-        &self,
-        application_number: ApplicationNumber,
-    ) -> Option<FrontendHostname> {
-        self.stable_application_memory
-            .get(&application_number)
-            .map(|application| application.origin)
-    }
-
     pub fn lookup_application_number_with_origin(
         &self,
         origin: &FrontendHostname,
     ) -> Option<ApplicationNumber> {
         self.lookup_application_with_origin_memory
             .get(&StorableOriginSha256::from_origin(origin))
+    }
+
+    /// The origin of the application `application_number` names, where it still exists.
+    pub fn lookup_application_origin_with_number(
+        &self,
+        application_number: ApplicationNumber,
+    ) -> Option<FrontendHostname> {
+        self.stable_application_memory
+            .get(&application_number)
+            .map(|application| application.origin)
     }
 
     /// Only used in tests.
@@ -1685,10 +2025,7 @@ impl<M: Memory + Clone> Storage<M> {
         now: Timestamp,
     ) -> BTreeSet<SessionId> {
         let stored: Vec<Session> = self
-            .stable_account_reference_list_memory
-            .range(
-                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
-            )
+            .anchor_account_reference_lists(anchor_number)
             .flat_map(|(_, list)| Vec::<AccountReference>::from(list))
             .flat_map(|reference| reference.sessions)
             .collect();
@@ -1721,6 +2058,38 @@ impl<M: Memory + Clone> Storage<M> {
         giving_up
     }
 
+    /// Every account reference list the identity `anchor_number` holds, each with the
+    /// number of the application it is for, in ascending application number order. Reads
+    /// the keys from `(anchor_number, ApplicationNumber::MIN)` to
+    /// `(anchor_number, ApplicationNumber::MAX)`, both bounds included: every application
+    /// number of that identity, and none of another identity's.
+    fn anchor_account_reference_lists(
+        &self,
+        anchor_number: AnchorNumber,
+    ) -> impl Iterator<Item = (ApplicationNumber, StorableAccountReferenceList)> + '_ {
+        self.stable_account_reference_list_memory
+            .range(
+                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
+            )
+            .map(|((_, application_number), list)| (application_number, list))
+    }
+
+    /// Every config the identity `anchor_number` holds, each with the number of the
+    /// application it is for, in ascending application number order. Reads the keys from
+    /// `(anchor_number, ApplicationNumber::MIN)` to `(anchor_number, ApplicationNumber::MAX)`,
+    /// both bounds included: every application number of that identity, and none of
+    /// another identity's.
+    fn anchor_application_configs(
+        &self,
+        anchor_number: AnchorNumber,
+    ) -> impl Iterator<Item = (ApplicationNumber, AnchorApplicationConfig)> + '_ {
+        self.stable_anchor_application_config_memory
+            .range(
+                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
+            )
+            .map(|((_, application_number), config)| (application_number, config))
+    }
+
     /// How many sessions a set of account references holds.
     fn sessions_in(references: &[AccountReference]) -> u32 {
         references
@@ -1735,10 +2104,7 @@ impl<M: Memory + Clone> Storage<M> {
     /// anywhere, so the stored count drifts upwards and the cap must not be enforced
     /// against a number nobody counted.
     fn stored_session_count(&self, anchor_number: AnchorNumber) -> u32 {
-        self.stable_account_reference_list_memory
-            .range(
-                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
-            )
+        self.anchor_account_reference_lists(anchor_number)
             .map(|(_, list)| Self::sessions_in(&Vec::<AccountReference>::from(list)))
             .sum()
     }
@@ -1756,11 +2122,8 @@ impl<M: Memory + Clone> Storage<M> {
         &self,
         anchor_number: AnchorNumber,
     ) -> BTreeMap<FrontendHostname, AccountReferenceListWrite> {
-        self.stable_account_reference_list_memory
-            .range(
-                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
-            )
-            .filter_map(|((_, application_number), list)| {
+        self.anchor_account_reference_lists(anchor_number)
+            .filter_map(|(application_number, list)| {
                 // A reference list for an application that does not exist is illegal, and
                 // this is where it surfaces: the write gate is keyed by origin, so a list
                 // whose application number resolves to nothing cannot be handed to a
@@ -1835,14 +2198,17 @@ impl<M: Memory + Clone> Storage<M> {
         writes: BTreeMap<FrontendHostname, AccountReferenceListWrite>,
     ) -> Result<BTreeMap<FrontendHostname, AccountReferenceListWrite>, StorageError> {
         let given_up = self.browsers_given_up(&anchor)?;
+        let anchor_number = anchor.anchor_number();
         let validated = self.validate_account_state(
-            anchor.anchor_number(),
+            anchor_number,
             anchor.session_count,
             &given_up,
             now,
             writes,
         )?;
-        Ok(self.apply_account_state(anchor, validated))
+        let account_state = self.apply_account_state(anchor, validated);
+        self.remove_pwa_webpush_subscriptions_of_browsers(anchor_number, &given_up);
+        Ok(account_state)
     }
 
     /// Browsers this write gives up, whose sessions have to go with them.
@@ -2734,13 +3100,12 @@ impl<M: Memory + Clone> Storage<M> {
                 }
                 ListWrite::Removed => {
                     self.stable_account_reference_list_memory.remove(&key);
-                    self.stable_anchor_application_config_memory.remove(&key);
+                    self.store_anchor_application_config(key, None);
                 }
             }
 
             if let Some(config) = config {
-                self.stable_anchor_application_config_memory
-                    .insert(key, config);
+                self.store_anchor_application_config(key, Some(config));
             }
 
             written.insert(origin, result);
@@ -2810,11 +3175,8 @@ impl<M: Memory + Clone> Storage<M> {
         &self,
         anchor_number: AnchorNumber,
     ) -> Vec<(ApplicationNumber, Option<Timestamp>)> {
-        self.stable_account_reference_list_memory
-            .range(
-                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
-            )
-            .filter_map(|((_, application_number), list)| {
+        self.anchor_account_reference_lists(anchor_number)
+            .filter_map(|(application_number, list)| {
                 let references: Vec<AccountReference> = list.into();
                 match references.as_slice() {
                     [tracked_default] if tracked_default.account_number.is_none() => {
@@ -2833,12 +3195,9 @@ impl<M: Memory + Clone> Storage<M> {
         &self,
         anchor_number: AnchorNumber,
     ) -> Vec<(FrontendHostname, Option<Timestamp>, AnchorApplicationConfig)> {
-        self.stable_anchor_application_config_memory
-            .range(
-                (anchor_number, ApplicationNumber::MIN)..=(anchor_number, ApplicationNumber::MAX),
-            )
+        self.anchor_application_configs(anchor_number)
             .filter(|(_, config)| config.has_permission_decision())
-            .filter_map(|((_, application_number), config)| {
+            .filter_map(|(application_number, config)| {
                 // A config is stored with its reference list and reclaimed with it, so
                 // its application exists. Skipped rather than refused where it does not:
                 // one bad row must not hide the identity's other apps.
@@ -2898,7 +3257,7 @@ impl<M: Memory + Clone> Storage<M> {
                 .anchor_application_config(anchor_number, application_number)
                 .map(AnchorApplicationConfig::forgotten);
             writes.insert(origin.clone(), Some((account_references, config)));
-            forgotten.insert(application_number);
+            forgotten.insert(origin.clone());
         }
         if writes.is_empty() {
             return Ok(());
@@ -2907,8 +3266,18 @@ impl<M: Memory + Clone> Storage<M> {
         let browser_ids: Vec<BrowserId> =
             anchor.browsers().iter().map(|browser| browser.id).collect();
         for browser_id in browser_ids {
-            if let Some(queue) = anchor.notifications_mut(browser_id) {
-                queue.retain(|queued| !forgotten.contains(&queued.application_number));
+            if let Some(queue) = anchor.notifications_for_browser_mut(browser_id) {
+                // An app's entry whose account no longer resolves is gone too.
+                queue.retain(|queued_notification| match queued_notification.kind {
+                    InboxNotificationKind::App { account_principal }
+                    | InboxNotificationKind::InstalledAppProbe { account_principal } => self
+                        .lookup_account_with_principal(account_principal)
+                        .is_some_and(|account| {
+                            account.anchor_number == anchor_number
+                                && !forgotten.contains(&account.origin)
+                        }),
+                    InboxNotificationKind::Identity { .. } => true,
+                });
             }
         }
 
@@ -2916,7 +3285,9 @@ impl<M: Memory + Clone> Storage<M> {
         Ok(())
     }
 
-    fn anchor_application_config(
+    /// The config `anchor_number` holds for the app numbered `application_number`, which
+    /// holds its notification decision and its installed web app subscriptions.
+    pub fn anchor_application_config(
         &self,
         anchor_number: AnchorNumber,
         application_number: ApplicationNumber,
@@ -2939,9 +3310,248 @@ impl<M: Memory + Clone> Storage<M> {
         let key = (anchor_number, application_number);
         if let Some(mut config) = self.stable_anchor_application_config_memory.get(&key) {
             config.last_notified_at_ns = Some(now);
-            self.stable_anchor_application_config_memory
-                .insert(key, config);
+            self.store_anchor_application_config(key, Some(config));
         }
+    }
+
+    /// The one writer of the config map, so the endpoint lookup follows every insert and
+    /// remove.
+    fn store_anchor_application_config(
+        &mut self,
+        key: (AnchorNumber, ApplicationNumber),
+        config: Option<AnchorApplicationConfig>,
+    ) {
+        let previous_config = match &config {
+            Some(config) => self
+                .stable_anchor_application_config_memory
+                .insert(key, config.clone()),
+            None => self.stable_anchor_application_config_memory.remove(&key),
+        };
+        let (anchor_number, application_number) = key;
+        self.sync_pwa_webpush_subscription_with_endpoint_index(
+            anchor_number,
+            application_number,
+            previous_config
+                .as_ref()
+                .and_then(|config| config.pwa_webpush_subscriptions.as_ref()),
+            config
+                .as_ref()
+                .and_then(|config| config.pwa_webpush_subscriptions.as_ref()),
+        );
+    }
+
+    /// Adds the endpoints `current_subscriptions` holds that `previous_subscriptions` did
+    /// not, and removes the ones it dropped where the lookup names this row. A set refuses
+    /// an endpoint another kept slot holds, so each endpoint has at most one holder.
+    fn sync_pwa_webpush_subscription_with_endpoint_index(
+        &mut self,
+        anchor_number: AnchorNumber,
+        application_number: ApplicationNumber,
+        previous_subscriptions: Option<&BTreeMap<StorablePwaSlot, StorablePwaSubscription>>,
+        current_subscriptions: Option<&BTreeMap<StorablePwaSlot, StorablePwaSubscription>>,
+    ) {
+        let previous_holders = collect_pwa_subscription_holders(
+            anchor_number,
+            application_number,
+            previous_subscriptions,
+        );
+        let current_holders = collect_pwa_subscription_holders(
+            anchor_number,
+            application_number,
+            current_subscriptions,
+        );
+
+        for (endpoint_hash, holder) in previous_holders.difference(&current_holders) {
+            if self
+                .lookup_pwa_webpush_subscription_with_endpoint_memory
+                .get(endpoint_hash)
+                != Some(*holder)
+            {
+                continue;
+            }
+            self.lookup_pwa_webpush_subscription_with_endpoint_memory
+                .remove(endpoint_hash);
+        }
+
+        for (endpoint_hash, holder) in current_holders.difference(&previous_holders) {
+            self.lookup_pwa_webpush_subscription_with_endpoint_memory
+                .insert(*endpoint_hash, *holder);
+        }
+    }
+
+    /// The installed app subscription holding `endpoint`, if any.
+    pub fn lookup_pwa_webpush_subscription_with_endpoint(
+        &self,
+        endpoint: &str,
+    ) -> Option<PwaSubscriptionHolder> {
+        self.lookup_pwa_webpush_subscription_with_endpoint_memory
+            .get(&hash_endpoint(endpoint))
+            .map(PwaSubscriptionHolder::from)
+    }
+
+    /// Puts `subscription` in `holder`'s slot, or with `None` empties it, after emptying
+    /// `displaced_holder`'s slot where one is given and every slot in `stale_holders` that
+    /// is on `holder`'s config. Both configs must exist: a config is started only by the
+    /// account state write, so a missing one is refused, before anything is written.
+    pub fn write_pwa_webpush_subscription(
+        &mut self,
+        holder: PwaSubscriptionHolder,
+        subscription: Option<PwaSubscription>,
+        displaced_holder: Option<PwaSubscriptionHolder>,
+        stale_holders: &BTreeSet<PwaSubscriptionHolder>,
+    ) -> Result<(), StorageError> {
+        let config_key = (holder.anchor_number, holder.application_number);
+        let mut config = self.pwa_subscription_config(holder)?;
+        // Both configs are read before either is written. A displaced slot on the same
+        // config is emptied on that one copy, so the write below carries both changes.
+        let mut displaced_config = None;
+        if let Some(displaced_holder) = displaced_holder {
+            let displaced_config_key = (
+                displaced_holder.anchor_number,
+                displaced_holder.application_number,
+            );
+            if displaced_config_key == config_key {
+                config.set_pwa_webpush_subscription(
+                    displaced_holder.browser_id,
+                    displaced_holder.frontend_origin_hash,
+                    None,
+                );
+            } else {
+                let mut config_of_displaced = self.pwa_subscription_config(displaced_holder)?;
+                config_of_displaced.set_pwa_webpush_subscription(
+                    displaced_holder.browser_id,
+                    displaced_holder.frontend_origin_hash,
+                    None,
+                );
+                displaced_config = Some((displaced_config_key, config_of_displaced));
+            }
+        }
+
+        for stale_holder in stale_holders {
+            if (stale_holder.anchor_number, stale_holder.application_number) != config_key {
+                continue;
+            }
+            config.set_pwa_webpush_subscription(
+                stale_holder.browser_id,
+                stale_holder.frontend_origin_hash,
+                None,
+            );
+        }
+        config.set_pwa_webpush_subscription(
+            holder.browser_id,
+            holder.frontend_origin_hash,
+            subscription,
+        );
+        if let Some((displaced_config_key, config_of_displaced)) = displaced_config {
+            self.store_anchor_application_config(displaced_config_key, Some(config_of_displaced));
+        }
+        self.store_anchor_application_config(config_key, Some(config));
+        Ok(())
+    }
+
+    /// Writes the keying material a dispatch pass refreshed for `holder`'s slot, for the
+    /// account it delivers for. A slot that holds nothing any more is left empty.
+    pub fn refresh_pwa_webpush_subscription(
+        &mut self,
+        holder: PwaSubscriptionHolder,
+        subscription: ReadySubscription,
+    ) -> Result<(), StorageError> {
+        let mut config = self.pwa_subscription_config(holder)?;
+        let Some(held_subscription) =
+            config.pwa_webpush_subscription(holder.browser_id, holder.frontend_origin_hash)
+        else {
+            return Ok(());
+        };
+        let subscription = Some(WebPushSubscription::Ready(subscription));
+        let PwaSubscription {
+            subscription: _,
+            account_principal,
+            disabled_at_ns,
+        } = held_subscription;
+        config.set_pwa_webpush_subscription(
+            holder.browser_id,
+            holder.frontend_origin_hash,
+            Some(PwaSubscription {
+                subscription,
+                account_principal,
+                disabled_at_ns,
+            }),
+        );
+        self.store_anchor_application_config(
+            (holder.anchor_number, holder.application_number),
+            Some(config),
+        );
+        Ok(())
+    }
+
+    /// The config holding `holder`'s slot.
+    fn pwa_subscription_config(
+        &self,
+        holder: PwaSubscriptionHolder,
+    ) -> Result<AnchorApplicationConfig, StorageError> {
+        self.anchor_application_config(holder.anchor_number, holder.application_number)
+            .ok_or(StorageError::ApplicationConfigNotFound {
+                anchor_number: holder.anchor_number,
+            })
+    }
+
+    /// Empties every installed app subscription slot of `browser_ids` on every config the
+    /// identity holds.
+    fn remove_pwa_webpush_subscriptions_of_browsers(
+        &mut self,
+        anchor_number: AnchorNumber,
+        browser_ids: &BTreeSet<BrowserId>,
+    ) {
+        if browser_ids.is_empty() {
+            return;
+        }
+        let configs: Vec<(ApplicationNumber, AnchorApplicationConfig)> = self
+            .anchor_application_configs(anchor_number)
+            .filter(|(_, config)| config.pwa_webpush_subscriptions.is_some())
+            .collect();
+        for (application_number, mut config) in configs {
+            if config.remove_pwa_webpush_subscriptions_of_browsers(browser_ids) {
+                self.store_anchor_application_config(
+                    (anchor_number, application_number),
+                    Some(config),
+                );
+            }
+        }
+    }
+
+    /// Whether `browser_id`'s entry of `anchor_number` holds an installed web app
+    /// subscription for any app and any of its frontends. A slot its app disabled before
+    /// any subscribe holds none.
+    pub fn holds_pwa_webpush_subscription(
+        &self,
+        anchor_number: AnchorNumber,
+        browser_id: BrowserId,
+    ) -> bool {
+        self.anchor_application_configs(anchor_number)
+            .any(|(_, config)| {
+                config
+                    .pwa_webpush_subscriptions_of_browser(browser_id)
+                    .iter()
+                    .any(|(_, held_subscription)| held_subscription.subscription.is_some())
+            })
+    }
+
+    /// The apps and their frontends `browser_id`'s entry of `anchor_number` holds an
+    /// installed web app subscription of, as the app's number and the hash of the
+    /// frontend's origin.
+    pub fn pwa_webpush_frontends_of_browser(
+        &self,
+        anchor_number: AnchorNumber,
+        browser_id: BrowserId,
+    ) -> BTreeSet<(ApplicationNumber, OriginSha256)> {
+        let mut frontends = BTreeSet::new();
+        for (application_number, config) in self.anchor_application_configs(anchor_number) {
+            for (frontend_origin_hash, _) in config.pwa_webpush_subscriptions_of_browser(browser_id)
+            {
+                frontends.insert((application_number, frontend_origin_hash));
+            }
+        }
+        frontends
     }
 
     /// What this identity has configured for the app at `origin`, or `None` where it has
@@ -3190,6 +3800,72 @@ impl<M: Memory + Clone> Storage<M> {
         Ok(session_id)
     }
 
+    /// Refuses at the ceiling rather than saturating: a reissued id would hand a browser
+    /// that still points at a deleted record someone else's app.
+    fn allocate_notification_app_id(&mut self) -> Result<NotificationAppId, StorageError> {
+        let app_id = *self.next_notification_app_id_memory.get();
+        self.next_notification_app_id_memory
+            .set(
+                app_id
+                    .checked_add(1)
+                    .ok_or(StorageError::NotificationAppIdOverflow)?,
+            )
+            .map_err(|_| StorageError::ErrorUpdatingNotificationAppIdAllocator)?;
+        Ok(app_id)
+    }
+
+    /// The record `app_id` names, but only where `app_principal` is the caller it belongs
+    /// to. An id is public and allocated in sequence, so every caller naming one is
+    /// checked against the principal the record was created for.
+    pub fn notification_app_of(
+        &self,
+        app_id: NotificationAppId,
+        app_principal: Principal,
+    ) -> Option<NotificationApp> {
+        self.notification_app(app_id)
+            .filter(|app| app.principal == app_principal)
+    }
+
+    /// The record `app_principal` links with: the one `known` names where the app still
+    /// holds its id and the record is its own, a fresh one otherwise. Stamped either way,
+    /// so this writes on every call.
+    ///
+    /// An app that lost its id links as a new one rather than taking over a record it can
+    /// no longer name, which costs it the anchors already pointing at the old record. The
+    /// alternative, finding the record from the principal, is the index this replaces.
+    pub fn ensure_notification_app(
+        &mut self,
+        app_principal: Principal,
+        known: Option<NotificationAppId>,
+        now: Timestamp,
+    ) -> Result<NotificationApp, StorageError> {
+        if let Some(app) = known.and_then(|app_id| self.notification_app_of(app_id, app_principal))
+        {
+            let app = NotificationApp {
+                last_used_ns: now,
+                ..app
+            };
+            self.notification_app_memory
+                .insert(app.id, StorableNotificationApp::from(app.clone()));
+            return Ok(app);
+        }
+        let app = NotificationApp {
+            id: self.allocate_notification_app_id()?,
+            principal: app_principal,
+            created_at_ns: now,
+            last_used_ns: now,
+            // The anchor pointing at it is added by the write that points it.
+            anchors: BTreeSet::new(),
+            // Registered by the app once it has permission.
+            webpush_subscription: None,
+            // Written the first time an entry asks it to prove it is still installed.
+            pending_probe: None,
+        };
+        self.notification_app_memory
+            .insert(app.id, StorableNotificationApp::from(app.clone()));
+        Ok(app)
+    }
+
     /// Creates the session `prepare_account_session` mints an identity from, replacing
     /// whatever this browser already held at this account.
     pub fn create_session(
@@ -3256,7 +3932,18 @@ impl<M: Memory + Clone> Storage<M> {
         //
         // After the refusals above, so a ceremony that cannot happen registers nothing —
         // the record reaches storage only through the write at the end.
-        let (browser_id, _) = anchor
+        // Read before the registry may give a browser up, which takes its inbox with it.
+        let inboxes_at_risk: Vec<(BrowserId, Vec<InboxNotification>)> =
+            if anchor.browsers().len() >= MAX_BROWSERS {
+                anchor
+                    .browsers()
+                    .iter()
+                    .map(|browser| (browser.id, browser.notifications.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let (browser_id, evicted_browsers) = anchor
             .resolve_browser(
                 browser_keys.current().clone(),
                 browser_keys.next().clone(),
@@ -3341,6 +4028,16 @@ impl<M: Memory + Clone> Storage<M> {
         // the sessions of every browser the registry gave up, the account reference list
         // this origin gets if it did not have one, and the identity's session count.
         self.write_account_state(anchor, now_ns, state)?;
+        for (browser_id, inbox) in &inboxes_at_risk {
+            if evicted_browsers.contains(browser_id) {
+                delivery_metrics::count_removed_entries(
+                    anchor_number,
+                    *browser_id,
+                    inbox,
+                    delivery_metrics::Reason::BrowserEvicted,
+                );
+            }
+        }
 
         let key = SessionLocator {
             anchor_number,
@@ -3366,6 +4063,20 @@ impl<M: Memory + Clone> Storage<M> {
             .find(|session| session.session_id == key.session_id)
     }
 
+    /// The sessions the identity holds at `account_number` of `application_number`.
+    pub fn read_account_sessions(
+        &self,
+        anchor_number: AnchorNumber,
+        application_number: ApplicationNumber,
+        account_number: Option<AccountNumber>,
+    ) -> Vec<Session> {
+        self.account_references(anchor_number, application_number)
+            .into_iter()
+            .find(|reference| reference.account_number == account_number)
+            .map(|reference| reference.sessions)
+            .unwrap_or_default()
+    }
+
     /// Signs one browser out of everything, in a single message.
     pub fn revoke_browser_sessions(
         &mut self,
@@ -3378,8 +4089,8 @@ impl<M: Memory + Clone> Storage<M> {
         // this function: the sweep is one write, so an `Err` cannot sign the browser out
         // of some applications and report failure.
         let mut anchor = self.read(anchor_number)?;
-        // A browser the identity signed out of must stop being notified for it. The
-        // entry itself stays, so that signing back in is not a new browser.
+        // A browser the identity signed out of must stop being notified for it. The entry
+        // itself stays, and so do the app it points at and what its inbox holds.
         anchor.set_webpush_subscription(browser_id, None);
         let mut state = self.account_state(anchor_number);
 
@@ -3400,6 +4111,10 @@ impl<M: Memory + Clone> Storage<M> {
         }
 
         self.write_account_state(anchor, now, state)?;
+        self.remove_pwa_webpush_subscriptions_of_browsers(
+            anchor_number,
+            &BTreeSet::from([browser_id]),
+        );
 
         Ok(revoked)
     }
@@ -3536,6 +4251,13 @@ impl<M: Memory + Clone> Storage<M> {
         })
     }
 
+    /// The principal of the account the session `principal` signs as is at.
+    pub fn lookup_session_account_principal(&self, principal: Principal) -> Option<Principal> {
+        self.lookup_session_with_principal_memory
+            .get(&principal)
+            .map(|handle| handle.account_principal())
+    }
+
     /// The account a principal a dapp sees was derived for, as an address.
     ///
     /// An [`Account`] carries the seed it signs with, so one only ever comes out of
@@ -3627,17 +4349,24 @@ impl<M: Memory + Clone> Storage<M> {
         Ok(())
     }
 
-    /// Ends one session, index entry and count included.
+    /// Ends the session a principal signs as, index entry and count included.
     ///
-    /// The key names one session by its id, so a key for a session that was replaced since
-    /// is [`StorageError::SessionNotFound`] rather than taking its successor down with it.
-    /// One pass removes it and says whether there was anything to remove, so the walk that
-    /// checked and the walk that removed are the same walk.
+    /// A principal the index does not lead to is `Ok`: revoking asks for the session to be
+    /// gone, and it is. The id comes from the index rather than the caller, so a principal
+    /// whose session was replaced since cannot take its successor down with it.
+    ///
+    /// One pass removes the session and says whether there was anything to remove, so the
+    /// walk that checked and the walk that removed are the same walk.
     pub fn revoke_session(
         &mut self,
-        key: &SessionLocator,
+        principal: Principal,
         now: Timestamp,
     ) -> Result<(), StorageError> {
+        let Some(key) = self.lookup_session_with_principal(principal) else {
+            return Ok(());
+        };
+        let key = &key;
+
         let not_found = || StorageError::SessionNotFound {
             anchor_number: key.anchor_number,
             session_id: key.session_id,
@@ -3736,11 +4465,7 @@ impl<M: Memory + Clone> Storage<M> {
         &self,
         anchor_number: AnchorNumber,
     ) -> Vec<AccountReference> {
-        let range_start = (anchor_number, ApplicationNumber::MIN);
-        let range_end = (anchor_number, ApplicationNumber::MAX);
-
-        self.stable_account_reference_list_memory
-            .range(range_start..=range_end)
+        self.anchor_account_reference_lists(anchor_number)
             .flat_map(|(_, storable_account_ref_list_val)| storable_account_ref_list_val.into_vec())
             .map(AccountReference::from)
             .collect()
@@ -4097,13 +4822,22 @@ impl<M: Memory + Clone> Storage<M> {
     /// Prune all archive entries with sequence numbers less than or equal to the given sequence number.
     pub fn prune_archive_entries(&mut self, sequence_number: u64) {
         let entries_to_prune = self
-            .archive_entries_buffer
-            .range(..=sequence_number)
-            .map(|(k, _)| k)
+            .archive_entry_sequence_numbers_up_to(sequence_number)
             .collect::<Vec<_>>();
         entries_to_prune.iter().for_each(|k| {
             self.archive_entries_buffer.remove(k);
         });
+    }
+
+    /// The sequence numbers of the buffered archive entries, ascending, from the first one
+    /// to `sequence_number`, `sequence_number` included.
+    fn archive_entry_sequence_numbers_up_to(
+        &self,
+        sequence_number: u64,
+    ) -> impl Iterator<Item = u64> + '_ {
+        self.archive_entries_buffer
+            .range(..=sequence_number)
+            .map(|(entry_sequence_number, _)| entry_sequence_number)
     }
 
     /// Returns the number of entries in the archive buffer.
@@ -4228,6 +4962,23 @@ impl<M: Memory + Clone> Storage<M> {
                 self.next_application_number_memory_wrapper.size(),
             ),
             (
+                "notification_app".to_string(),
+                self.notification_app_memory_wrapper.size(),
+            ),
+            (
+                "next_notification_app_id".to_string(),
+                self.next_notification_app_id_memory_wrapper.size(),
+            ),
+            (
+                "next_identity_notification_id".to_string(),
+                self.next_identity_notification_id_memory_wrapper.size(),
+            ),
+            (
+                "lookup_pwa_webpush_subscription_with_endpoint".to_string(),
+                self.lookup_pwa_webpush_subscription_with_endpoint_memory_wrapper
+                    .size(),
+            ),
+            (
                 "lookup_session_with_principal".to_string(),
                 self.lookup_session_with_principal_memory_wrapper.size(),
             ),
@@ -4299,14 +5050,14 @@ pub struct CreateSessionParams {
 }
 
 #[cfg(not(test))]
-fn canister_id() -> Principal {
+pub(crate) fn canister_id() -> Principal {
     ic_cdk::id()
 }
 
 /// `ic_cdk::id()` traps outside a canister, so the unit tests derive principals against
 /// a fixed canister id.
 #[cfg(test)]
-fn canister_id() -> Principal {
+pub(crate) fn canister_id() -> Principal {
     Principal::from_slice(&[0, 0, 0, 0, 0, 0, 0, 7, 1, 1])
 }
 /// Which of the counters derived from a reference list a delta is applied to.
@@ -4684,6 +5435,14 @@ pub enum StorageError {
     /// identity.
     SessionIdOverflow,
     ErrorUpdatingSessionIdAllocator,
+    /// No record under the id a write named. Its ids are never reissued, so a record
+    /// that is gone is gone for good.
+    NotificationAppNotFound {
+        app_id: NotificationAppId,
+    },
+    /// Refused rather than saturated, so an id is never reissued.
+    NotificationAppIdOverflow,
+    ErrorUpdatingNotificationAppIdAllocator,
     /// The references a write assembled cannot be stored as they stand.
     UnstorableAccountReferenceList {
         anchor_number: AnchorNumber,
@@ -4803,6 +5562,15 @@ impl fmt::Display for StorageError {
             Self::SessionIdOverflow => write!(f, "No session ids left to allocate"),
             Self::ErrorUpdatingSessionIdAllocator => {
                 write!(f, "Error updating the session id allocator")
+            }
+            Self::NotificationAppNotFound { app_id } => {
+                write!(f, "no notification app record {app_id}")
+            }
+            Self::NotificationAppIdOverflow => {
+                write!(f, "No notification app ids left to allocate")
+            }
+            Self::ErrorUpdatingNotificationAppIdAllocator => {
+                write!(f, "Error updating the notification app id allocator")
             }
             Self::UnstorableAccountReferenceList {
                 anchor_number,
@@ -5037,4 +5805,69 @@ mod allocate_anchor_safe_tests {
             );
         }
     }
+}
+
+/// Where an installed app subscription is held: the identity, the application whose config
+/// holds it, the browser entry it is on there, and the frontend of the application it
+/// was subscribed from, by the SHA-256 of that frontend's origin.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PwaSubscriptionHolder {
+    pub anchor_number: AnchorNumber,
+    pub application_number: ApplicationNumber,
+    pub browser_id: BrowserId,
+    pub frontend_origin_hash: OriginSha256,
+}
+
+impl From<StorablePwaSubscriptionHolder> for PwaSubscriptionHolder {
+    fn from(value: StorablePwaSubscriptionHolder) -> Self {
+        let StorablePwaSubscriptionHolder {
+            anchor_number,
+            application_number,
+            browser_id,
+            frontend_origin_hash,
+        } = value;
+        let frontend_origin_hash = OriginSha256::from(frontend_origin_hash);
+        Self {
+            anchor_number,
+            application_number,
+            browser_id,
+            frontend_origin_hash,
+        }
+    }
+}
+
+/// What the endpoint lookup is keyed by: an endpoint is up to 512 bytes, its hash 32.
+fn hash_endpoint(endpoint: &str) -> [u8; 32] {
+    Sha256::digest(endpoint.as_bytes()).into()
+}
+
+/// The lookup entries `subscriptions` implies: one per subscribed endpoint. A subscription
+/// waiting on its subscribe has no endpoint yet.
+fn collect_pwa_subscription_holders(
+    anchor_number: AnchorNumber,
+    application_number: ApplicationNumber,
+    subscriptions: Option<&BTreeMap<StorablePwaSlot, StorablePwaSubscription>>,
+) -> BTreeSet<([u8; 32], StorablePwaSubscriptionHolder)> {
+    let mut holders = BTreeSet::new();
+    for (slot, held_subscription) in subscriptions.into_iter().flatten() {
+        let endpoint = match &held_subscription.subscription {
+            Some(StorableWebPushSubscription::Ready { endpoint, .. }) => endpoint,
+            Some(StorableWebPushSubscription::Pending { .. }) => continue,
+            None => continue,
+        };
+        let StorablePwaSlot {
+            browser_id,
+            frontend_origin_hash,
+        } = *slot;
+        holders.insert((
+            hash_endpoint(endpoint),
+            StorablePwaSubscriptionHolder {
+                anchor_number,
+                application_number,
+                browser_id,
+                frontend_origin_hash,
+            },
+        ));
+    }
+    holders
 }

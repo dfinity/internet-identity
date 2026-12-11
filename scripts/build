@@ -18,13 +18,15 @@ function usage() {
     cat << EOF
 
 Usage:
-  $0 [--only-dependencies] [--internet-identity] [--archive] [--frontend]
+  $0 [--only-dependencies] [--internet-identity] [--archive] [--frontend] [--frontend-assets] [--frontend-canister]
 
 Options:
   --only-dependencies          only build rust dependencies (no js build, no wasm optimization)
   --internet-identity          build the internet_identity canister (alongside other specifically mentioned canisters), defaults to --internet-identity
   --archive                    build the archive canister (alongside other specifically mentioned canisters), defaults to --internet-identity
   --frontend                   build the frontend (alongside other specifically mentioned canisters), defaults to --internet-identity
+  --frontend-assets            build only the frontend assets into dist, the first half of --frontend
+  --frontend-canister          build only the frontend canister from the assets already in dist, the second half of --frontend
 EOF
 }
 
@@ -66,6 +68,14 @@ do
             CANISTERS+=("frontend")
             shift
             ;;
+        --frontend-assets)
+            CANISTERS+=("frontend_assets")
+            shift
+            ;;
+        --frontend-canister)
+            CANISTERS+=("frontend_canister")
+            shift
+            ;;
         *)
             echo "ERROR: unknown argument $1"
             usage
@@ -84,12 +94,22 @@ if [ ${#CANISTERS[@]} -eq 0 ]; then
     CANISTERS=("internet_identity")
 fi
 
+# Every mode but --frontend-assets builds a canister, which needs ic-wasm.
+BUILDS_CANISTER=0
+for canister in "${CANISTERS[@]}"
+do
+  if [ "$canister" != "frontend_assets" ]
+  then
+    BUILDS_CANISTER=1
+  fi
+done
+
 # Checking for dependencies
-if [[ ! "$(command -v ic-wasm)" || "$(ic-wasm --version)" != "ic-wasm 0.8.5" ]]
+if [[ "$BUILDS_CANISTER" == "1" ]] && [[ ! "$(command -v ic-wasm)" || "$(ic-wasm --version)" != "ic-wasm 0.8.5" ]]
 then
     echo "could not find ic-wasm 0.8.5"
     echo "ic-wasm version 0.8.5 is needed, please run the following command:"
-    echo "  cargo install ic-wasm --version 0.8.5"
+    echo "  cargo install ic-wasm --version 0.8.5 --locked"
     exit 1
 fi
 
@@ -227,7 +247,7 @@ function build_internet_identity() {
   build_canister "internet_identity"
 }
 
-function build_internet_identity_frontend() {
+function build_internet_identity_frontend_assets() {
   if [ "$ONLY_DEPS" != "1" ]
   then
       DIST_DIR="$SCRIPTS_DIR/../dist"
@@ -278,7 +298,10 @@ function build_internet_identity_frontend() {
           fi
       done
   fi
+}
 
+function build_internet_identity_frontend() {
+  build_internet_identity_frontend_assets
   build_canister "internet_identity_frontend"
 }
 
@@ -290,6 +313,12 @@ do
   elif [ "$canister" == "frontend" ]
   then
     build_internet_identity_frontend
+  elif [ "$canister" == "frontend_assets" ]
+  then
+    build_internet_identity_frontend_assets
+  elif [ "$canister" == "frontend_canister" ]
+  then
+    build_canister "internet_identity_frontend"
   else
     build_canister "$canister"
   fi

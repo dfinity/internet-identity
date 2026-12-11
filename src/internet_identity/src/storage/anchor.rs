@@ -1,13 +1,21 @@
 use crate::email_inbound::MAX_VERIFIED_EMAILS_PER_ANCHOR;
 use crate::ii_domain::IIDomain;
+use crate::notifications::installed_app::{NotificationApp, NotificationAppId, NotificationAppRef};
+use crate::notifications::webpush::{
+    AuthSecret, PayloadIkm, PayloadKeyId, PushEndpoint, SubscriberKey,
+};
 use crate::openid::{Domain, OpenIdCredential, OpenIdCredentialKey};
 use crate::storage::storable::anchor::StorableAnchor;
-use crate::storage::storable::browser::StorableBrowser;
+use crate::storage::storable::browser::{StorableBrowser, StorablePendingSameDeviceLink};
 use crate::storage::storable::browser_description::StorableBrowserDescription;
 use crate::storage::storable::email_recovery_credential::StorableEmailRecoveryCredential;
 use crate::storage::storable::fixed_anchor::StorableFixedAnchor;
-use crate::storage::storable::notifications::browser_queue::StorableQueuedNotification;
-use crate::storage::storable::notifications::webpush::jwt_pool::StorableWebPushJwtPool;
+use crate::storage::storable::notification_app::StorableNotificationAppRef;
+use crate::storage::storable::notifications::browser_inbox::{
+    StorableInbox, StorableInboxNotification, StorableInboxNotificationKind,
+    StorableNotificationEvent,
+};
+use crate::storage::storable::notifications::webpush::subscription::StorableUnansweredPushCount;
 use crate::storage::storable::notifications::webpush::subscription::StorableWebPushSubscription;
 use crate::storage::storable::passkey_credential::StorablePasskeyCredential;
 use crate::storage::storable::recovery_key::StorableRecoveryKey;
@@ -21,7 +29,7 @@ use internet_identity_interface::internet_identity::types::openid::OpenIdCredent
 use internet_identity_interface::internet_identity::types::verified_email::VerifiedEmail;
 use internet_identity_interface::internet_identity::types::*;
 use serde_bytes::ByteBuf;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 #[cfg(test)]
@@ -102,101 +110,350 @@ pub struct Browser {
     pub session_count: u32,
     /// What this browser registered for Web Push, if anything.
     pub webpush_subscription: Option<WebPushSubscription>,
+    /// What this identity's service worker has yet to show on this device, oldest first.
+    pub notifications: Vec<InboxNotification>,
+    /// What the next entry deposited in that inbox is named. Never rewound, so an id is
+    /// not reused while a wake-up announcing the entry that held it is still in flight.
+    pub next_inbox_notification_id: InboxNotificationId,
+    /// The Home Screen app this browser installed or claimed, where it has one. The
+    /// reference outlives signing out and turning notifications off.
+    pub notification_app: Option<NotificationAppRef>,
+    /// The entry of this identity that this one shares a device with, set where an
+    /// installed web app on this entry claimed the link from that entry.
+    pub same_device_browser_id: Option<BrowserId>,
+    /// The one-shot key an installed web app on this entry registered for that claim.
+    pub pending_same_device_link: Option<PendingSameDeviceLink>,
+}
+
+/// A one-shot key another entry of the identity proves possession of to link itself to
+/// this entry as sharing its device, and when it stops being accepted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingSameDeviceLink {
+    /// DER-encoded P-256 SPKI.
+    pub link_public_key: PublicKey,
+    pub expires_at_ns: Timestamp,
+}
+
+impl Browser {
+    /// Whether this entry points at `app_id`. Pointing is which app this browser has,
+    /// not where its wake-ups went.
+    pub fn is_pointing_at(&self, app_id: NotificationAppId) -> bool {
+        self.notification_app
+            .is_some_and(|reference| reference.linked_app() == Some(app_id))
+    }
+
+    /// Whether this entry points at `app_id` with delivery switched off, which is this
+    /// identity's answer about this device rather than about the record carrying it.
+    pub fn is_delivery_disabled_for(&self, app_id: NotificationAppId) -> bool {
+        let Some(reference) = self.notification_app else {
+            return false;
+        };
+        reference.linked_app() == Some(app_id) && !reference.is_delivering()
+    }
 }
 
 /// A notification a browser's service worker has yet to take.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QueuedNotification {
-    pub application_number: ApplicationNumber,
-    /// The app canister that sent it, which the service worker fetches it from.
+pub struct InboxNotification {
+    /// Assigned at deposit, unique within its inbox, and what a wake-up names.
+    pub inbox_notification_id: InboxNotificationId,
+    /// The canister that sent it, which the service worker fetches the text from: the
+    /// app's, or Internet Identity's own.
     pub sender: Principal,
     pub notification_id: NotificationId,
     pub expires_at_ns: Timestamp,
-    /// `None` is the unreserved default account.
-    pub account_number: Option<AccountNumber>,
+    pub kind: InboxNotificationKind,
 }
 
-impl From<QueuedNotification> for StorableQueuedNotification {
-    fn from(value: QueuedNotification) -> Self {
-        StorableQueuedNotification {
-            application_number: value.application_number,
-            sender: value.sender.as_slice().to_vec(),
-            notification_id: value.notification_id,
-            expires_at_ns: value.expires_at_ns,
-            account_number: value.account_number,
+/// Who an inbox entry is for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InboxNotificationKind {
+    /// An app's notification to the account with this principal. The principal names the
+    /// app and the account, and stays the account's when it is given a number.
+    App { account_principal: Principal },
+    /// Internet Identity's own, and what it has to say.
+    Identity { event: NotificationEvent },
+    /// Internet Identity's own, checking that an app's installed web app on this entry
+    /// receives notifications for the account with this principal, which names the app.
+    /// Only that app's session for that account reads it.
+    InstalledAppProbe { account_principal: Principal },
+}
+
+impl InboxNotification {
+    /// The account principal of an entry for an account at an app. `None` for one about
+    /// the identity.
+    pub fn account_principal(&self) -> Option<Principal> {
+        match &self.kind {
+            InboxNotificationKind::App { account_principal }
+            | InboxNotificationKind::InstalledAppProbe { account_principal } => {
+                Some(*account_principal)
+            }
+            InboxNotificationKind::Identity { .. } => None,
         }
     }
 }
 
-/// A browser's Web Push registration and the pool of VAPID JWTs it signed for it.
+impl From<InboxNotification> for StorableInboxNotification {
+    fn from(value: InboxNotification) -> Self {
+        let InboxNotification {
+            inbox_notification_id,
+            sender,
+            notification_id,
+            expires_at_ns,
+            kind,
+        } = value;
+        let sender = sender.as_slice().to_vec();
+        let kind = match kind {
+            InboxNotificationKind::App { account_principal } => {
+                let account_principal = account_principal.as_slice().to_vec();
+                StorableInboxNotificationKind::App { account_principal }
+            }
+            InboxNotificationKind::Identity { event } => {
+                let event = StorableNotificationEvent::from(event);
+                StorableInboxNotificationKind::Identity { event }
+            }
+            InboxNotificationKind::InstalledAppProbe { account_principal } => {
+                let account_principal = account_principal.as_slice().to_vec();
+                StorableInboxNotificationKind::InstalledAppProbe { account_principal }
+            }
+        };
+        StorableInboxNotification {
+            inbox_notification_id,
+            sender,
+            notification_id,
+            expires_at_ns,
+            kind,
+        }
+    }
+}
+
+impl TryFrom<StorableInboxNotification> for InboxNotification {
+    type Error = String;
+
+    /// An entry this canister wrote, read back: a principal that does not read back means
+    /// the entry is not what it claims to be.
+    fn try_from(value: StorableInboxNotification) -> Result<Self, Self::Error> {
+        let principal = |bytes: &[u8]| {
+            Principal::try_from_slice(bytes).map_err(|err| format!("not a principal: {err}"))
+        };
+        let StorableInboxNotification {
+            inbox_notification_id,
+            sender,
+            notification_id,
+            expires_at_ns,
+            kind,
+        } = value;
+        let sender = principal(&sender)?;
+        let kind = match kind {
+            StorableInboxNotificationKind::App { account_principal } => {
+                let account_principal = principal(&account_principal)?;
+                InboxNotificationKind::App { account_principal }
+            }
+            StorableInboxNotificationKind::Identity { event } => {
+                let event = NotificationEvent::from(event);
+                InboxNotificationKind::Identity { event }
+            }
+            StorableInboxNotificationKind::InstalledAppProbe { account_principal } => {
+                let account_principal = principal(&account_principal)?;
+                InboxNotificationKind::InstalledAppProbe { account_principal }
+            }
+        };
+        Ok(InboxNotification {
+            inbox_notification_id,
+            sender,
+            notification_id,
+            expires_at_ns,
+            kind,
+        })
+    }
+}
+
+/// A browser's Web Push registration, in whichever of its two states it is in.
 ///
 /// Held on the browser entry rather than on its own, so signing the browser out or
 /// letting the registry evict it takes the registration with it.
+///
+/// A subscribe takes two calls: the first mints the key the browser encrypts its `auth`
+/// secret to and leaves the private half here, the second spends it. A browser replacing
+/// its subscription passes back through [`Pending`](WebPushSubscription::Pending), so
+/// nothing reads one of these without asking for the ready half.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WebPushSubscription {
-    pub endpoint: String,
-    pub created_at_ns: Timestamp,
-    pub vapid_public_key: Vec<u8>,
-    /// Raw ECDSA P-256 signatures, in window order.
-    pub jwt_signatures: Vec<Vec<u8>>,
-    pub jwt_issued_at_ns: Timestamp,
-    /// What the service worker has yet to show, oldest first, each woken through this
-    /// registration.
-    pub notifications: Vec<QueuedNotification>,
-    /// When this browser was last woken again for something it could not show yet.
-    pub woken_again_at_ns: Option<Timestamp>,
+pub enum WebPushSubscription {
+    Pending(PendingTransport),
+    Ready(ReadySubscription),
 }
 
-impl From<StorableWebPushSubscription> for WebPushSubscription {
-    fn from(value: StorableWebPushSubscription) -> Self {
-        WebPushSubscription {
-            endpoint: value.endpoint,
-            created_at_ns: value.created_at_ns,
-            vapid_public_key: value.vapid_public_key,
-            jwt_signatures: value
-                .jwt_pool
-                .signatures
-                .into_iter()
-                .map(Vec::from)
-                .collect(),
-            jwt_issued_at_ns: value.jwt_pool.issued_at_ns,
-            notifications: value
-                .notifications
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|queued| {
-                    Some(QueuedNotification {
-                        application_number: queued.application_number,
-                        sender: Principal::try_from_slice(&queued.sender).ok()?,
-                        notification_id: queued.notification_id,
-                        expires_at_ns: queued.expires_at_ns,
-                        account_number: queued.account_number,
-                    })
-                })
-                .collect(),
-            woken_again_at_ns: value.woken_again_at_ns,
+/// What a key fetch left behind for the subscribe that follows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingTransport {
+    /// The private half of the key the browser encrypts `auth` to.
+    pub secret_key: [u8; 32],
+    /// Expanded into this subscription's first sender key once a subscribe arrives, and
+    /// held as a seed until then because a prompt the user denies never sends one.
+    pub sender_seed: [u8; 32],
+    pub minted_at_ns: Timestamp,
+}
+
+/// Where to reach a browser, and what to seal for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadySubscription {
+    pub endpoint: PushEndpoint,
+    pub created_at_ns: Timestamp,
+    /// What a payload through this subscription is sealed with, derived here.
+    pub payload_ikm: PayloadIkm,
+    pub payload_keyid: PayloadKeyId,
+    /// What the ECDH of every refresh runs against.
+    pub subscriber_key: SubscriberKey,
+    /// The salt of every derivation of `payload_ikm`.
+    pub auth: AuthSecret,
+    /// When `payload_ikm` was last derived.
+    pub last_rotated_ns: Timestamp,
+    /// The pushes posted through this subscription since a notification was last fetched
+    /// through it. `None` where there are none.
+    pub unanswered_pushes: Option<UnansweredPushCount>,
+    /// When a push service last accepted Internet Identity's own notification, sent
+    /// through this subscription to check it, where no fetch through it has answered
+    /// that since.
+    pub probe_sent_at_ns: Option<Timestamp>,
+}
+
+/// How many pushes went unanswered through one subscription, and when the first of them
+/// was posted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnansweredPushCount {
+    pub count: u32,
+    pub first_sent_at_ns: Timestamp,
+}
+
+/// How many unanswered pushes make a subscription worth probing.
+const UNANSWERED_PUSHES_LIMIT: u32 = 3;
+
+/// How long the first unanswered push must have waited for its subscription to be worth
+/// probing, so that a burst of pushes a device has not caught up with yet is not enough.
+const UNANSWERED_PUSHES_MIN_AGE_NS: u64 = 60 * 60 * 1_000_000_000;
+
+impl UnansweredPushCount {
+    /// The count after one more push posted at `now_ns`, starting from `previous`.
+    pub fn after_push(previous: Option<Self>, now_ns: Timestamp) -> Self {
+        match previous {
+            Some(count) => Self {
+                count: count.count.saturating_add(1),
+                first_sent_at_ns: count.first_sent_at_ns,
+            },
+            None => Self {
+                count: 1,
+                first_sent_at_ns: now_ns,
+            },
+        }
+    }
+
+    /// Whether the subscription is worth a probe at `now_ns`: at least
+    /// [`UNANSWERED_PUSHES_LIMIT`] pushes, the first at least
+    /// [`UNANSWERED_PUSHES_MIN_AGE_NS`] old.
+    pub fn is_past_limit(&self, now_ns: Timestamp) -> bool {
+        self.count >= UNANSWERED_PUSHES_LIMIT
+            && now_ns.saturating_sub(self.first_sent_at_ns) >= UNANSWERED_PUSHES_MIN_AGE_NS
+    }
+}
+
+impl WebPushSubscription {
+    /// What can be delivered to, which a subscription waiting on its subscribe is not.
+    pub fn ready(&self) -> Option<&ReadySubscription> {
+        match self {
+            WebPushSubscription::Ready(ready) => Some(ready),
+            WebPushSubscription::Pending(_) => None,
+        }
+    }
+
+    pub fn into_ready(self) -> Option<ReadySubscription> {
+        match self {
+            WebPushSubscription::Ready(ready) => Some(ready),
+            WebPushSubscription::Pending(_) => None,
+        }
+    }
+
+    pub fn pending(&self) -> Option<&PendingTransport> {
+        match self {
+            WebPushSubscription::Pending(pending) => Some(pending),
+            WebPushSubscription::Ready(_) => None,
+        }
+    }
+}
+
+/// A 32-byte private key read back from a row this canister wrote.
+fn secret_key_of(bytes: Vec<u8>, dbg_name: &str) -> Result<[u8; 32], String> {
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| format!("{dbg_name} is not 32 bytes"))
+}
+
+impl TryFrom<StorableWebPushSubscription> for WebPushSubscription {
+    type Error = String;
+
+    /// A row this canister wrote, read back. Every newtype below asserts shape alone, so
+    /// the only way one refuses is a row that is not what it claims to be — which is the
+    /// same failure as CBOR that will not decode, and belongs to the read.
+    fn try_from(value: StorableWebPushSubscription) -> Result<Self, Self::Error> {
+        match value {
+            StorableWebPushSubscription::Pending {
+                secret_key,
+                sender_seed,
+                minted_at_ns,
+            } => Ok(WebPushSubscription::Pending(PendingTransport {
+                secret_key: secret_key_of(secret_key, "secret_key")?,
+                sender_seed: secret_key_of(sender_seed, "sender_seed")?,
+                minted_at_ns,
+            })),
+            StorableWebPushSubscription::Ready {
+                endpoint,
+                created_at_ns,
+                payload_ikm,
+                payload_keyid,
+                subscriber_key,
+                auth,
+                last_rotated_ns,
+                unanswered_pushes,
+                probe_sent_at_ns,
+            } => Ok(WebPushSubscription::Ready(ReadySubscription {
+                endpoint: PushEndpoint::try_from(endpoint.as_str())?,
+                created_at_ns,
+                payload_ikm: PayloadIkm::try_from(payload_ikm)?,
+                payload_keyid: PayloadKeyId::try_from(payload_keyid)?,
+                subscriber_key: SubscriberKey::try_from(subscriber_key)?,
+                auth: AuthSecret::try_from(auth)?,
+                last_rotated_ns,
+                unanswered_pushes: unanswered_pushes.map(|stored_count| UnansweredPushCount {
+                    count: stored_count.count,
+                    first_sent_at_ns: stored_count.first_sent_at_ns,
+                }),
+                probe_sent_at_ns,
+            })),
         }
     }
 }
 
 impl From<WebPushSubscription> for StorableWebPushSubscription {
     fn from(value: WebPushSubscription) -> Self {
-        StorableWebPushSubscription {
-            endpoint: value.endpoint,
-            created_at_ns: value.created_at_ns,
-            vapid_public_key: value.vapid_public_key,
-            jwt_pool: StorableWebPushJwtPool {
-                signatures: value.jwt_signatures.into_iter().map(Into::into).collect(),
-                issued_at_ns: value.jwt_issued_at_ns,
+        match value {
+            WebPushSubscription::Pending(pending) => StorableWebPushSubscription::Pending {
+                secret_key: pending.secret_key.to_vec(),
+                sender_seed: pending.sender_seed.to_vec(),
+                minted_at_ns: pending.minted_at_ns,
             },
-            notifications: (!value.notifications.is_empty()).then(|| {
-                value
-                    .notifications
-                    .into_iter()
-                    .map(StorableQueuedNotification::from)
-                    .collect()
-            }),
-            woken_again_at_ns: value.woken_again_at_ns,
+            WebPushSubscription::Ready(ready) => StorableWebPushSubscription::Ready {
+                endpoint: ready.endpoint.into_string(),
+                created_at_ns: ready.created_at_ns,
+                payload_ikm: ready.payload_ikm.into_vec(),
+                payload_keyid: ready.payload_keyid.into_vec(),
+                subscriber_key: ready.subscriber_key.into_vec(),
+                auth: ready.auth.into_vec(),
+                last_rotated_ns: ready.last_rotated_ns,
+                unanswered_pushes: ready.unanswered_pushes.map(|count| {
+                    StorableUnansweredPushCount {
+                        count: count.count,
+                        first_sent_at_ns: count.first_sent_at_ns,
+                    }
+                }),
+                probe_sent_at_ns: ready.probe_sent_at_ns,
+            },
         }
     }
 }
@@ -211,7 +468,46 @@ impl From<StorableBrowser> for Browser {
             created_at: value.created_at,
             last_used: value.last_used,
             session_count: value.session_count,
-            webpush_subscription: value.webpush_subscription.map(WebPushSubscription::from),
+            // A registration that will not read back reads as none, which is a state this
+            // entry can already be in and the one thing it recovers from by itself: the
+            // browser subscribes again and writes a row that does read. Refusing the
+            // whole anchor instead would take an identity down over a push address.
+            webpush_subscription: value.webpush_subscription.clone().and_then(|stored| {
+                WebPushSubscription::try_from(stored)
+                    .inspect_err(|reason| {
+                        ic_cdk::println!(
+                            "ERROR: dropped the registration of browser {} as unreadable: {reason}",
+                            value.id
+                        );
+                    })
+                    .ok()
+            }),
+            // An entry that does not read back is dropped, as a registration is above.
+            notifications: value
+                .inbox
+                .unwrap_or_default()
+                .0
+                .into_iter()
+                .filter_map(|queued| {
+                    InboxNotification::try_from(queued)
+                        .inspect_err(|reason| {
+                            ic_cdk::println!(
+                                "ERROR: dropped an inbox entry of browser {} as unreadable: {reason}",
+                                value.id
+                            );
+                        })
+                        .ok()
+                })
+                .collect(),
+            next_inbox_notification_id: value.next_inbox_notification_id.unwrap_or_default(),
+            notification_app: value.notification_app.map(NotificationAppRef::from),
+            same_device_browser_id: value.same_device_browser_id,
+            pending_same_device_link: value.pending_same_device_link.map(|pending_link| {
+                PendingSameDeviceLink {
+                    link_public_key: ByteBuf::from(pending_link.link_public_key),
+                    expires_at_ns: pending_link.expires_at_ns,
+                }
+            }),
         }
     }
 }
@@ -229,6 +525,24 @@ impl From<Browser> for StorableBrowser {
             webpush_subscription: value
                 .webpush_subscription
                 .map(StorableWebPushSubscription::from),
+            notification_app: value.notification_app.map(StorableNotificationAppRef::from),
+            next_inbox_notification_id: Some(value.next_inbox_notification_id),
+            same_device_browser_id: value.same_device_browser_id,
+            pending_same_device_link: value.pending_same_device_link.map(|pending_link| {
+                StorablePendingSameDeviceLink {
+                    link_public_key: pending_link.link_public_key.into_vec(),
+                    expires_at_ns: pending_link.expires_at_ns,
+                }
+            }),
+            inbox: (!value.notifications.is_empty()).then(|| {
+                StorableInbox(
+                    value
+                        .notifications
+                        .into_iter()
+                        .map(StorableInboxNotification::from)
+                        .collect(),
+                )
+            }),
         }
     }
 }
@@ -867,41 +1181,459 @@ impl Anchor {
             .map(|browser| browser.id)
     }
 
-    /// What this browser registered for Web Push, if anything.
-    pub fn webpush_subscription(&self, browser_id: BrowserId) -> Option<&WebPushSubscription> {
+    /// The browser that signed a claim token for `claiming_anchor_number`, if any still
+    /// holds the key. The successor slot only, as in [`Self::browser_by_principal`].
+    pub fn browser_that_signed_claim(
+        &self,
+        signature: &[u8],
+        claiming_anchor_number: AnchorNumber,
+        expires_at_ns: Timestamp,
+    ) -> Option<BrowserId> {
+        self.browsers
+            .iter()
+            .find(|browser| {
+                crate::browser_key::verify_notification_app_claim(
+                    &browser.next_browser_key,
+                    signature,
+                    self.anchor_number,
+                    claiming_anchor_number,
+                    expires_at_ns,
+                )
+            })
+            .map(|browser| browser.id)
+    }
+
+    /// Whether a browser of this anchor already signs with `key`. An app key comes from a
+    /// partition no browser can reach, so a collision here is not a reinstall.
+    /// Whether a browser of this identity already signs as `principal`, which an app may
+    /// not take over: the record would answer for an entry that is not its own.
+    pub fn browser_signs_as(&self, principal: Principal) -> bool {
+        self.browsers.iter().any(|browser| {
+            principal == Principal::self_authenticating(&browser.current_browser_key)
+                || principal == Principal::self_authenticating(&browser.next_browser_key)
+        })
+    }
+
+    /// The browser of this identity that points at `app_id`, where one does. At most one:
+    /// [`Anchor::point_at_notification_app`] takes the reference off every other entry.
+    pub fn browser_pointing_at_notification_app(
+        &self,
+        app_id: NotificationAppId,
+    ) -> Option<BrowserId> {
+        self.browsers
+            .iter()
+            .find(|browser| {
+                browser
+                    .notification_app
+                    .is_some_and(|reference| reference.linked_app() == Some(app_id))
+            })
+            .map(|browser| browser.id)
+    }
+
+    /// Records that `browser_id` has started an install, naming the only caller that may
+    /// complete it. Replaces any earlier pending install of that browser, so minting a
+    /// second install URL retires the first.
+    ///
+    /// `link_principal` is the principal of the one-shot key the browser generated and
+    /// put in the install URL's fragment. The app added from that URL signs as it to
+    /// link, once: nothing else is stored between the two halves, so that signature is
+    /// the whole of the authority.
+    pub fn start_notification_app_link(
+        &mut self,
+        browser_id: BrowserId,
+        link_principal: Principal,
+        expires_at_ns: Timestamp,
+    ) {
+        let Some(browser) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return;
+        };
+        browser.notification_app = Some(NotificationAppRef::Pending {
+            link_principal,
+            expires_at_ns,
+        });
+    }
+
+    /// Registers `link_public_key` on `browser_id`'s entry, replacing any earlier one, for
+    /// another entry of this identity to claim until `expires_at_ns`. An error where this
+    /// identity has no such entry.
+    pub fn start_same_device_link(
+        &mut self,
+        browser_id: BrowserId,
+        link_public_key: PublicKey,
+        expires_at_ns: Timestamp,
+    ) -> Result<(), String> {
+        let Some(browser) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return Err(format!("no browser entry {browser_id}"));
+        };
+        browser.pending_same_device_link = Some(PendingSameDeviceLink {
+            link_public_key,
+            expires_at_ns,
+        });
+        Ok(())
+    }
+
+    /// The entry `browser_id`'s entry is linked to as sharing its device, while this
+    /// identity still has it.
+    pub fn same_device_browser_of(&self, browser_id: BrowserId) -> Option<BrowserId> {
+        let browser = self.browser(browser_id)?;
+        browser
+            .same_device_browser_id
+            .filter(|linked_browser_id| self.browser(*linked_browser_id).is_some())
+    }
+
+    /// The entry of this anchor other than `claimer`, whose pending same-device link holds
+    /// `link_public_key` and has not expired at `now_ns`.
+    pub fn browser_awaiting_same_device_link(
+        &self,
+        link_public_key: &PublicKey,
+        claimer: BrowserId,
+        now_ns: Timestamp,
+    ) -> Option<BrowserId> {
+        self.browsers
+            .iter()
+            .find(|browser| {
+                browser.id != claimer
+                    && browser
+                        .pending_same_device_link
+                        .as_ref()
+                        .is_some_and(|pending_link| {
+                            pending_link.link_public_key == *link_public_key
+                                && pending_link.expires_at_ns > now_ns
+                        })
+            })
+            .map(|browser| browser.id)
+    }
+
+    /// Links `browser_id`'s entry to `same_device_browser_id`'s as sharing its device,
+    /// spending the pending link that authorized it, and unlinks each entry
+    /// `superseded_browser_ids` names from `same_device_browser_id`'s.
+    pub fn link_same_device(
+        &mut self,
+        browser_id: BrowserId,
+        same_device_browser_id: BrowserId,
+        superseded_browser_ids: &BTreeSet<BrowserId>,
+    ) {
+        if !self.browsers.iter().any(|browser| browser.id == browser_id) {
+            return;
+        }
+        for browser in self.browsers.iter_mut() {
+            if browser.id == browser_id {
+                browser.same_device_browser_id = Some(same_device_browser_id);
+                browser.pending_same_device_link = None;
+            } else if superseded_browser_ids.contains(&browser.id)
+                && browser.same_device_browser_id == Some(same_device_browser_id)
+            {
+                browser.same_device_browser_id = None;
+            }
+        }
+    }
+
+    /// The browser of this anchor whose pending install names `caller`, where the slot has
+    /// not expired.
+    pub fn browser_awaiting_link(&self, caller: Principal, now_ns: Timestamp) -> Option<BrowserId> {
+        self.browsers
+            .iter()
+            .find(|browser| match browser.notification_app {
+                Some(NotificationAppRef::Pending {
+                    link_principal,
+                    expires_at_ns,
+                }) => link_principal == caller && expires_at_ns > now_ns,
+                _ => false,
+            })
+            .map(|browser| browser.id)
+    }
+
+    /// Points `browser_id` at `app_id`, which also spends the pending install that
+    /// authorized it, and takes that record off every other entry of this identity.
+    ///
+    /// One entry per record, because the app resolves its calls through the one entry it
+    /// finds: a browser that lost its key is a second entry here while the app keeps the
+    /// key it generated, so without this the app would answer for an entry nothing is
+    /// queued on any more.
+    ///
+    /// Pointing at the record this browser already points at changes nothing, switch
+    /// included: a claim token may be spent twice, and a replay is not the user asking
+    /// for delivery back on.
+    pub fn point_at_notification_app(&mut self, browser_id: BrowserId, app_id: NotificationAppId) {
+        let Some(browser) = self
+            .browsers
+            .iter()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return;
+        };
+        if browser.is_pointing_at(app_id) {
+            return;
+        }
+        // Whether this identity wants the app to deliver is the user's answer about the
+        // app, not about whichever entry happens to hold the reference, so a rotation
+        // that moves it between this identity's browsers carries their answer along. A
+        // first link has nobody to carry it from and starts delivering, because every
+        // caller that makes one is the user asking for this app.
+        let enabled = self
+            .browsers
+            .iter()
+            .find_map(|browser| match browser.notification_app {
+                Some(NotificationAppRef::Linked {
+                    app_id: held,
+                    enabled,
+                }) if held == app_id => Some(enabled),
+                _ => None,
+            })
+            .unwrap_or(true);
+        for browser in &mut self.browsers {
+            // Every OTHER entry lets go, never this one: the entry being pointed is what
+            // the check above reads, and stripping it here would make re-pointing at the
+            // app this entry already has look like a fresh one and silently switch
+            // delivery back on.
+            if browser.id != browser_id
+                && browser
+                    .notification_app
+                    .is_some_and(|reference| reference.linked_app() == Some(app_id))
+            {
+                browser.notification_app = None;
+            }
+        }
+        let Some(browser) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return;
+        };
+        // A browser has one route. Pointing at a record leaves behind whatever address it
+        // registered for itself.
+        browser.webpush_subscription = None;
+        browser.notification_app = Some(NotificationAppRef::Linked { app_id, enabled });
+    }
+
+    /// This identity asking the app it points at to deliver for it. Never a subscription
+    /// write: the subscription is the app's and is shared.
+    pub fn enable_notification_app(&mut self, browser_id: BrowserId) {
+        self.set_notification_app_delivery(browser_id, true);
+    }
+
+    /// This identity asking the app it points at to stop delivering for it. Never a
+    /// subscription removal: the subscription is the app's and is shared with every other
+    /// identity pointing at it.
+    pub fn disable_notification_app(&mut self, browser_id: BrowserId) {
+        self.set_notification_app_delivery(browser_id, false);
+    }
+
+    fn set_notification_app_delivery(&mut self, browser_id: BrowserId, enabled: bool) {
+        let Some(browser) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return;
+        };
+        // An install that has not completed has no delivery to switch.
+        let Some(NotificationAppRef::Linked {
+            enabled: current, ..
+        }) = browser.notification_app.as_mut()
+        else {
+            return;
+        };
+        *current = enabled;
+    }
+
+    /// Forgets `app_id` on every entry of this identity that points at it.
+    ///
+    /// The record itself is not this list's to delete: only a caller holding every anchor
+    /// can see whether another identity still points at it.
+    pub fn drop_notification_app(&mut self, app_id: NotificationAppId) {
+        for browser in &mut self.browsers {
+            if !browser.is_pointing_at(app_id) {
+                continue;
+            }
+            browser.notification_app = None;
+        }
+    }
+
+    /// The entry of this identity whose calls an app signing as `app_id` acts on: one
+    /// pointing at it with delivery on. Switching delivery off is this identity saying
+    /// the app does not act for it, so there is no entry to find.
+    ///
+    /// At most one: pointing an entry at a record takes that record off every other entry
+    /// of the identity, which is what lets an app resolve its calls to a single entry.
+    pub fn browser_delivering_through(&self, app_id: NotificationAppId) -> Option<BrowserId> {
+        self.browsers
+            .iter()
+            .find(|browser| {
+                browser.is_pointing_at(app_id) && !browser.is_delivery_disabled_for(app_id)
+            })
+            .map(|browser| browser.id)
+    }
+
+    /// Clears everything this browser has waiting, which is all of it: a browser pointing
+    /// at a record has no address of its own, so every entry was bound for the record's
+    /// address and dies with it. `true` where anything went.
+    pub fn clear_notifications_for_browser(&mut self, browser_id: BrowserId) -> bool {
+        let Some(browser) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)
+        else {
+            return false;
+        };
+        let had_any = !browser.notifications.is_empty();
+        browser.notifications.clear();
+        had_any
+    }
+
+    /// This browser leaving the record it points at, which is what registering an address
+    /// of its own amounts to. Answers which record it left, so the caller can see whether
+    /// anything still points at that one.
+    ///
+    /// An install still running is left alone: it is not a route yet, and a browser whose
+    /// install never completes must keep the address it has.
+    pub fn leave_notification_app(&mut self, browser_id: BrowserId) -> Option<NotificationAppId> {
+        let browser = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.id == browser_id)?;
+        let NotificationAppRef::Linked { app_id, .. } = browser.notification_app? else {
+            return None;
+        };
+        browser.notification_app = None;
+        Some(app_id)
+    }
+
+    /// The entry this id names, where the registry still lists one.
+    pub fn browser(&self, browser_id: BrowserId) -> Option<&Browser> {
         self.browsers
             .iter()
             .find(|browser| browser.id == browser_id)
+    }
+
+    /// The app this browser points at, where it has one.
+    pub fn notification_app(&self, browser_id: BrowserId) -> Option<NotificationAppRef> {
+        self.browser(browser_id)
+            .and_then(|browser| browser.notification_app)
+    }
+
+    /// What this browser reads about the app it points at.
+    ///
+    /// The record lives outside any anchor, because one app serves however many
+    /// identities point at it, so it is asked for rather than read here.
+    ///
+    /// `None` where this browser points at nothing and where `app` finds no record: a
+    /// reference naming a record that is gone is no app this identity has, and
+    /// `last_seen_ns` is the only evidence an app still exists at all.
+    fn linked_app_info(
+        &self,
+        browser_id: BrowserId,
+        app: impl Fn(NotificationAppId) -> Option<NotificationApp>,
+    ) -> Option<NotificationAppInfo> {
+        let NotificationAppRef::Linked { app_id, enabled } = self.notification_app(browser_id)?
+        else {
+            return None;
+        };
+        let app = app(app_id)?;
+        Some(NotificationAppInfo {
+            subscribed: app.is_subscribed(),
+            enabled,
+            last_seen_ns: app.last_used_ns,
+        })
+    }
+
+    /// An install whose key is still spendable reads as neither linked nor nothing: the
+    /// app it was handed to can still finish, and only the user can open it. Past that
+    /// point it reads as nothing, because the URL on their Home Screen is frozen and no
+    /// launch of it can ever complete.
+    pub fn notification_app_status(
+        &self,
+        browser_id: BrowserId,
+        now_ns: Timestamp,
+        app: impl Fn(NotificationAppId) -> Option<NotificationApp>,
+    ) -> NotificationAppStatus {
+        match self.notification_app(browser_id) {
+            Some(NotificationAppRef::Pending { expires_at_ns, .. }) if expires_at_ns > now_ns => {
+                NotificationAppStatus::AwaitingInstall(expires_at_ns)
+            }
+            Some(NotificationAppRef::Pending { .. }) => NotificationAppStatus::NoApp,
+            Some(NotificationAppRef::Linked { .. }) => {
+                match self.linked_app_info(browser_id, app) {
+                    Some(info) => NotificationAppStatus::Linked(info),
+                    None => NotificationAppStatus::NoApp,
+                }
+            }
+            None => NotificationAppStatus::NoApp,
+        }
+    }
+
+    /// What this browser registered for Web Push, if anything.
+    pub fn webpush_subscription(&self, browser_id: BrowserId) -> Option<&WebPushSubscription> {
+        self.browser(browser_id)
             .and_then(|browser| browser.webpush_subscription.as_ref())
     }
 
     /// Replaces what this browser registered. A browser the registry no longer lists
     /// has nothing to register against, so the write is dropped.
+    ///
+    /// A browser has one route, so registering an address of its own leaves the record it
+    /// points at, and the record it left is the answer: the caller is the one that can see
+    /// whether anything still points at it. Removing a registration asks for nothing in
+    /// its place and leaves the reference where it is.
     pub fn set_webpush_subscription(
         &mut self,
         browser_id: BrowserId,
         subscription: Option<WebPushSubscription>,
-    ) {
+    ) -> Option<NotificationAppId> {
+        let left = match subscription {
+            Some(_) => self.leave_notification_app(browser_id),
+            None => None,
+        };
         if let Some(browser) = self.browsers.iter_mut().find(|one| one.id == browser_id) {
             browser.webpush_subscription = subscription;
         }
+        left
     }
 
-    /// The queue of the browser's registration, empty for one not registered.
-    pub fn notifications(&self, browser_id: BrowserId) -> &[QueuedNotification] {
-        self.webpush_subscription(browser_id)
-            .map_or(&[], |subscription| &subscription.notifications)
+    /// What this entry has waiting, empty for one with nothing.
+    pub fn notifications_for_browser(&self, browser_id: BrowserId) -> &[InboxNotification] {
+        self.browser(browser_id)
+            .map_or(&[], |browser| &browser.notifications)
     }
 
-    pub fn notifications_mut(
+    /// The inbox alone, for a caller that only empties or reads it.
+    pub fn notifications_for_browser_mut(
         &mut self,
         browser_id: BrowserId,
-    ) -> Option<&mut Vec<QueuedNotification>> {
+    ) -> Option<&mut Vec<InboxNotification>> {
+        self.inbox_and_next_id_for_browser_mut(browser_id)
+            .map(|(inbox, _)| inbox)
+    }
+
+    /// The id the next entry deposited in this browser's inbox takes.
+    pub fn next_inbox_notification_id(&self, browser_id: BrowserId) -> Option<InboxNotificationId> {
+        self.browser(browser_id)
+            .map(|browser| browser.next_inbox_notification_id)
+    }
+
+    /// The inbox together with the id its next entry takes, which a deposit needs both of.
+    pub fn inbox_and_next_id_for_browser_mut(
+        &mut self,
+        browser_id: BrowserId,
+    ) -> Option<(&mut Vec<InboxNotification>, &mut InboxNotificationId)> {
         self.browsers
             .iter_mut()
             .find(|browser| browser.id == browser_id)
-            .and_then(|browser| browser.webpush_subscription.as_mut())
-            .map(|subscription| &mut subscription.notifications)
+            .map(|browser| {
+                (
+                    &mut browser.notifications,
+                    &mut browser.next_inbox_notification_id,
+                )
+            })
     }
 
     /// Moves each browser's session count by what a write added to or took from it.
@@ -945,7 +1677,14 @@ impl Anchor {
     ///
     /// `None` rather than an empty list, because that is the shape the interface
     /// carries and no caller wants the difference.
-    pub fn browsers_info(&self) -> Option<Vec<BrowserInfo>> {
+    ///
+    /// `app` answers what a record holds, as it does for
+    /// [`Anchor::linked_app_info`], which is what keeps the two reads of an
+    /// installed app answering the same thing.
+    pub fn browsers_info(
+        &self,
+        app: impl Fn(NotificationAppId) -> Option<NotificationApp>,
+    ) -> Option<Vec<BrowserInfo>> {
         if self.browsers.is_empty() {
             return None;
         }
@@ -958,6 +1697,8 @@ impl Anchor {
                     created_at: browser.created_at,
                     last_used: browser.last_used,
                     session_count: browser.session_count,
+                    // A probe is read where it was sent, not off the identity's app list.
+                    notification_app: self.linked_app_info(browser.id, &app),
                 })
                 .collect(),
         )
@@ -1029,6 +1770,7 @@ impl Anchor {
         let id = self.next_browser_id;
         self.next_browser_id = self.next_browser_id.saturating_add(1);
         self.browsers.push(Browser {
+            next_inbox_notification_id: 0,
             id,
             current_browser_key,
             next_browser_key,
@@ -1037,6 +1779,10 @@ impl Anchor {
             last_used: now,
             session_count: 0,
             webpush_subscription: None,
+            notifications: Vec::new(),
+            notification_app: None,
+            same_device_browser_id: None,
+            pending_same_device_link: None,
         });
 
         let mut dropped = vec![];
@@ -1052,6 +1798,16 @@ impl Anchor {
                     dropped.push(self.browsers.remove(index).id);
                 }
                 None => break,
+            }
+        }
+        // A link names the entry it shares a device with, and an evicted entry is no
+        // device any more: browser ids are never reused, but nothing should point at one.
+        for browser in self.browsers.iter_mut() {
+            if browser
+                .same_device_browser_id
+                .is_some_and(|linked_browser_id| dropped.contains(&linked_browser_id))
+            {
+                browser.same_device_browser_id = None;
             }
         }
 
@@ -1308,12 +2064,15 @@ impl Anchor {
         Ok(())
     }
 
-    /// Returns `true` when appended, `false` if already present or cap
-    /// reached. Never errors — the surrounding OIDC link must not fail
-    /// just because the verified-emails bucket is full.
+    /// Appends `address`, verified at `verified_at_ns` and marked as an Apple
+    /// private relay address when `is_private_relay` is set. Returns `true`
+    /// when appended, `false` if already present or cap reached. Never errors
+    /// — the surrounding OIDC link must not fail just because the
+    /// verified-emails bucket is full.
     pub fn mirror_verified_email_from_oidc(
         &mut self,
         address: &str,
+        is_private_relay: bool,
         verified_at_ns: Timestamp,
     ) -> bool {
         if self
@@ -1329,6 +2088,7 @@ impl Anchor {
         self.verified_emails.push(VerifiedEmail {
             address: address.to_ascii_lowercase(),
             verified_at: verified_at_ns,
+            is_private_relay: Some(is_private_relay),
         });
         true
     }

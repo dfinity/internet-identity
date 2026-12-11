@@ -5,6 +5,8 @@ import {
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
+import { get } from "svelte/store";
+import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
 import { promiseQueue } from "$lib/utils/promiseQueue";
 import { getDapps } from "$lib/legacy/flows/dappsExplorer/dapps";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
@@ -269,7 +271,7 @@ export const handleLegacyAttributes =
         .then(throwCanisterError);
 
       const { certified_attributes, expires_at_timestamp_ns } = await retryFor(
-        5,
+        8,
         () =>
           authenticated.actor
             .get_attributes({
@@ -372,6 +374,7 @@ const resolveConsentPipeline = async (params: {
             .list_available_attributes({
               identity_number: authenticated.identityNumber,
               attributes: [],
+              include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
             })
             .then(throwCanisterError)
         : Promise.resolve([]);
@@ -457,7 +460,7 @@ const certifyAndSend = async (params: {
       })
       .then(throwCanisterError);
 
-    const { signature } = await retryFor(5, () =>
+    const { signature } = await retryFor(8, () =>
       authenticated.actor
         .get_icrc3_attributes({
           origin,
@@ -546,6 +549,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
         .list_available_attributes({
           identity_number: authenticated.identityNumber,
           attributes: [],
+          include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
         })
         .then(throwCanisterError);
       const availableKeys = new Set(available.map(([key]) => key));
@@ -635,6 +639,7 @@ export const handleIcrc3OneClickSsoAttributes =
         .list_available_attributes({
           identity_number: authenticated.identityNumber,
           attributes: [],
+          include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
         })
         .then(throwCanisterError);
       const availableKeys = new Set(available.map(([key]) => key));

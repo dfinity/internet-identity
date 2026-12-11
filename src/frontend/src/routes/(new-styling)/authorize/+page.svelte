@@ -24,6 +24,8 @@
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
 
   import RedirectAnimationView from "./views/RedirectAnimationView.svelte";
+  import AppleConnectingView from "$lib/components/views/AppleConnectingView.svelte";
+  import { callWhenAppleSheetIsCanceled } from "$lib/utils/appleSheet";
   import SsoConnectErrorView from "./views/SsoConnectErrorView.svelte";
   import SsoConnectingView from "$lib/components/views/SsoConnectingView.svelte";
   import UpgradeSuccessView from "./views/UpgradeSuccessView.svelte";
@@ -32,6 +34,7 @@
   import AuthWizardView from "./views/AuthWizardView.svelte";
   import AttributeConsentView from "./views/AttributeConsentView.svelte";
   import NotifOptInView from "./views/NotifOptInView.svelte";
+  import NotifProbingView from "./views/NotifProbingView.svelte";
   import {
     type AttributeConsent,
     attributeConsentStore,
@@ -39,6 +42,7 @@
     attributeConsentResultStore,
   } from "$lib/stores/attributeConsent.store";
   import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
+  import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
   import {
     notificationConsentSettledStore,
     notificationConsentStore,
@@ -53,7 +57,9 @@
   import {
     decodeJWT,
     findConfig,
+    isAppleSignInSheetBrowser,
     isOpenIdCancelError,
+    PopupBlockedError,
     selectAuthScopes,
   } from "$lib/utils/openID";
   import { AuthFlow } from "$lib/flows/authFlow.svelte";
@@ -92,6 +98,9 @@
   // channel. The early exits below (and a failure in `resumeOpenId`) set this
   // back to `false`, which is what surfaces the regular fall-back UI.
   let openIdResumeProcessing = $state(data.flow === "openid-resume");
+  // The redirect to Apple is waiting behind the native Sign in with Apple
+  // sheet, which keeps this page on screen.
+  let isBehindAppleSheet = $state(false);
   let ssoInitError = $state<{ cause: unknown }>();
   // Set when a 1-click SSO redemption hits the normal-login-required fail-safe.
   // Holds everything the dialog needs to run one normal (primary-client)
@@ -195,6 +204,11 @@
       if (isOpenIdCancelError(e)) {
         return;
       }
+      if (e instanceof PopupBlockedError) {
+        // Stays on the dialog, whose button can still open the pop-up.
+        handleError(e);
+        return;
+      }
       ssoNormalLogin = undefined;
       handleError(e);
     }
@@ -257,7 +271,25 @@
       "ii-openid-authorize-state",
       next.searchParams.get("state")!,
     );
+    if (
+      next.origin === "https://appleid.apple.com" &&
+      isAppleSignInSheetBrowser(navigator.userAgent)
+    ) {
+      isBehindAppleSheet = true;
+      callWhenAppleSheetIsCanceled(returnToApp);
+    }
     window.location.assign(next);
+  };
+
+  /**
+   * Close this window when the app opened it; in a tab the app navigated to
+   * II instead (the URL transport), closing does nothing, so go back to it.
+   */
+  const returnToApp = () => {
+    window.close();
+    if (!window.closed) {
+      window.history.back();
+    }
   };
 
   /**
@@ -630,7 +662,10 @@
 {/snippet}
 
 {#if data.flow === "openid-init"}
-  <!-- OpenID init — nothing to render, onMount redirects to provider. -->
+  <!-- OpenID init — onMount redirects to the provider; only Apple's native sheet keeps this page on screen. -->
+  {#if isBehindAppleSheet}
+    <AppleConnectingView onReturnToApp={returnToApp} />
+  {/if}
 {:else if data.flow === "sso-init"}
   {#if ssoInitError !== undefined}
     <SsoConnectErrorView
@@ -647,6 +682,9 @@
 {:else if $notificationConsentStore !== undefined && $notificationConsentSettledStore === undefined}
   <!-- Notification consent — runs after authorize, before the redirect. -->
   {@render panelWrapper(notificationConsentContent)}
+{:else if $notificationProbeStore && $authorizedStore !== undefined}
+  <!-- The sign-in is probing this device's notification path before it answers. -->
+  {@render panelWrapper(notificationProbeContent)}
 {:else if (!holdingScreen && $authorizedStore !== undefined) || (data.flow === "openid-resume" && openIdResumeProcessing)}
   <!-- Authorized or OpenID callback processing — show redirect animation. -->
   <RedirectAnimationView />
@@ -682,6 +720,7 @@
 {#snippet notificationConsentContent()}
   {#if $notificationConsentStore !== undefined}
     {#key $notificationConsentStore}
+      {@const context = $notificationConsentStore}
       <NotifOptInView
         appName={dapp.name}
         appLogo={dapp.logo}
@@ -690,10 +729,18 @@
         actor={$notificationConsentStore.actor}
         device={$notificationConsentStore.device}
         consented={$notificationConsentStore.consented}
-        onDone={() => notificationConsentStore.settle()}
+        installFirst={$notificationConsentStore.installFirst}
+        isRepair={$notificationConsentStore.isRepair}
+        disabledInstalledApps={$notificationConsentStore.disabledInstalledApps}
+        isTurnedOn={$notificationConsentStore.isTurnedOn}
+        onDone={() => notificationConsentStore.settle(context)}
       />
     {/key}
   {/if}
+{/snippet}
+
+{#snippet notificationProbeContent()}
+  <NotifProbingView />
 {/snippet}
 
 {#snippet upgradeSuccessContent()}

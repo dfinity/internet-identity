@@ -337,10 +337,10 @@ type InternetIdentityInit = record {
     // stored value across an upgrade, `opt null` clears it, `opt opt c`
     // sets it to `c`.
     dnssec_config : opt opt DnssecConfig;
-    // DoH (DNS-over-HTTPS) fallback configuration. Allowlists the
-    // domains for which the canister may fetch DKIM/DMARC TXT records
-    // via HTTP outcalls when no DNSSEC chain is available — see
-    // `docs/ongoing/email-recovery.md` §7.6. Same set/clear pattern.
+    // DoH (DNS-over-HTTPS) configuration. While set, the canister fetches
+    // DKIM/DMARC TXT records via HTTP outcalls for any email domain when no
+    // DNSSEC chain is available; while unset, it doesn't. Same set/clear
+    // pattern.
     doh_config : opt opt DohConfig;
     // URL of the official MCP connector the deployment ships, if any. Same
     // set/clear pattern as `dnssec_config`: null keeps the previously stored
@@ -372,14 +372,15 @@ type DnssecRootAnchor = record {
     digest : blob;
 };
 
-// DoH (DNS-over-HTTPS) fallback configuration.
+// DoH (DNS-over-HTTPS) configuration.
 //
-// The canister will only fetch DKIM/DMARC TXT records via HTTP outcalls
-// for an FQDN whose registered domain is in `allowed_domains`. Cache
-// entries are populated on demand and re-used until `max_cache_age_secs`
-// elapses (default 3600s when null, capped at 24h).
+// Lookups for a registered domain in `reserved_domains` (matched
+// case-insensitively) draw from an outcall budget of their own, so lookups
+// for other domains can never use up the capacity these domains rely on.
+// Null reserves no domain. Cache entries are populated on demand and re-used
+// until `max_cache_age_secs` elapses (default 3600s when null).
 type DohConfig = record {
-    allowed_domains : vec text;
+    reserved_domains : opt vec text;
     max_cache_age_secs : opt nat64;
 };
 
@@ -459,7 +460,7 @@ type OpenIdEmailVerification = variant {
     Microsoft;
     // Trusts email_verified like Google. Apple's private relay addresses,
     // which only senders registered with II's Apple developer team can deliver
-    // mail to, are not kept on the credential at all.
+    // mail to, are listed by `list_available_attributes` only on request.
     Apple;
 };
 
@@ -644,6 +645,8 @@ type EmailRecoveryCredential = record {
 type VerifiedEmail = record {
     address : text;
     verified_at : Timestamp;
+    // `opt true` for an Apple private relay address; absent counts as not one.
+    is_private_relay : opt bool;
 };
 
 type EmailChallenge = record {
@@ -747,7 +750,6 @@ type EmailChallengeError = variant {
     Unauthorized : principal;
     NonceUnknown;
     NonceExpired;
-    DomainNotAllowlisted : text;
     DohFetchFailed : DohFailureReason;
     DomainNotSupported : text;
     EmailVerificationFailed : text;
@@ -1089,6 +1091,37 @@ type BrowserInfo = record {
     last_used : Timestamp;
     // Sessions this browser holds. Zero means it is signed in to nothing.
     session_count : nat32;
+    // The Home Screen app this browser points at, where it has one. Absent is "not
+    // installed, or installed and never opened": the record is created by the app's
+    // first open, so there is nothing to point at before that. Absent too where the
+    // record this browser points at is gone, and where this deployment does not notify.
+    notification_app : opt NotificationAppInfo;
+};
+
+// Asks what this browser's entry says about the app it points at, for a page that has
+// the browser key and no session.
+type GetNotificationAppStatusRequest = record {
+    anchor_number : UserNumber;
+};
+
+type NotificationAppInfo = record {
+    // Whether the app has registered for Web Push. False means it has been opened and
+    // the permission has not been given yet.
+    subscribed : bool;
+    // Whether this identity wants it to deliver.
+    enabled : bool;
+    // When the app last called, which is the only evidence there is that it still
+    // exists: nothing says when a user deletes a web app from their Home Screen.
+    last_seen_ns : nat64;
+};
+
+// What a browser has. An install reads as AwaitingInstall only while its key can still be
+// spent; past that the app holding it can never finish, so it reads as nothing.
+type NotificationAppStatus = variant {
+    Linked : NotificationAppInfo;
+    // When the key this browser handed its install stops being spendable.
+    AwaitingInstall : nat64;
+    NoApp;
 };
 
 type PrepareAccountSessionRequest = record {
@@ -1387,6 +1420,29 @@ type PrepareMcpRegistrationDelegation = record {
 type McpRegistrationV2 = record {
     expiration : Timestamp;
     permissions : Permissions;
+};
+
+type McpFilterLiveSessionsRequest = record {
+    // The MCP session principals to look up: the self-authenticating principals
+    // of MCP servers' session keys. At most 1000.
+    session_principals : vec principal;
+};
+
+type McpLiveSession = record {
+    session_principal : principal;
+    // When the session's grant expires, in ns since the epoch.
+    expiration : Timestamp;
+};
+
+type McpFilterLiveSessionsResponse = record {
+    // The requested session principals that hold a live MCP session, in
+    // request order and without repeats.
+    live_sessions : vec McpLiveSession;
+};
+
+type McpFilterLiveSessionsError = variant {
+    // The request named more session principals than one call may look up.
+    TooManySessions : record { limit : nat64 };
 };
 
 type GetAccountsError = variant {
@@ -1733,7 +1789,10 @@ type PrepareIcrc3AttributeRequest = record {
     // II account for the relying party.
     account_number : opt AccountNumber;
 
-    // The attributes to be certified.
+    // The attributes to be certified. An `email` or `verified_email` value
+    // that is an Apple private relay address is certified together with the
+    // same key suffixed `_private_relay`, set to "true" (e.g. `email` and
+    // `email_private_relay`). Other values get no such key.
     attributes : vec AttributeSpec;
 
     // The nonce is a 32-byte value generated by the relying party.
@@ -1799,6 +1858,11 @@ type ListAvailableAttributesRequest = record {
     // `"email"`) which matches all scopes.
     // If not provided, all available attributes are returned.
     attributes : opt vec text;
+
+    // Whether Apple private relay addresses are listed, as `email` and
+    // `verified_email` rows. They only take mail from senders registered with
+    // II's Apple developer team. Absent or `false` leaves them out.
+    include_private_relay_emails : opt bool;
 };
 
 type ListAvailableAttributesResponse = vec record { text; blob };
@@ -1821,6 +1885,24 @@ type NotificationRevokeConsentError = variant {
     InternalCanisterError : text;
 };
 
+// What an app is told about its own consent. A record rather than a bare bool, so a
+// second fact about the decision can be added without a breaking change.
+type AppNotificationConsentStatusResponse = record {
+    is_granted : bool;
+};
+
+type AppNotificationConsentStatusError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
+type AppRevokeNotificationConsentError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
 type NotificationGrantConsentRequest = record {
     anchor_number : UserNumber;
     origin : text;
@@ -1836,15 +1918,35 @@ type NotificationConsentGrantedRequest = record {
     origin : text;
 };
 
-// What a browser uploads when it registers for Web Push, and how it replaces a pool
-// that is running out: the same endpoint with a newer jwt_issued_at_ns. Signed with the
-// browser key it signs in with, which is what says the subscription is this browser's.
+// What a browser uploads when it registers for Web Push. Signed with the browser key it
+// signs in with, which is what says the subscription is this browser's.
 type SetWebPushSubscriptionRequest = record {
     anchor_number : UserNumber;
     endpoint : text;                   // the relay URL the browser was issued
-    vapid_public_key : blob;           // uncompressed SEC1 P-256, echoed to the relay as k=
-    jwt_signatures : vec blob;         // one raw ECDSA signature per validity window
-    jwt_issued_at_ns : nat64;
+    // The subscription's own public key, uncompressed SEC1 P-256. Public: it decrypts
+    // nothing without a private scalar and forges nothing without the auth secret.
+    p256dh : blob;                     // 65 bytes
+    // The public half of the pair the browser minted to encrypt the auth secret with,
+    // uncompressed SEC1 P-256. The canister needs it to run its half of the agreement.
+    transport_key : blob;              // 65 bytes
+    // The subscription's 16-byte auth secret under AES-128-GCM, 32 bytes with its tag.
+    // Encrypted because an ingress call is not confidential, and (endpoint, p256dh, auth)
+    // is all a forged push the browser will decrypt needs. It is encrypted to the
+    // transport key prepare_webpush_subscription minted for this caller, whose private half
+    // never leaves the canister and is dropped as soon as this call spends it.
+    sealed_auth : blob;                // 32 bytes
+};
+
+// Both keys a browser needs before it can subscribe.
+type PrepareWebPushSubscriptionResponse = record {
+    vapid_public_key : blob;           // uncompressed SEC1 P-256
+    transport_public_key : blob;       // minted for this caller and this attempt
+};
+
+type PrepareWebPushSubscriptionError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    InternalCanisterError : text;
 };
 
 type RemoveWebPushSubscriptionRequest = record {
@@ -1855,8 +1957,10 @@ type RemoveWebPushSubscriptionRequest = record {
 type SetWebPushSubscriptionError = variant {
     // The caller signs with no key this identity is signed in from.
     InvalidBrowserKey;
-    // The pool offered is not newer than the one this endpoint already holds.
-    StaleJwtPool;
+    // Nothing here can open sealed_auth: the transport key it was encrypted to has
+    // expired, or a later prepare_webpush_subscription from this browser replaced it. Fetch the
+    // keys again and re-send.
+    TransportKeyExpired;
     InternalCanisterError : text;
 };
 
@@ -1865,24 +1969,325 @@ type RemoveWebPushSubscriptionError = variant {
     InternalCanisterError : text;
 };
 
+// Registers the one-shot key a browser is about to hand its install, so the app that
+// spends it is the one this browser sent. Authorized by the caller being a browser this
+// identity is signed in from; the principal named here is what authorizes the
+// link_notification_app call that follows.
+type PrepareNotificationAppLinkRequest = record {
+    anchor_number : UserNumber;
+    // The principal of the one-shot key this browser puts in the install URL.
+    link_principal : principal;
+};
+
+type PrepareNotificationAppLinkError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // The anonymous principal is held by everyone, so an install offered to it is one
+    // anybody could complete.
+    LinkPrincipalIsAnonymous;
+    // This browser already points at an app that is delivering for this identity, and
+    // an install takes delivery off it.
+    AppAlreadyDelivering;
+    InternalCanisterError : text;
+};
+
+// Numbers a Home Screen app's record. Public, so every call naming one is checked
+// against the principal the record belongs to.
+type NotificationAppId = nat64;
+
+type LinkNotificationAppRequest = record {
+    anchor_number : UserNumber;
+    // The principal the app signs as, over the key it generated in its own partition.
+    app_principal : principal;
+    // The record this app already has, where it is linking a second identity to the app
+    // it is running as. Null is a first install and takes a record of its own.
+    app_id : opt NotificationAppId;
+};
+
+type LinkNotificationAppResponse = record {
+    // Kept by the app, so a later link names the record it already has.
+    app_id : NotificationAppId;
+};
+
+type LinkNotificationAppError = variant {
+    // The record is keyed by this principal, and the anonymous one is held by everyone,
+    // so any caller at all would resolve to that record.
+    AppPrincipalIsAnonymous;
+    // No browser of this identity is waiting for this caller, or the install it started
+    // has expired.
+    NoPendingLink;
+    // A browser of this identity already signs as that principal.
+    PrincipalAlreadyInUse;
+    InternalCanisterError : text;
+};
+
+// This identity asking the app its browser points at to deliver for it, which is also
+// what asks the app to prove it is still there: a reference that is off is skipped when
+// the canister picks who to send to, so the two cannot be separated. Probing first would
+// find nothing to wake, and switching on first would announce it and then say the same
+// thing again on the probe. The probe is the announcement. Where nothing can be woken the
+// switch does not stay on.
+//
+// Never a subscription write: the subscription is the app's and is shared.
+type EnableNotificationAppRequest = record {
+    anchor_number : UserNumber;
+};
+
+type EnableNotificationAppError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // This browser points at no app.
+    NoNotificationApp;
+    // Nothing could be woken, so nothing was switched on: the app has registered
+    // nothing, the browser counts as gone, or there was no room for another outcall.
+    NotReachable;
+    InternalCanisterError : text;
+};
+
+// This identity asking the app its browser points at to stop delivering for it. Never a
+// subscription removal: the subscription is the app's and is shared with every other
+// identity pointing at it.
+type DisableNotificationAppRequest = record {
+    anchor_number : UserNumber;
+};
+
+type DisableNotificationAppError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // This browser points at no app.
+    NoNotificationApp;
+    InternalCanisterError : text;
+};
+
+// Asks which identities a Home Screen app delivers for, named by the app's own record.
+type NotificationAppAnchorsRequest = record {
+    app_id : NotificationAppId;
+};
+
+// Offers the Home Screen app this browser has to another identity signed in on the
+// same browser, which is the only party that can reach both. The handle says nothing
+// about which app it is.
+type OfferNotificationAppRequest = record {
+    anchor_number : UserNumber;
+};
+
+type OfferNotificationAppError = variant {
+    // The caller is no browser of this identity.
+    Unauthorized : principal;
+    // This browser has no app to offer.
+    NoNotificationApp;
+    InternalCanisterError : text;
+};
+
+// Points a browser of the identity being added at the Home Screen app another identity on
+// the same device already has. One device has one such app, so a second identity joins the
+// existing one rather than installing its own.
+//
+// The signature is the whole authority and nothing is stored between the two halves: a
+// browser of the offering identity signs over both anchor numbers and the expiry, and this
+// call spends it. Only a key that identity still holds verifies, and the expiry is bounded
+// from above, so an old signature is worthless.
+type ClaimNotificationAppRequest = record {
+    anchor_number : UserNumber;            // the identity being added; the caller is a browser of it
+    offering_anchor_number : UserNumber;   // the identity that has the app
+    expires_at_ns : nat64;                 // no more than 30 minutes ahead of canister time
+    signature : blob;                      // made by a browser of the offering identity
+};
+
+type ClaimNotificationAppError = variant {
+    // The key the caller signed with is no browser key of the identity it named.
+    InvalidBrowserKey;
+    // No browser of the offering identity signed this, or the one that did has
+    // rotated its key past it since.
+    InvalidClaimToken;
+    ClaimTokenExpired;
+    // The offering identity's browser points at no app to hand over.
+    NoNotificationApp;
+    InternalCanisterError : text;
+};
+
 type GetWebPushSubscriptionStatusRequest = record {
     anchor_number : UserNumber;
 };
 
 // What a browser is registered with, so the frontend can tell a registration that is
-// still live from one another identity's re-subscribe left behind, and knows when to
-// sign the next pool.
+// still live from one another identity's re-subscribe left behind.
 type WebPushSubscriptionStatus = record {
     endpoint : text;        // compared against the one the browser holds
-    pool_len : nat32;       // windows covered, not a count of unused signatures
-    issued_at_ns : nat64;   // window i expires at issued_at_ns + (i + 1) * window
+    // Null where the notification of every push posted through it has been removed since.
+    unanswered_pushes : opt UnansweredPushes;
+    // When the push service last accepted Internet Identity's own notification, sent
+    // through it to check it. Null once a notification pushed through it has been
+    // removed since: that is the answer.
+    probe_sent_at_ns : opt Timestamp;
+};
+
+// Pushes posted through one subscription whose notifications nothing has removed since.
+type UnansweredPushes = record {
+    count : nat32;
+    first_sent_at_ns : Timestamp;
+    // At least 3 of them, the first sent at least an hour ago: worth a probe.
+    is_past_limit : bool;
+};
+
+// A way this identity's notifications reach the calling browser's device.
+type NotificationPath = variant {
+    // Where this browser's wake-ups go: its own subscription, or the ICP Alerts app it
+    // routes through.
+    ThisBrowser;
+    // That app's installed web apps of one of its frontends that deliver for one account:
+    // on the entries linked to this browser entry as sharing its device, and on this
+    // browser entry itself where the app disabled them. One that shares this browser entry
+    // and is not disabled checks its own path, and is not on this one.
+    InstalledApps : InstalledAppsPath;
+};
+
+type InstalledAppsPath = record {
+    origin : FrontendHostname;
+    // The account at that app whose installed web apps these are.
+    account_principal : principal;
+    // The frontend of that app the installed web apps are served from, where it is not the
+    // app's own origin: one the app lists in its /.well-known/ii-alternative-origins. Null
+    // is the app's own origin.
+    frontend_origin : opt FrontendHostname;
+};
+
+type GetNotificationPathStatusRequest = record {
+    anchor_number : UserNumber;
+    path : NotificationPath;
+};
+
+type NotificationPathStatus = record {
+    // One per subscription on the path that can deliver now, and one per installed web
+    // app on it that its app disabled. Empty where there is none.
+    subscriptions : vec SubscriptionDeliveryStatus;
+};
+
+type SubscriptionDeliveryStatus = record {
+    // Null where the notification of every push posted through it has been removed since.
+    unanswered_pushes : opt UnansweredPushes;
+    // When the push service last accepted Internet Identity's own notification, sent
+    // through it to check it. Null once a notification pushed through it has been
+    // removed since: that is the answer.
+    probe_sent_at_ns : opt Timestamp;
+    // Whether that probe, unanswered, has been out 10 seconds by the canister's clock, the
+    // least time it is given to be answered before remove_unanswered_pwa_webpush_subscriptions
+    // removes its subscription. False where no probe is outstanding.
+    has_probe_had_its_answer_time : bool;
+    // Whether the app disabled this installed web app subscription on its device: nothing
+    // is sent to it, and the device is not notified another way.
+    is_disabled : opt bool;
+};
+
+type GetNotificationPathStatusError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    InternalCanisterError : text;
+};
+
+type ProbeNotificationPathRequest = record {
+    anchor_number : UserNumber;
+    path : NotificationPath;
+};
+
+type ProbeNotificationPathError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // Nothing on the path can be woken now.
+    NotReachable;
+    InternalCanisterError : text;
+};
+
+type RemoveUnansweredPwaWebPushSubscriptionsRequest = record {
+    anchor_number : UserNumber;
+    origin : FrontendHostname;
+    // The account at that app whose installed web apps to remove.
+    account_principal : principal;
+    // The frontend of that app the installed web apps are served from, where it is not the
+    // app's own origin: one the app lists in its /.well-known/ii-alternative-origins. Null
+    // is the app's own origin.
+    frontend_origin : opt FrontendHostname;
+};
+
+type RemoveUnansweredPwaWebPushSubscriptionsError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    InternalCanisterError : text;
+};
+
+// Whether the calling installed web app's browser entry shares its device with another
+// way this identity is notified. NoOtherPath wherever the identity has not allowed the
+// app to notify it.
+type SameDeviceLinkStatus = variant {
+    // This entry is already linked to another entry of the identity.
+    Linked;
+    // Another signed-in entry of the identity may deliver this app's notifications:
+    // through ICP Alerts it has switched on, or through its own subscription.
+    OtherPathMayDeliver;
+    NoOtherPath;
+};
+
+type AppGetSameDeviceLinkStatusError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
+type AppPrepareSameDeviceLinkRequest = record {
+    // A one-shot P-256 public key, DER-encoded SPKI as WebCrypto exports it. Accepted by
+    // claim_same_device_link for 30 minutes.
+    link_public_key : blob;
+};
+
+type AppPrepareSameDeviceLinkError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
+type ClaimSameDeviceLinkRequest = record {
+    anchor_number : UserNumber;
+    link_public_key : blob;
+    // By the one-shot key, over "ii-same-device-link", anchor_number as 8 big-endian
+    // bytes, the length of the caller's principal as one byte, and that principal.
+    signature : blob;
+};
+
+type ClaimSameDeviceLinkError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // No other entry of this identity awaits that key, or its 30 minutes are up.
+    NoPendingLink;
+    // Also what the text names when an entry is already linked, the caller holds an
+    // installed web app of its own, or the signature is not that key's over this claim.
+    InternalCanisterError : text;
+};
+
+type AppProbePwaWebPushSubscriptionRequest = record {
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+type AppProbePwaWebPushSubscriptionError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    // The session's installed web app has no subscription that can be woken now.
+    NotReachable;
+    InternalCanisterError : text;
 };
 
 // ===== Notifications sent by an app =====
 
-// Scoped to (origin, recipient), and shared across the canisters sending for
-// one origin.
+// Scoped to the recipient and the canister sending it: two canisters may each use
+// one id for one recipient.
 type NotificationId = nat64;
+
+// Internet Identity's own id for one entry in one browser's inbox, assigned when the entry
+// is deposited and unique within that inbox. A wake-up names its entry by this, so the
+// service worker shows the notification the push was sent for.
+type InboxNotificationId = nat64;
 
 type Urgency = variant { VeryLow; Low; Normal; High };
 
@@ -1898,8 +2303,15 @@ type Notification = record {
 // Applies in order: a later entry for a (recipient, id) replaces an earlier
 // one, as a re-send replaces a notification that is still pending.
 type SendNotificationArg = record {
+    // The frontend the notifications are sent for. Without derivation_origin, also
+    // the application whose users receive them.
     origin : FrontendHostname;
     notifications : vec Notification;
+    // The application whose users receive the notifications, where origin is one of
+    // its frontends: the derivation origin that frontend signs in with. The
+    // application must list origin in its /.well-known/ii-alternative-origins, and
+    // its sender list must name the caller.
+    derivation_origin : opt FrontendHostname;
 };
 
 type NotAcceptedReason = variant {
@@ -1920,9 +2332,12 @@ type SendNotificationResponse = record {
 };
 
 type SendNotificationError = variant {
-    // The origin lists no such sender: no file, an empty or unusable one, or
-    // one that does not name the caller.
+    // The application lists no such sender: no file, an empty or unusable one,
+    // or one that does not name the caller.
     NoSuchSender;
+    // The application at derivation_origin lists no such frontend: no file, an
+    // unusable one, or one that does not name it.
+    NoSuchFrontend;
     TooManyNotifications : record { limit : nat32 };
     InternalCanisterError : text;
 };
@@ -1968,39 +2383,243 @@ type NotificationDelegationError = variant {
 
 // ===== Notifications a browser has yet to show =====
 
-type GetNextNotificationRequest = record {
+type GetNotificationRequest = record {
     anchor_number : UserNumber;
+    // Whose inbox holds it. An app's key signs for every browser pointing at the app, so
+    // the browser cannot be taken from the caller alone.
+    browser_id : nat32;
+    inbox_notification_id : InboxNotificationId;
 };
 
 // What a service worker shows for one wake-up: the app and account it is for, the
 // canister holding its content, and which notification.
 type NotificationToShow = record {
-    origin : FrontendHostname;
+    // Null where Internet Identity sent this itself: it is about the identity rather
+    // than an app, so there is no origin to name and none is looked up.
+    origin : opt FrontendHostname;
     account_number : opt AccountNumber;   // null = the unreserved default account
     canister_id : principal;
     id : NotificationId;
+    // Set where Internet Identity sent this itself, and what it has to say. An app's
+    // notification carries no text: the service worker fetches it from the app with a
+    // delegation it mints for the purpose, which is what keeps the content off the push
+    // service. One of these carries no text either, for the same reason, but there is
+    // nothing to fetch and nobody to mint for. The words are the frontend's, so this
+    // says what happened rather than what to show.
+    event : opt NotificationEvent;
 };
 
-// Null once nothing is left to show.
-type GetNextNotificationResponse = record {
+// Something Internet Identity has to tell the user about their own identity.
+type NotificationEvent = variant {
+    // This device now receives this identity's notifications.
+    NotificationsOn : IdentityForNotification;
+};
+
+// Which identity a notification is about, in the terms the user knows it by: nobody
+// recognises an identity by its number.
+type IdentityForNotification = record {
+    anchor_number : UserNumber;
+    name : opt text;
+};
+
+// Asks the canister to wake the Home Screen app this browser points at, so the browser
+// can learn whether it is still there. Nothing says when a user deletes a web app, so
+// the only way to find out is to send it something and see what happens.
+type ProbeNotificationAppRequest = record {
+    anchor_number : UserNumber;
+};
+
+type ProbeNotificationAppError = variant {
+    // The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey;
+    // This browser points at no app, so there is nothing to wake.
+    NoNotificationApp;
+    // Nothing was sent, so there is nothing to watch for: the app has registered
+    // nothing, this identity has it switched off or is signed out on this browser, the
+    // browser counts as gone, or there was no room for another outcall. The browser's
+    // own registration is never woken instead.
+    NotReachable;
+    InternalCanisterError : text;
+};
+
+// Null where the named entry is gone: taken, expired, or dropped with the registration.
+type GetNotificationResponse = record {
     notification : opt NotificationToShow;
 };
 
-type GetNextNotificationError = variant {
-    // Also a caller that is no browser of the identity.
+type GetNotificationError = variant {
+    // The caller signs with no key this identity is signed in from, and with no key of
+    // an app one of its browsers routes through.
+    InvalidBrowserKey;
     InternalCanisterError : text;
 };
 
 type RemoveNotificationRequest = record {
     anchor_number : UserNumber;
-    // As browser_get_next_notification returned it.
-    notification : NotificationToShow;
+    browser_id : nat32;
+    // As the wake-up that announced it named it.
+    inbox_notification_id : InboxNotificationId;
+    // Why the worker could not show it. Absent where it did.
+    not_shown : opt NotShownReason;
+};
+
+// Why the service worker could not show a notification: its call to the app's canister
+// for the content failed, which only the device sees.
+type NotShownReason = variant {
+    // The call got no answer.
+    PayloadUnreachable;
+    // The app's canister rejected the call or trapped.
+    PayloadRejected;
 };
 
 type RemoveNotificationResponse = record {};
 
 type RemoveNotificationError = variant {
-    // Also a caller that is no browser of the identity.
+    // The caller signs with no key this identity is signed in from, and with no key of
+    // an app one of its browsers routes through.
+    InvalidBrowserKey;
+    InternalCanisterError : text;
+};
+
+// ===== Notifications to an app's own installed web app =====
+
+type AppPreparePwaWebPushSubscriptionRequest = record {
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+type AppPreparePwaWebPushSubscriptionError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    // The identity has not allowed this app to notify it.
+    NotificationsNotAllowed;
+    // The app lists no such frontend: no file, an unusable one, or one that does not
+    // name frontend_origin.
+    NoSuchFrontend;
+    InternalCanisterError : text;
+};
+
+// What an installed web app's page registers. Null removes the subscription held for the
+// calling session's browser, account and frontend.
+type AppSetPwaWebPushSubscriptionRequest = record {
+    subscription : opt PwaWebPushSubscription;
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+// The fields and encodings of SetWebPushSubscriptionRequest, with sealed_auth encrypted
+// to the transport key app_prepare_pwa_webpush_subscription answered.
+type PwaWebPushSubscription = record {
+    endpoint : text;
+    p256dh : blob;                     // 65 bytes
+    transport_key : blob;              // 65 bytes
+    sealed_auth : blob;                // 32 bytes
+};
+
+type AppSetPwaWebPushSubscriptionError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    // The identity has not allowed this app to notify it.
+    NotificationsNotAllowed;
+    // Nothing here can open sealed_auth: the transport key it was encrypted to has
+    // expired, a later prepare replaced it, or the app no longer lists this frontend.
+    // Prepare again and re-send.
+    TransportKeyExpired;
+    // Another subscription, of an account still signed in on its browser, holds this
+    // endpoint. Subscribe again for a fresh endpoint and re-send.
+    EndpointInUse;
+    InternalCanisterError : text;
+};
+
+type AppDisablePwaWebPushSubscriptionRequest = record {
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+type AppDisablePwaWebPushSubscriptionError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    // The app no longer lists frontend_origin in its /.well-known/ii-alternative-origins.
+    NoSuchFrontend;
+    InternalCanisterError : text;
+};
+
+type AppGetPwaWebPushSubscriptionStatusRequest = record {
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+// Whether the session's browser, account and frontend are subscribed, and at which
+// endpoint.
+type PwaWebPushSubscriptionStatus = variant {
+    // Nothing is subscribed for the session's account, the subscription awaits its
+    // app_set_pwa_webpush_subscription, or it delivers for another account.
+    NotSubscribed;
+    // The app disabled it for the session's account with
+    // app_disable_pwa_webpush_subscription. Nothing is sent to it until a subscription is
+    // prepared or set again, or the user allows notifications on the device again.
+    Disabled;
+    Subscribed : WebPushSubscriptionStatus;
+};
+
+type AppGetPwaWebPushSubscriptionStatusError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
+type AppGetPwaNotificationRequest = record {
+    // As the wake-up that announced it named it.
+    inbox_notification_id : InboxNotificationId;
+};
+
+// Both null where the named entry is gone, or is not this app's for this session.
+type AppGetPwaNotificationResponse = record {
+    notification : opt PwaNotification;
+    // Set where Internet Identity sent this itself, and what it has to say.
+    event : opt PwaNotificationEvent;
+};
+
+// Something Internet Identity tells an installed web app's user.
+type PwaNotificationEvent = variant {
+    // This installed web app receives notifications.
+    NotificationsOn;
+};
+
+// Which notification to fetch the content of, and from which canister.
+type PwaNotification = record {
+    canister_id : principal;
+    id : NotificationId;
+};
+
+type AppGetPwaNotificationError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
+    InternalCanisterError : text;
+};
+
+type AppRemovePwaNotificationRequest = record {
+    // As the wake-up that announced it named it.
+    inbox_notification_id : InboxNotificationId;
+    // Why the worker could not show it. Absent where it did.
+    not_shown : opt NotShownReason;
+    // The frontend of the session's app the installed web app is served from, where it is
+    // not the app's own origin: one the app lists in its /.well-known/ii-alternative-origins.
+    // Null is the app's own origin. Each frontend holds its own subscription per browser.
+    frontend_origin : opt FrontendHostname;
+};
+
+type AppRemovePwaNotificationError = variant {
+    // No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession;
     InternalCanisterError : text;
 };
 
@@ -2482,6 +3101,19 @@ service : (opt InternetIdentityInit) -> {
         session_key : SessionKey
     ) -> (variant { Ok : McpRegistrationV2; Err : text });
 
+    // Public: which of the given MCP session principals hold a live MCP session,
+    // one that can still call the server-facing mcp_* methods. A session stops
+    // being live when its grant expires, when the identity registers a new
+    // session (replacing it), or when the identity disables MCP or changes its
+    // trusted server. Lets an MCP server learn which of its sessions have
+    // ended. A principal that is not a live session is left out.
+    // Being a query, the reply is signed by a single node, which may lag
+    // behind or misreport. Before ending a session the reply left out, confirm
+    // by making the same call as an update call.
+    mcp_filter_live_sessions : (McpFilterLiveSessionsRequest) -> (
+        variant { Ok : McpFilterLiveSessionsResponse; Err : McpFilterLiveSessionsError }
+    ) query;
+
     get_default_account : (
         anchor_number : UserNumber,
         origin : FrontendHostname,
@@ -2505,18 +3137,126 @@ service : (opt InternetIdentityInit) -> {
     prepare_notification_delegation : (PrepareNotificationDelegationRequest) -> (variant { Ok : PrepareNotificationDelegationResponse; Err : NotificationDelegationError });
     get_notification_delegation : (GetNotificationDelegationRequest) -> (variant { Ok : GetNotificationDelegationResponse; Err : NotificationDelegationError }) query;
 
-    // Called by the service worker on a wake-up, signed with the browser key: the oldest
-    // notification its browser has yet to show, passing over the ones it skips.
-    browser_get_next_notification : (GetNextNotificationRequest) -> (variant { Ok : GetNextNotificationResponse; Err : GetNextNotificationError }) query;
+    // Called by the service worker on a wake-up, signed with the browser key: the entry
+    // that wake-up named, where it has not expired and the identity still allows it.
+    browser_get_notification : (GetNotificationRequest) -> (variant { Ok : GetNotificationResponse; Err : GetNotificationError }) query;
     // Called by the service worker for the one it shows, while it fetches the content.
     browser_remove_notification : (RemoveNotificationRequest) -> (variant { Ok : RemoveNotificationResponse; Err : RemoveNotificationError });
 
-    // Called by the browser itself, signed with the browser key it signs in with.
+    // The key a browser subscribes with and every push names. Absent only in the moment
+    // between the install returning and the answer to the read it starts.
+    // Both keys a browser needs before it subscribes: the one every push is signed with,
+    // and a one-shot key it encrypts this subscription's auth secret to.
+    //
+    // An update call, because a query reply is signed by one replica. One that answered
+    // with a VAPID key of its own choosing would bind the subscription to it permanently,
+    // and the browser has nothing to check the answer against.
+    // Pending: II is fetching its VAPID key, or has no fresh randomness to make the
+    // transport key. Asking puts what is missing in flight, so call again shortly. Once a
+    // fetch of the VAPID key has failed, this answers InternalCanisterError with the reason.
+    prepare_webpush_subscription : (UserNumber) -> (variant { Ok : PrepareWebPushSubscriptionResponse; Pending; Err : PrepareWebPushSubscriptionError });
+    // Called by the browser, or by the Home Screen app it points at: what the app
+    // registers belongs to its own record, which every identity pointing at it is
+    // delivered through, so the anchor named here is what authorized the call rather
+    // than where the subscription goes.
     set_webpush_subscription : (SetWebPushSubscriptionRequest) -> (variant { Ok; Err : SetWebPushSubscriptionError });
     // Called by the identity, so one browser can silence another.
     remove_webpush_subscription : (RemoveWebPushSubscriptionRequest) -> (variant { Ok; Err : RemoveWebPushSubscriptionError });
+
+    // Called by the browser starting an install, naming the one-shot key it puts in the
+    // install URL as the only caller that may complete the link.
+    prepare_notification_app_link : (PrepareNotificationAppLinkRequest) -> (variant { Ok; Err : PrepareNotificationAppLinkError });
+    // Called by the Home Screen app on its first open, signed with that one-shot key.
+    // Creates the app's record where its key has none, and points the browser at it.
+    link_notification_app : (LinkNotificationAppRequest) -> (variant { Ok : LinkNotificationAppResponse; Err : LinkNotificationAppError });
+
+    // Called by the Home Screen app, naming the record it holds and signing as the
+    // principal that record belongs to. The identities whose browsers point at it, which
+    // is the whole of what it can deliver for. Empty in four cases, which all mean the
+    // same thing to the app: the id names nothing, nothing points at it, this deployment
+    // does not notify, or the caller is not the app that record belongs to.
+    notification_app_anchors : (NotificationAppAnchorsRequest) -> (vec UserNumber) query;
     get_webpush_subscription_status : (GetWebPushSubscriptionStatusRequest) -> (opt WebPushSubscriptionStatus) query;
 
     // Called by an app's backend canister for the origin it names.
     app_send_notification : (SendNotificationArg) -> (variant { Ok : SendNotificationResponse; Err : SendNotificationError });
+
+    // Called by the identity being added, from its own browser on the device, with a
+    // token the identity that has the app signed for it.
+    claim_notification_app : (ClaimNotificationAppRequest) -> (variant { Ok; Err : ClaimNotificationAppError });
+
+    // Called by the browser, which may hold nothing but its key: the install page is a
+    // tab of its own with no session.
+    get_notification_app_status : (GetNotificationAppStatusRequest) -> (NotificationAppStatus) query;
+
+    // Called by the identity, from the browser that points at the app.
+    enable_notification_app : (EnableNotificationAppRequest) -> (variant { Ok : NotificationId; Err : EnableNotificationAppError });
+    disable_notification_app : (DisableNotificationAppRequest) -> (variant { Ok; Err : DisableNotificationAppError });
+
+    // Called by the browser that the installed web app's link names. Links the entry
+    // that registered the key to the caller's: an app's notification skips the caller's
+    // entry while that entry's installed web app can deliver it, or the app disabled it.
+    claim_same_device_link : (ClaimSameDeviceLinkRequest) -> (variant { Ok; Err : ClaimSameDeviceLinkError });
+
+    // Called by the browser. The path's subscriptions and their unanswered pushes.
+    get_notification_path_status : (GetNotificationPathStatusRequest) -> (variant { Ok : NotificationPathStatus; Err : GetNotificationPathStatusError }) query;
+    // Sends Internet Identity's own notification through every subscription on the path
+    // that can deliver now and was not disabled. Removing a notification pushed through
+    // one resets its unanswered pushes.
+    probe_notification_path : (ProbeNotificationPathRequest) -> (variant { Ok; Err : ProbeNotificationPathError });
+    // Removes that app's installed web app subscriptions of the frontend on the path:
+    // those the app disabled, and those that can deliver now and have a probe nobody
+    // removed in the 10 seconds after the push service accepted it.
+    remove_unanswered_pwa_webpush_subscriptions : (RemoveUnansweredPwaWebPushSubscriptionsRequest) -> (variant { Ok; Err : RemoveUnansweredPwaWebPushSubscriptionsError });
+
+    // Called by the browser, which watches for the answer leaving its own queue: that
+    // is what says the app this browser points at is still installed.
+    probe_notification_app : (ProbeNotificationAppRequest) -> (variant { Ok : NotificationId; Err : ProbeNotificationAppError });
+
+
+    // Called by an app's frontend, as its session.
+    app_notification_consent_status : () -> (variant { Ok : AppNotificationConsentStatusResponse; Err : AppNotificationConsentStatusError }) query;
+    app_revoke_notification_consent : () -> (variant { Ok; Err : AppRevokeNotificationConsentError });
+
+    // Called by an app's installed web app, signed by its session. The identity, browser
+    // and account are the session's; the frontend is the one the request names. An app's
+    // notification wakes only the installed web app of the frontend it was sent for.
+    //
+    // Returns II's VAPID public key, which the app passes to PushManager.subscribe, and a
+    // new one-time transport public key. The app encrypts the subscription's auth secret
+    // to that key and sends it with app_set_pwa_webpush_subscription within 5 minutes.
+    // It replaces this browser's existing subscription for that frontend, if any, so the
+    // installed web app gets no pushes until app_set_pwa_webpush_subscription succeeds.
+    // Pending: II is fetching its VAPID key or the app's alternative origins, or has no
+    // fresh randomness to make the transport key. Call again shortly. Once a fetch of the
+    // VAPID key has failed, this answers InternalCanisterError with the reason.
+    app_prepare_pwa_webpush_subscription : (AppPreparePwaWebPushSubscriptionRequest) -> (variant { Ok : PrepareWebPushSubscriptionResponse; Pending; Err : AppPreparePwaWebPushSubscriptionError });
+    // Sets or, with null, removes the subscription of the session's browser, account and
+    // frontend. Null leaves one the app disabled as it is.
+    app_set_pwa_webpush_subscription : (AppSetPwaWebPushSubscriptionRequest) -> (variant { Ok; Err : AppSetPwaWebPushSubscriptionError });
+    // Disables the subscription of the session's browser, account and frontend: nothing
+    // is sent to it, and the device it is on is not notified another way. Already
+    // disabled is Ok. With nothing subscribed, the frontend is recorded as disabled for
+    // the session's account, so its status reads Disabled. It stays disabled until a
+    // subscription is prepared or set again, or the user allows notifications on the
+    // device again.
+    // Pending: II is fetching the app's alternative origins, which a frontend other than
+    // the app's own origin with nothing subscribed is checked against. Call again shortly.
+    app_disable_pwa_webpush_subscription : (AppDisablePwaWebPushSubscriptionRequest) -> (variant { Ok; Pending; Err : AppDisablePwaWebPushSubscriptionError });
+    // Whether the session's browser, account and frontend are subscribed, disabled by the
+    // app, or not subscribed.
+    app_get_pwa_webpush_subscription_status : (AppGetPwaWebPushSubscriptionStatusRequest) -> (variant { Ok : PwaWebPushSubscriptionStatus; Err : AppGetPwaWebPushSubscriptionStatusError }) query;
+    // Sends Internet Identity's own notification to the session's installed web app of the
+    // frontend. Removing it with app_remove_pwa_notification, naming that frontend, resets
+    // its unanswered pushes.
+    app_probe_pwa_webpush_subscription : (AppProbePwaWebPushSubscriptionRequest) -> (variant { Ok; Err : AppProbePwaWebPushSubscriptionError });
+    app_get_same_device_link_status : () -> (variant { Ok : SameDeviceLinkStatus; Err : AppGetSameDeviceLinkStatusError }) query;
+    // Registers a one-shot key for this entry, replacing any earlier one. Another entry of
+    // the identity on the same device proves it with claim_same_device_link.
+    app_prepare_same_device_link : (AppPrepareSameDeviceLinkRequest) -> (variant { Ok; Err : AppPrepareSameDeviceLinkError });
+    // The notification a wake-up named, where it is this app's for the session's browser
+    // and account.
+    app_get_pwa_notification : (AppGetPwaNotificationRequest) -> (variant { Ok : AppGetPwaNotificationResponse; Err : AppGetPwaNotificationError }) query;
+    // Removes the notification a wake-up named once the worker has handled it.
+    app_remove_pwa_notification : (AppRemovePwaNotificationRequest) -> (variant { Ok : RemoveNotificationResponse; Err : AppRemovePwaNotificationError });
 };

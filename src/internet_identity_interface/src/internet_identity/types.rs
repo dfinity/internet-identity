@@ -413,12 +413,11 @@ pub struct InternetIdentityInit {
     /// previously-stored value across an upgrade, `Some(None)` clears it,
     /// `Some(Some(c))` sets it to `c`.
     pub dnssec_config: Option<Option<DnssecConfig>>,
-    /// DoH (DNS-over-HTTPS) fallback configuration. Allowlists the
-    /// domains for which the canister may fetch DKIM / DMARC TXT
-    /// records via HTTP outcalls (covers the consumer-mailbox
-    /// providers whose DNS zones aren't DNSSEC-signed — see
-    /// `docs/ongoing/email-recovery.md` §7.6). Same set/clear pattern
-    /// as `dnssec_config`.
+    /// DoH (DNS-over-HTTPS) configuration. While set, the canister
+    /// fetches DKIM / DMARC TXT records via HTTP outcalls for any email
+    /// domain without a DNSSEC chain, with a separate outcall budget for
+    /// `reserved_domains` (see `docs/ongoing/email-recovery.md` §7.6).
+    /// Same set/clear pattern as `dnssec_config`.
     pub doh_config: Option<Option<DohConfig>>,
     /// URL of the official MCP connector the deployment ships, if any.
     ///
@@ -871,6 +870,35 @@ pub struct McpRegistrationV2 {
     pub permissions: Permissions,
 }
 
+/// Argument of `mcp_filter_live_sessions`: the MCP session principals (the
+/// self-authenticating principals of MCP servers' session keys) to look up.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpFilterLiveSessionsRequest {
+    pub session_principals: Vec<Principal>,
+}
+
+/// One MCP session `mcp_filter_live_sessions` found live: its session
+/// principal and the expiration (ns since epoch) of its grant.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpLiveSession {
+    pub session_principal: Principal,
+    pub expiration: Timestamp,
+}
+
+/// Result of `mcp_filter_live_sessions`: the requested session principals that
+/// hold a live MCP session grant.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct McpFilterLiveSessionsResponse {
+    pub live_sessions: Vec<McpLiveSession>,
+}
+
+/// Error of `mcp_filter_live_sessions`.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum McpFilterLiveSessionsError {
+    /// The request named more session principals than one call may look up.
+    TooManySessions { limit: u64 },
+}
+
 #[derive(CandidType, Debug, Deserialize)]
 pub enum AccountNameValidationError {
     NameTooLong,
@@ -1061,6 +1089,27 @@ pub enum NotificationRevokeConsentError {
     InternalCanisterError(String),
 }
 
+/// What an app is told about its own consent. A record rather than a bare `bool`, so a
+/// second fact about the decision can be added without a breaking change.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppNotificationConsentStatusResponse {
+    pub is_granted: bool,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppNotificationConsentStatusError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppRevokeNotificationConsentError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct NotificationGrantConsentRequest {
     pub anchor_number: AnchorNumber,
@@ -1079,15 +1128,24 @@ pub struct NotificationConsentGrantedRequest {
     pub origin: FrontendHostname,
 }
 
-/// Everything a browser uploads when it registers for Web Push, and how it replaces a
-/// pool that is running out: the same endpoint with a newer `jwt_issued_at_ns`.
+/// Everything a browser uploads when it registers for Web Push.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct SetWebPushSubscriptionRequest {
     pub anchor_number: AnchorNumber,
     pub endpoint: String,
-    pub vapid_public_key: ByteBuf,
-    pub jwt_signatures: Vec<ByteBuf>,
-    pub jwt_issued_at_ns: Timestamp,
+    /// The subscription's own public key, uncompressed SEC1 P-256. Public: it decrypts
+    /// nothing without a private scalar and forges nothing without `auth`.
+    pub p256dh: ByteBuf,
+    /// The public half of the pair the browser minted to encrypt `auth` with, uncompressed
+    /// SEC1 P-256. Sent because the canister needs it to run its half of the agreement.
+    pub transport_key: ByteBuf,
+    /// The subscription's 16-byte `auth` secret under AES-128-GCM, 32 bytes with its tag.
+    ///
+    /// Encrypted because an ingress call is not confidential, and `(endpoint, p256dh,
+    /// auth)` is all a forged push the browser will decrypt needs. What stands in for the
+    /// private channel RFC 8291 assumes is the transport key this caller's key fetch
+    /// minted, which exists only inside the canister and only until this call lands.
+    pub sealed_auth: ByteBuf,
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
@@ -1100,9 +1158,45 @@ pub struct RemoveWebPushSubscriptionRequest {
 pub enum SetWebPushSubscriptionError {
     /// The caller signs with no key this identity is signed in from.
     InvalidBrowserKey,
-    /// The pool offered is not newer than the one this endpoint already holds. A pool
-    /// is spent by elapsed time, so taking an older one would shorten coverage.
-    StaleJwtPool,
+    /// Nothing here can open `sealed_auth`: the transport key it was encrypted to has
+    /// expired, or a later key fetch from this browser replaced it. Fetch the keys again
+    /// and re-send.
+    TransportKeyExpired,
+    InternalCanisterError(String),
+}
+
+/// What a browser needs before it can subscribe: the key every push is signed with, and
+/// the one-shot key it encrypts `auth` to.
+///
+/// Answered by an update call rather than a query. A query reply is signed by one replica,
+/// which could hand over a VAPID key of its own choosing, and a subscription binds to that
+/// key permanently.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct PrepareWebPushSubscriptionResponse {
+    /// Internet Identity's own VAPID public key, uncompressed SEC1 P-256.
+    pub vapid_public_key: ByteBuf,
+    /// Minted for this caller and this attempt, uncompressed SEC1 P-256. Its private half
+    /// never leaves the canister and is dropped as soon as a subscribe spends it.
+    pub transport_public_key: ByteBuf,
+}
+
+/// What `prepare_webpush_subscription` answers.
+///
+/// `Pending` is a retry signal rather than an error: the canister does not hold its VAPID
+/// key yet, or the transport key is derived from randomness it keeps pooled and a pool
+/// nobody has subscribed through for a while has none to serve. Asking is what puts the
+/// missing one in flight. The caller re-calls the method.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum PrepareWebPushSubscriptionResult {
+    Ok(PrepareWebPushSubscriptionResponse),
+    Pending,
+    Err(PrepareWebPushSubscriptionError),
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum PrepareWebPushSubscriptionError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
     InternalCanisterError(String),
 }
 
@@ -1112,31 +1206,383 @@ pub enum RemoveWebPushSubscriptionError {
     InternalCanisterError(String),
 }
 
+/// Registers the one-shot key a browser is about to hand its install, so the app that
+/// spends it is the one this browser sent.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct PrepareNotificationAppLinkRequest {
+    pub anchor_number: AnchorNumber,
+    /// The principal of the one-shot key this browser is putting in the install URL.
+    pub link_principal: Principal,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum PrepareNotificationAppLinkError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// The anonymous principal is held by everyone, so an install offered to it is one
+    /// anybody could complete.
+    LinkPrincipalIsAnonymous,
+    /// This browser already points at an app that is delivering for this identity, and
+    /// an install takes delivery off it. Switching delivery off clears the way, as does
+    /// an app that never registered for Web Push.
+    AppAlreadyDelivering,
+    InternalCanisterError(String),
+}
+
+/// Numbers a Home Screen app's record. Public, so every call naming one is checked
+/// against the principal the record belongs to.
+pub type NotificationAppId = u64;
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct LinkNotificationAppRequest {
+    pub anchor_number: AnchorNumber,
+    /// The principal the app signs as, self-authenticating over the key it generated in
+    /// its own partition.
+    pub app_principal: Principal,
+    /// The record this app already has, where it is linking a second identity to the app
+    /// it is running as. Absent is a first install and takes a record of its own.
+    pub app_id: Option<NotificationAppId>,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct LinkNotificationAppResponse {
+    /// Kept by the app, so a later link names the record it already has rather than
+    /// taking a second one and leaving the anchors on the first.
+    pub app_id: NotificationAppId,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum LinkNotificationAppError {
+    /// The principal offered is not one a key can sign as, so no app could ever present
+    /// it. Refused before the pending link is read, so the install is unspent and the app
+    /// may call again until that link expires.
+    AppPrincipalIsAnonymous,
+    /// No browser of this identity is waiting for this caller, or the install it started
+    /// has expired.
+    NoPendingLink,
+    /// A browser of this identity already signs as that principal.
+    PrincipalAlreadyInUse,
+    InternalCanisterError(String),
+}
+
+/// This identity asking the app its browser points at to deliver for it, which is also
+/// what asks the app to prove it is still there: a reference that is off is skipped when
+/// the canister picks who to send to, so the two cannot be separated. Probing first would
+/// find nothing to wake, and switching on first would announce it and then say the same
+/// thing again on the probe.
+///
+/// Never a subscription write: the subscription is the app's and is shared.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct EnableNotificationAppRequest {
+    pub anchor_number: AnchorNumber,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum EnableNotificationAppError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// This browser points at no app.
+    NoNotificationApp,
+    /// Nothing could be woken, so nothing was switched on: the app has registered
+    /// nothing, the browser counts as gone, or there was no room for another outcall.
+    NotReachable,
+    InternalCanisterError(String),
+}
+
+/// This identity asking the app its browser points at to stop delivering for it. Never a
+/// subscription removal: the subscription is the app's and is shared with every other
+/// identity pointing at it.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct DisableNotificationAppRequest {
+    pub anchor_number: AnchorNumber,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum DisableNotificationAppError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// This browser points at no app.
+    NoNotificationApp,
+    InternalCanisterError(String),
+}
+
+/// Asks which identities a Home Screen app delivers for, named by the app's own record.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct NotificationAppAnchorsRequest {
+    pub app_id: NotificationAppId,
+}
+
+/// Asks what this browser's entry says about the app it points at, with no session.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct GetNotificationAppStatusRequest {
+    pub anchor_number: AnchorNumber,
+}
+
+/// What a browser's entry says about the app it points at.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct NotificationAppInfo {
+    /// Whether the app has registered for Web Push; false means opened without permission.
+    pub subscribed: bool,
+    /// Whether this identity wants it to deliver.
+    pub enabled: bool,
+    /// When the app last called, which is the only evidence there is that it still exists.
+    pub last_seen_ns: Timestamp,
+}
+
+/// What a browser has. An install reads as `AwaitingInstall` only while its key can still
+/// be spent; past that the app holding it can never finish, so it reads as nothing.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum NotificationAppStatus {
+    Linked(NotificationAppInfo),
+    /// When the key this browser handed its install stops being spendable.
+    AwaitingInstall(Timestamp),
+    NoApp,
+}
+
+/// Points this browser at the Home Screen app another identity on the device has, on the
+/// authority of a token that identity signed. Spending it again changes nothing.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct ClaimNotificationAppRequest {
+    /// The claiming identity, whose browser ends up pointing at the app. The caller must be
+    /// a browser of it.
+    pub anchor_number: AnchorNumber,
+    /// The identity that has the app, whose browser list the signature is verified against.
+    pub offering_anchor_number: AnchorNumber,
+    /// When the offering browser's signature stops being accepted.
+    pub expires_at_ns: Timestamp,
+    /// The offering browser's signature over both anchor numbers and that expiry.
+    pub signature: ByteBuf,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum ClaimNotificationAppError {
+    /// The key the caller signed with is no browser key of the identity it named.
+    InvalidBrowserKey,
+    /// No browser of the offering identity signed this, or the one that did has rotated it.
+    InvalidClaimToken,
+    /// The token's expiry has passed.
+    ClaimTokenExpired,
+    /// The offering identity's browser points at no app to hand over.
+    NoNotificationApp,
+    InternalCanisterError(String),
+}
+
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct GetWebPushSubscriptionStatusRequest {
     pub anchor_number: AnchorNumber,
 }
 
 /// What a browser is registered with, so the frontend can tell a registration that is
-/// still live from one another identity's re-subscribe left behind, and knows when to
-/// sign the next pool.
+/// still live from one another identity's re-subscribe left behind.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct WebPushSubscriptionStatus {
     /// The relay endpoint this browser is registered with. Compared against the one the
     /// browser holds: a registration naming any other endpoint is stale.
     pub endpoint: String,
-    /// Windows the stored pool covers, from `issued_at_ns`. Not a count of unused
-    /// signatures: a signature is picked by index and never removed, so a count would
-    /// sit at the pool size forever.
-    pub pool_len: u32,
-    /// When the browser minted this pool; window `i` expires at
-    /// `issued_at_ns + (i + 1) * window`.
-    pub issued_at_ns: Timestamp,
+    /// `None` where the notification of every push posted through it has been removed
+    /// since.
+    pub unanswered_pushes: Option<UnansweredPushes>,
+    /// When the push service last accepted Internet Identity's own notification, sent
+    /// through it to check it. `None` once a notification pushed through it has been removed
+    /// since: that is the answer.
+    pub probe_sent_at_ns: Option<Timestamp>,
+}
+
+/// Pushes posted through one subscription whose notifications nothing has removed since.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct UnansweredPushes {
+    pub count: u32,
+    pub first_sent_at_ns: Timestamp,
+    /// At least 3 of them, the first sent at least an hour ago: worth a probe.
+    pub is_past_limit: bool,
+}
+
+/// A way an identity's notifications reach the calling browser's device.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum NotificationPath {
+    /// Where this browser's wake-ups go: its own subscription, or the ICP Alerts app it
+    /// routes through.
+    ThisBrowser,
+    /// That app's installed web apps of one of its frontends that deliver for one account:
+    /// on the entries linked to this browser entry as sharing its device, and on this
+    /// browser entry itself where the app disabled them. One that shares this browser
+    /// entry and is not disabled checks its own path, and is not on this one.
+    InstalledApps(InstalledAppsPath),
+}
+
+/// An app's installed web apps of one of its frontends that deliver for one account at it.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct InstalledAppsPath {
+    pub origin: FrontendHostname,
+    /// The account at that app whose installed web apps these are.
+    pub account_principal: Principal,
+    /// The frontend of that app the installed web apps are served from, where it is not
+    /// the app's own origin. `None` is the app's own origin.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Which path to the calling browser's device to read, for the identity it signs for.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct GetNotificationPathStatusRequest {
+    pub anchor_number: AnchorNumber,
+    pub path: NotificationPath,
+}
+
+/// The subscriptions on one path that can deliver now, and the installed web apps on it
+/// that their app disabled.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct NotificationPathStatus {
+    /// One per subscription on the path that can deliver now, and one per installed web
+    /// app on it that its app disabled. Empty where there is none.
+    pub subscriptions: Vec<SubscriptionDeliveryStatus>,
+}
+
+/// One subscription on a path, and the pushes posted through it whose notifications
+/// nothing removed since.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct SubscriptionDeliveryStatus {
+    /// `None` where the notification of every push posted through it has been removed
+    /// since.
+    pub unanswered_pushes: Option<UnansweredPushes>,
+    /// When the push service last accepted Internet Identity's own notification, sent
+    /// through it to check it. `None` once a notification pushed through it has been
+    /// removed since: that is the answer.
+    pub probe_sent_at_ns: Option<Timestamp>,
+    /// Whether that probe, unanswered, has been out 10 seconds by the canister's clock,
+    /// the least time it is given to be answered before its subscription may be removed.
+    /// `false` where no probe is outstanding.
+    pub has_probe_had_its_answer_time: bool,
+    /// Whether the app disabled this installed web app subscription on its device:
+    /// nothing is sent to it, and the device is not notified another way.
+    pub is_disabled: Option<bool>,
+}
+
+/// Why `get_notification_path_status` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum GetNotificationPathStatusError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    InternalCanisterError(String),
+}
+
+/// Which path to the calling browser's device to probe, for the identity it signs for.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct ProbeNotificationPathRequest {
+    pub anchor_number: AnchorNumber,
+    pub path: NotificationPath,
+}
+
+/// Why `probe_notification_path` sent nothing.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum ProbeNotificationPathError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// Nothing on the path can be woken now.
+    NotReachable,
+    InternalCanisterError(String),
+}
+
+/// Whose installed web apps to remove where they did not answer: the app at `origin`, for the identity `anchor_number` names.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct RemoveUnansweredPwaWebPushSubscriptionsRequest {
+    pub anchor_number: AnchorNumber,
+    pub origin: FrontendHostname,
+    /// The account at that app whose installed web apps to remove.
+    pub account_principal: Principal,
+    /// The frontend of that app the installed web apps are served from, where it is not
+    /// the app's own origin. `None` is the app's own origin.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Why `remove_unanswered_pwa_webpush_subscriptions` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum RemoveUnansweredPwaWebPushSubscriptionsError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    InternalCanisterError(String),
+}
+
+/// Whether the calling installed web app's browser entry shares its device with another
+/// way its identity is notified.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum SameDeviceLinkStatus {
+    /// This entry is already linked to another entry of the identity.
+    Linked,
+    /// Another signed-in entry of the identity may deliver this app's notifications:
+    /// through ICP Alerts it has switched on, or through its own subscription.
+    OtherPathMayDeliver,
+    NoOtherPath,
+}
+
+/// Why `app_get_same_device_link_status` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppGetSameDeviceLinkStatusError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
+/// The one-shot key an installed web app registers for its browser entry's same-device link.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppPrepareSameDeviceLinkRequest {
+    /// A one-shot P-256 public key, DER-encoded SPKI as WebCrypto exports it.
+    pub link_public_key: PublicKey,
+}
+
+/// Why `app_prepare_same_device_link` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppPrepareSameDeviceLinkError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
+/// A claim of the same-device link the key `link_public_key` was registered for, by a browser of the identity `anchor_number` names.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct ClaimSameDeviceLinkRequest {
+    pub anchor_number: AnchorNumber,
+    pub link_public_key: PublicKey,
+    /// By the one-shot key, over the claim message `browser_key` defines.
+    pub signature: ByteBuf,
+}
+
+/// Why `claim_same_device_link` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum ClaimSameDeviceLinkError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// No other entry of this identity awaits that key, or its time is up.
+    NoPendingLink,
+    /// Also what the text names when an entry is already linked, the caller holds an
+    /// installed web app of its own, or the signature is not that key's over this claim.
+    InternalCanisterError(String),
+}
+
+/// Which installed web app `app_probe_pwa_webpush_subscription` probes.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppProbePwaWebPushSubscriptionRequest {
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Why `app_probe_pwa_webpush_subscription` sent nothing.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppProbePwaWebPushSubscriptionError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    /// The session's installed web app has no subscription that can be woken now.
+    NotReachable,
+    InternalCanisterError(String),
 }
 
 /// Scoped to `(origin, recipient)`: the same id sent to two recipients is two
 /// notifications. The canisters sending for one origin share its id space.
 pub type NotificationId = u64;
+
+/// Internet Identity's own id for one entry in one browser's inbox, assigned when the
+/// entry is deposited. Unique within that inbox, which is what a wake-up names it by.
+pub type InboxNotificationId = u64;
 
 /// Orders an origin's entries against its own only, so marking everything
 /// `High` gains nothing. Web Push's levels, forwarded as sent.
@@ -1184,6 +1630,7 @@ impl Notification {
 pub struct SendNotificationArg {
     pub origin: FrontendHostname,
     pub notifications: Vec<Notification>,
+    pub derivation_origin: Option<FrontendHostname>,
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
@@ -1211,9 +1658,12 @@ pub struct SendNotificationResponse {
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub enum SendNotificationError {
-    /// The origin lists no such sender: no file, an empty or unusable one, or
-    /// one that does not name the caller.
+    /// The application lists no such sender: no file, an empty or unusable one,
+    /// or one that does not name the caller.
     NoSuchSender,
+    /// The application at the derivation origin lists no such frontend: no file, an
+    /// unusable one, or one that does not name it.
+    NoSuchFrontend,
     /// More entries than II will process in one call; nothing was enqueued.
     /// `limit` is fixed, not a measure of how much the queue holds.
     TooManyNotifications { limit: u32 },
@@ -1267,38 +1717,94 @@ pub enum NotificationDelegationError {
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
-pub struct GetNextNotificationRequest {
+pub struct GetNotificationRequest {
     pub anchor_number: AnchorNumber,
+    /// Whose inbox holds it. An app's key signs for every browser pointing at the app,
+    /// so the browser cannot be taken from the caller alone.
+    pub browser_id: BrowserId,
+    pub inbox_notification_id: InboxNotificationId,
 }
 
 /// What a service worker shows for one wake-up: the app and account it is for, the
 /// canister holding its content, and which notification.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct NotificationToShow {
-    pub origin: FrontendHostname,
+    /// `None` where Internet Identity sent this itself: it is about the identity rather
+    /// than an app, so there is no origin to name.
+    pub origin: Option<FrontendHostname>,
     /// `None` is the unreserved default account.
     pub account_number: Option<AccountNumber>,
     pub canister_id: Principal,
     pub id: NotificationId,
+    /// Set where Internet Identity sent this itself, and what it has to say.
+    pub event: Option<NotificationEvent>,
+}
+
+/// Asks the canister to wake the Home Screen app this browser points at, so the browser
+/// can learn whether it is still there.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct ProbeNotificationAppRequest {
+    pub anchor_number: AnchorNumber,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum ProbeNotificationAppError {
+    /// The caller signs with no key this identity is signed in from.
+    InvalidBrowserKey,
+    /// This browser points at no app, so there is nothing to wake.
+    NoNotificationApp,
+    /// Nothing was sent, so there is nothing to watch for: the app has registered nothing,
+    /// this identity has it switched off or is signed out, or there was no room to send.
+    NotReachable,
+    InternalCanisterError(String),
+}
+
+/// Something Internet Identity has to tell the user about their own identity.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum NotificationEvent {
+    /// This device now receives this identity's notifications.
+    NotificationsOn(IdentityForNotification),
+}
+
+/// Which identity a notification is about, in the terms the user knows it by.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct IdentityForNotification {
+    pub anchor_number: AnchorNumber,
+    /// What the user called it, where they have named it.
+    pub name: Option<String>,
 }
 
 /// `None` once nothing is left to show.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
-pub struct GetNextNotificationResponse {
+pub struct GetNotificationResponse {
     pub notification: Option<NotificationToShow>,
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
-pub enum GetNextNotificationError {
-    /// Also a caller that is no browser of the identity.
+pub enum GetNotificationError {
+    /// The caller signs with no key of this identity, and none of an app it routes through.
+    InvalidBrowserKey,
     InternalCanisterError(String),
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct RemoveNotificationRequest {
     pub anchor_number: AnchorNumber,
-    /// As `browser_get_next_notification` returned it.
-    pub notification: NotificationToShow,
+    pub browser_id: BrowserId,
+    /// As the wake-up that announced it named it.
+    pub inbox_notification_id: InboxNotificationId,
+    /// Why the worker could not show it. Absent where it did.
+    pub not_shown: Option<NotShownReason>,
+}
+
+/// Why the service worker could not show a notification: its call to the app's canister
+/// for the content failed, which only the device sees.
+#[derive(Clone, Copy, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum NotShownReason {
+    /// The call got no answer.
+    PayloadUnreachable,
+    /// The app's canister rejected the call or trapped.
+    PayloadRejected,
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
@@ -1306,6 +1812,194 @@ pub struct RemoveNotificationResponse {}
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub enum RemoveNotificationError {
-    /// Also a caller that is no browser of the identity.
+    /// The caller signs with no key of this identity, and none of an app it routes through.
+    InvalidBrowserKey,
+    InternalCanisterError(String),
+}
+
+/// What `app_prepare_pwa_webpush_subscription` answers. `Pending` is the retry signal of
+/// [`PrepareWebPushSubscriptionResult`]: the caller re-calls the method.
+/// What `app_prepare_pwa_webpush_subscription` answers: the keys, `Pending` where II
+/// is still fetching its VAPID key or drawing randomness, or why it refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppPreparePwaWebPushSubscriptionResult {
+    Ok(PrepareWebPushSubscriptionResponse),
+    Pending,
+    Err(AppPreparePwaWebPushSubscriptionError),
+}
+
+/// Which installed web app `app_prepare_pwa_webpush_subscription` prepares for.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppPreparePwaWebPushSubscriptionRequest {
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Why `app_prepare_pwa_webpush_subscription` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppPreparePwaWebPushSubscriptionError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    /// The identity has not allowed this app to notify it.
+    NotificationsNotAllowed,
+    /// The app lists no such frontend: no file, an unusable one, or one that does not
+    /// name `frontend_origin`.
+    NoSuchFrontend,
+    InternalCanisterError(String),
+}
+
+/// What an installed web app's page registers, or `None` to remove the subscription its
+/// session's browser entry and account hold, which leaves one the app disabled as it is.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppSetPwaWebPushSubscriptionRequest {
+    pub subscription: Option<PwaWebPushSubscription>,
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// An installed web app's Web Push subscription, with the fields of
+/// [`SetWebPushSubscriptionRequest`] and the same encodings.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct PwaWebPushSubscription {
+    pub endpoint: String,
+    /// The subscription's own public key, uncompressed SEC1 P-256.
+    pub p256dh: ByteBuf,
+    /// The public half of the pair the app minted to encrypt `auth` with, uncompressed
+    /// SEC1 P-256.
+    pub transport_key: ByteBuf,
+    /// The subscription's 16-byte `auth` secret under AES-128-GCM, 32 bytes with its tag,
+    /// encrypted to the transport key `app_prepare_pwa_webpush_subscription` answered.
+    pub sealed_auth: ByteBuf,
+}
+
+/// Why `app_set_pwa_webpush_subscription` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppSetPwaWebPushSubscriptionError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    /// The identity has not allowed this app to notify it.
+    NotificationsNotAllowed,
+    /// Nothing here can open `sealed_auth`: the transport key it was encrypted to has
+    /// expired, a later prepare replaced it, or the app no longer lists this frontend.
+    /// Prepare again and re-send.
+    TransportKeyExpired,
+    /// Another subscription, of an account still signed in on its browser, holds this
+    /// endpoint. Subscribe again for a fresh endpoint and re-send.
+    EndpointInUse,
+    InternalCanisterError(String),
+}
+
+/// Which installed web app `app_get_pwa_webpush_subscription_status` reads.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppGetPwaWebPushSubscriptionStatusRequest {
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Whether the calling installed web app's browser entry is subscribed for the session's
+/// account at one frontend, and at which endpoint.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum PwaWebPushSubscriptionStatus {
+    /// Nothing is subscribed for the session's account, the subscription awaits its
+    /// `app_set_pwa_webpush_subscription`, or it delivers for another account.
+    NotSubscribed,
+    /// The app disabled this subscription for the session's account with
+    /// `app_disable_pwa_webpush_subscription`.
+    Disabled,
+    Subscribed(WebPushSubscriptionStatus),
+}
+
+/// Why `app_get_pwa_webpush_subscription_status` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppGetPwaWebPushSubscriptionStatusError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
+/// Which installed web app `app_disable_pwa_webpush_subscription` disables.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppDisablePwaWebPushSubscriptionRequest {
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// What `app_disable_pwa_webpush_subscription` answers: disabled, `Pending` where II is
+/// still fetching the app's alternative origins, or why it refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppDisablePwaWebPushSubscriptionResult {
+    Ok,
+    Pending,
+    Err(AppDisablePwaWebPushSubscriptionError),
+}
+
+/// Why `app_disable_pwa_webpush_subscription` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppDisablePwaWebPushSubscriptionError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    /// The app no longer lists the frontend among its alternative origins.
+    NoSuchFrontend,
+    InternalCanisterError(String),
+}
+
+/// Which inbox entry an installed web app's worker asks for.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppGetPwaNotificationRequest {
+    /// As the wake-up that announced it named it.
+    pub inbox_notification_id: InboxNotificationId,
+}
+
+/// Both `None` where the named entry is gone, or is not this app's for this session.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppGetPwaNotificationResponse {
+    pub notification: Option<PwaNotification>,
+    /// Set where Internet Identity sent this itself, and what it has to say.
+    pub event: Option<PwaNotificationEvent>,
+}
+
+/// Something Internet Identity tells an installed web app's user.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum PwaNotificationEvent {
+    /// This installed web app receives notifications.
+    NotificationsOn,
+}
+
+/// Which notification an installed web app fetches the content of, and from which canister.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct PwaNotification {
+    pub canister_id: Principal,
+    pub id: NotificationId,
+}
+
+/// Why `app_get_pwa_notification` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppGetPwaNotificationError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
+    InternalCanisterError(String),
+}
+
+/// Which inbox entry an installed web app's worker is done with, and whether it showed it.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct AppRemovePwaNotificationRequest {
+    /// As the wake-up that announced it named it.
+    pub inbox_notification_id: InboxNotificationId,
+    /// Why the worker could not show it. Absent where it did.
+    pub not_shown: Option<NotShownReason>,
+    /// The frontend of the session's app the installed web app is served from, where it
+    /// is not the app's own origin: one the app lists among its alternative origins.
+    pub frontend_origin: Option<FrontendHostname>,
+}
+
+/// Why `app_remove_pwa_notification` refused.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum AppRemovePwaNotificationError {
+    /// No live session behind this caller: expired, idle, revoked, or never one at all.
+    NoSuchSession,
     InternalCanisterError(String),
 }

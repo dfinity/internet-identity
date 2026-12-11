@@ -2,8 +2,8 @@ export const idlFactory = ({ IDL }) => {
   const MetadataMap = IDL.Rec();
   const MetadataMapV2 = IDL.Rec();
   const DohConfig = IDL.Record({
+    'reserved_domains' : IDL.Opt(IDL.Vec(IDL.Text)),
     'max_cache_age_secs' : IDL.Opt(IDL.Nat64),
-    'allowed_domains' : IDL.Vec(IDL.Text),
   });
   const DnssecRootAnchor = IDL.Record({
     'algorithm' : IDL.Nat8,
@@ -142,6 +142,15 @@ export const idlFactory = ({ IDL }) => {
       'device_registration_timeout' : Timestamp,
     }),
   });
+  const FrontendHostname = IDL.Text;
+  const AppDisablePwaWebPushSubscriptionRequest = IDL.Record({
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+  });
+  const AppDisablePwaWebPushSubscriptionError = IDL.Variant({
+    'NoSuchFrontend' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
   const SessionKey = PublicKey;
   const AppGetDelegationRequest = IDL.Record({
     'session_key' : SessionKey,
@@ -162,6 +171,62 @@ export const idlFactory = ({ IDL }) => {
     'InternalCanisterError' : IDL.Text,
     'NoSuchSession' : IDL.Null,
   });
+  const InboxNotificationId = IDL.Nat64;
+  const AppGetPwaNotificationRequest = IDL.Record({
+    'inbox_notification_id' : InboxNotificationId,
+  });
+  const NotificationId = IDL.Nat64;
+  const PwaNotification = IDL.Record({
+    'id' : NotificationId,
+    'canister_id' : IDL.Principal,
+  });
+  const PwaNotificationEvent = IDL.Variant({ 'NotificationsOn' : IDL.Null });
+  const AppGetPwaNotificationResponse = IDL.Record({
+    'notification' : IDL.Opt(PwaNotification),
+    'event' : IDL.Opt(PwaNotificationEvent),
+  });
+  const AppGetPwaNotificationError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
+  const AppGetPwaWebPushSubscriptionStatusRequest = IDL.Record({
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+  });
+  const UnansweredPushes = IDL.Record({
+    'first_sent_at_ns' : Timestamp,
+    'count' : IDL.Nat32,
+    'is_past_limit' : IDL.Bool,
+  });
+  const WebPushSubscriptionStatus = IDL.Record({
+    'endpoint' : IDL.Text,
+    'unanswered_pushes' : IDL.Opt(UnansweredPushes),
+    'probe_sent_at_ns' : IDL.Opt(Timestamp),
+  });
+  const PwaWebPushSubscriptionStatus = IDL.Variant({
+    'Disabled' : IDL.Null,
+    'Subscribed' : WebPushSubscriptionStatus,
+    'NotSubscribed' : IDL.Null,
+  });
+  const AppGetPwaWebPushSubscriptionStatusError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
+  const SameDeviceLinkStatus = IDL.Variant({
+    'OtherPathMayDeliver' : IDL.Null,
+    'Linked' : IDL.Null,
+    'NoOtherPath' : IDL.Null,
+  });
+  const AppGetSameDeviceLinkStatusError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
+  const AppNotificationConsentStatusResponse = IDL.Record({
+    'is_granted' : IDL.Bool,
+  });
+  const AppNotificationConsentStatusError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
   const AppPrepareDelegationRequest = IDL.Record({
     'session_key' : SessionKey,
   });
@@ -169,7 +234,52 @@ export const idlFactory = ({ IDL }) => {
     'user_key' : PublicKey,
     'expiration' : Timestamp,
   });
-  const NotificationId = IDL.Nat64;
+  const AppPreparePwaWebPushSubscriptionRequest = IDL.Record({
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+  });
+  const PrepareWebPushSubscriptionResponse = IDL.Record({
+    'vapid_public_key' : IDL.Vec(IDL.Nat8),
+    'transport_public_key' : IDL.Vec(IDL.Nat8),
+  });
+  const AppPreparePwaWebPushSubscriptionError = IDL.Variant({
+    'NoSuchFrontend' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+    'NotificationsNotAllowed' : IDL.Null,
+  });
+  const AppPrepareSameDeviceLinkRequest = IDL.Record({
+    'link_public_key' : IDL.Vec(IDL.Nat8),
+  });
+  const AppPrepareSameDeviceLinkError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
+  const AppProbePwaWebPushSubscriptionRequest = IDL.Record({
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+  });
+  const AppProbePwaWebPushSubscriptionError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+    'NotReachable' : IDL.Null,
+  });
+  const NotShownReason = IDL.Variant({
+    'PayloadUnreachable' : IDL.Null,
+    'PayloadRejected' : IDL.Null,
+  });
+  const AppRemovePwaNotificationRequest = IDL.Record({
+    'inbox_notification_id' : InboxNotificationId,
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+    'not_shown' : IDL.Opt(NotShownReason),
+  });
+  const RemoveNotificationResponse = IDL.Record({});
+  const AppRemovePwaNotificationError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
+  const AppRevokeNotificationConsentError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'NoSuchSession' : IDL.Null,
+  });
   const Urgency = IDL.Variant({
     'Low' : IDL.Null,
     'High' : IDL.Null,
@@ -182,8 +292,8 @@ export const idlFactory = ({ IDL }) => {
     'recipient' : IDL.Principal,
     'expires_at' : IDL.Opt(Timestamp),
   });
-  const FrontendHostname = IDL.Text;
   const SendNotificationArg = IDL.Record({
+    'derivation_origin' : IDL.Opt(FrontendHostname),
     'notifications' : IDL.Vec(Notification),
     'origin' : FrontendHostname,
   });
@@ -201,9 +311,27 @@ export const idlFactory = ({ IDL }) => {
     'not_accepted' : IDL.Vec(NotAccepted),
   });
   const SendNotificationError = IDL.Variant({
+    'NoSuchFrontend' : IDL.Null,
     'TooManyNotifications' : IDL.Record({ 'limit' : IDL.Nat32 }),
     'InternalCanisterError' : IDL.Text,
     'NoSuchSender' : IDL.Null,
+  });
+  const PwaWebPushSubscription = IDL.Record({
+    'sealed_auth' : IDL.Vec(IDL.Nat8),
+    'endpoint' : IDL.Text,
+    'p256dh' : IDL.Vec(IDL.Nat8),
+    'transport_key' : IDL.Vec(IDL.Nat8),
+  });
+  const AppSetPwaWebPushSubscriptionRequest = IDL.Record({
+    'subscription' : IDL.Opt(PwaWebPushSubscription),
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+  });
+  const AppSetPwaWebPushSubscriptionError = IDL.Variant({
+    'EndpointInUse' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'TransportKeyExpired' : IDL.Null,
+    'NoSuchSession' : IDL.Null,
+    'NotificationsNotAllowed' : IDL.Null,
   });
   const AppSsoDomainStatus = IDL.Variant({
     'Available' : IDL.Record({ 'name' : IDL.Opt(IDL.Text) }),
@@ -303,28 +431,41 @@ export const idlFactory = ({ IDL }) => {
     'name' : IDL.Opt(IDL.Text),
     'created_at' : IDL.Opt(Timestamp),
   });
-  const GetNextNotificationRequest = IDL.Record({
+  const GetNotificationRequest = IDL.Record({
+    'inbox_notification_id' : InboxNotificationId,
+    'browser_id' : IDL.Nat32,
     'anchor_number' : UserNumber,
+  });
+  const IdentityForNotification = IDL.Record({
+    'name' : IDL.Opt(IDL.Text),
+    'anchor_number' : UserNumber,
+  });
+  const NotificationEvent = IDL.Variant({
+    'NotificationsOn' : IdentityForNotification,
   });
   const AccountNumber = IDL.Nat64;
   const NotificationToShow = IDL.Record({
     'id' : NotificationId,
-    'origin' : FrontendHostname,
+    'origin' : IDL.Opt(FrontendHostname),
     'canister_id' : IDL.Principal,
+    'event' : IDL.Opt(NotificationEvent),
     'account_number' : IDL.Opt(AccountNumber),
   });
-  const GetNextNotificationResponse = IDL.Record({
+  const GetNotificationResponse = IDL.Record({
     'notification' : IDL.Opt(NotificationToShow),
   });
-  const GetNextNotificationError = IDL.Variant({
+  const GetNotificationError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
     'InternalCanisterError' : IDL.Text,
   });
   const RemoveNotificationRequest = IDL.Record({
-    'notification' : NotificationToShow,
+    'inbox_notification_id' : InboxNotificationId,
+    'browser_id' : IDL.Nat32,
     'anchor_number' : UserNumber,
+    'not_shown' : IDL.Opt(NotShownReason),
   });
-  const RemoveNotificationResponse = IDL.Record({});
   const RemoveNotificationError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
     'InternalCanisterError' : IDL.Text,
   });
   const CheckCaptchaArg = IDL.Record({ 'solution' : IDL.Text });
@@ -339,6 +480,29 @@ export const idlFactory = ({ IDL }) => {
     'NoRegistrationFlow' : IDL.Null,
     'UnexpectedCall' : IDL.Record({ 'next_step' : RegistrationFlowNextStep }),
     'WrongSolution' : IDL.Record({ 'new_captcha_png_base64' : IDL.Text }),
+  });
+  const ClaimNotificationAppRequest = IDL.Record({
+    'signature' : IDL.Vec(IDL.Nat8),
+    'offering_anchor_number' : UserNumber,
+    'anchor_number' : UserNumber,
+    'expires_at_ns' : IDL.Nat64,
+  });
+  const ClaimNotificationAppError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'InvalidClaimToken' : IDL.Null,
+    'ClaimTokenExpired' : IDL.Null,
+  });
+  const ClaimSameDeviceLinkRequest = IDL.Record({
+    'signature' : IDL.Vec(IDL.Nat8),
+    'link_public_key' : IDL.Vec(IDL.Nat8),
+    'anchor_number' : UserNumber,
+  });
+  const ClaimSameDeviceLinkError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NoPendingLink' : IDL.Null,
   });
   const AccountInfo = IDL.Record({
     'name' : IDL.Opt(IDL.Text),
@@ -361,6 +525,14 @@ export const idlFactory = ({ IDL }) => {
     'creation_in_progress' : IDL.Null,
     'success' : IDL.Principal,
     'failed' : IDL.Text,
+  });
+  const DisableNotificationAppRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const DisableNotificationAppError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
   });
   const VerificationPath = IDL.Variant({
     'Doh' : IDL.Null,
@@ -396,7 +568,6 @@ export const idlFactory = ({ IDL }) => {
     'NonceExpired' : IDL.Null,
     'AddressMismatch' : IDL.Null,
     'InvalidEmailAddress' : IDL.Text,
-    'DomainNotAllowlisted' : IDL.Text,
     'SubjectNotSigned' : IDL.Null,
     'AddressAlreadyRegistered' : IDL.Null,
   });
@@ -459,6 +630,15 @@ export const idlFactory = ({ IDL }) => {
     'session_key' : SessionKey,
     'expiration' : Timestamp,
     'nonce' : IDL.Text,
+  });
+  const EnableNotificationAppRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const EnableNotificationAppError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NotReachable' : IDL.Null,
   });
   const BufferedArchiveEntry = IDL.Record({
     'sequence_number' : IDL.Nat64,
@@ -623,6 +803,19 @@ export const idlFactory = ({ IDL }) => {
     'Unauthorized' : IDL.Principal,
     'NoSuchCredentials' : IDL.Text,
   });
+  const GetNotificationAppStatusRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const NotificationAppInfo = IDL.Record({
+    'last_seen_ns' : IDL.Nat64,
+    'enabled' : IDL.Bool,
+    'subscribed' : IDL.Bool,
+  });
+  const NotificationAppStatus = IDL.Variant({
+    'Linked' : NotificationAppInfo,
+    'NoApp' : IDL.Null,
+    'AwaitingInstall' : IDL.Nat64,
+  });
   const GetNotificationDelegationRequest = IDL.Record({
     'session_key' : SessionKey,
     'origin' : FrontendHostname,
@@ -637,6 +830,32 @@ export const idlFactory = ({ IDL }) => {
   const NotificationDelegationError = IDL.Variant({
     'NoNotificationAccess' : IDL.Null,
     'NoSuchDelegation' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+  });
+  const InstalledAppsPath = IDL.Record({
+    'origin' : FrontendHostname,
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+    'account_principal' : IDL.Principal,
+  });
+  const NotificationPath = IDL.Variant({
+    'ThisBrowser' : IDL.Null,
+    'InstalledApps' : InstalledAppsPath,
+  });
+  const GetNotificationPathStatusRequest = IDL.Record({
+    'path' : NotificationPath,
+    'anchor_number' : UserNumber,
+  });
+  const SubscriptionDeliveryStatus = IDL.Record({
+    'is_disabled' : IDL.Opt(IDL.Bool),
+    'unanswered_pushes' : IDL.Opt(UnansweredPushes),
+    'has_probe_had_its_answer_time' : IDL.Bool,
+    'probe_sent_at_ns' : IDL.Opt(Timestamp),
+  });
+  const NotificationPathStatus = IDL.Record({
+    'subscriptions' : IDL.Vec(SubscriptionDeliveryStatus),
+  });
+  const GetNotificationPathStatusError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
     'InternalCanisterError' : IDL.Text,
   });
   const SessionDelegationError = IDL.Variant({
@@ -669,11 +888,6 @@ export const idlFactory = ({ IDL }) => {
   const GetWebPushSubscriptionStatusRequest = IDL.Record({
     'anchor_number' : UserNumber,
   });
-  const WebPushSubscriptionStatus = IDL.Record({
-    'endpoint' : IDL.Text,
-    'issued_at_ns' : IDL.Nat64,
-    'pool_len' : IDL.Nat32,
-  });
   const HeaderField = IDL.Tuple(IDL.Text, IDL.Text);
   const HttpRequest = IDL.Record({
     'url' : IDL.Text,
@@ -693,6 +907,7 @@ export const idlFactory = ({ IDL }) => {
     'recovery_authn_methods' : IDL.Vec(AuthnMethod),
   });
   const VerifiedEmail = IDL.Record({
+    'is_private_relay' : IDL.Opt(IDL.Bool),
     'address' : IDL.Text,
     'verified_at' : Timestamp,
   });
@@ -735,6 +950,7 @@ export const idlFactory = ({ IDL }) => {
   const BrowserInfo = IDL.Record({
     'id' : IDL.Nat32,
     'session_count' : IDL.Nat32,
+    'notification_app' : IDL.Opt(NotificationAppInfo),
     'description' : BrowserDescription,
     'created_at' : Timestamp,
     'last_used' : Timestamp,
@@ -799,6 +1015,21 @@ export const idlFactory = ({ IDL }) => {
     'AlreadyInProgress' : IDL.Null,
     'RateLimitExceeded' : IDL.Null,
   });
+  const NotificationAppId = IDL.Nat64;
+  const LinkNotificationAppRequest = IDL.Record({
+    'app_principal' : IDL.Principal,
+    'app_id' : IDL.Opt(NotificationAppId),
+    'anchor_number' : UserNumber,
+  });
+  const LinkNotificationAppResponse = IDL.Record({
+    'app_id' : NotificationAppId,
+  });
+  const LinkNotificationAppError = IDL.Variant({
+    'InternalCanisterError' : IDL.Text,
+    'PrincipalAlreadyInUse' : IDL.Null,
+    'NoPendingLink' : IDL.Null,
+    'AppPrincipalIsAnonymous' : IDL.Null,
+  });
   const ListApplicationsRequest = IDL.Record({ 'anchor_number' : UserNumber });
   const ApplicationInfo = IDL.Record({
     'origin' : FrontendHostname,
@@ -813,6 +1044,7 @@ export const idlFactory = ({ IDL }) => {
   const ListAvailableAttributesRequest = IDL.Record({
     'attributes' : IDL.Opt(IDL.Vec(IDL.Text)),
     'identity_number' : IdentityNumber,
+    'include_private_relay_emails' : IDL.Opt(IDL.Bool),
   });
   const ListAvailableAttributesResponse = IDL.Vec(
     IDL.Tuple(IDL.Text, IDL.Vec(IDL.Nat8))
@@ -825,6 +1057,19 @@ export const idlFactory = ({ IDL }) => {
     'pubkey' : DeviceKey,
     'anchor_number' : UserNumber,
   });
+  const McpFilterLiveSessionsRequest = IDL.Record({
+    'session_principals' : IDL.Vec(IDL.Principal),
+  });
+  const McpLiveSession = IDL.Record({
+    'expiration' : Timestamp,
+    'session_principal' : IDL.Principal,
+  });
+  const McpFilterLiveSessionsResponse = IDL.Record({
+    'live_sessions' : IDL.Vec(McpLiveSession),
+  });
+  const McpFilterLiveSessionsError = IDL.Variant({
+    'TooManySessions' : IDL.Record({ 'limit' : IDL.Nat64 }),
+  });
   const McpPrepareDelegation = IDL.Record({
     'user_key' : UserKey,
     'account_number' : IDL.Opt(AccountNumber),
@@ -833,6 +1078,9 @@ export const idlFactory = ({ IDL }) => {
   const McpRegistrationV2 = IDL.Record({
     'permissions' : Permissions,
     'expiration' : Timestamp,
+  });
+  const NotificationAppAnchorsRequest = IDL.Record({
+    'app_id' : NotificationAppId,
   });
   const NotificationConsentGrantedRequest = IDL.Record({
     'origin' : IDL.Text,
@@ -971,6 +1219,16 @@ export const idlFactory = ({ IDL }) => {
     'trusted_url' : IDL.Text,
     'expiration' : Timestamp,
   });
+  const PrepareNotificationAppLinkRequest = IDL.Record({
+    'link_principal' : IDL.Principal,
+    'anchor_number' : UserNumber,
+  });
+  const PrepareNotificationAppLinkError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'LinkPrincipalIsAnonymous' : IDL.Null,
+    'AppAlreadyDelivering' : IDL.Null,
+  });
   const PrepareNotificationDelegationRequest = IDL.Record({
     'session_key' : SessionKey,
     'origin' : FrontendHostname,
@@ -986,6 +1244,28 @@ export const idlFactory = ({ IDL }) => {
     'user_key' : UserKey,
     'expiration' : Timestamp,
   });
+  const PrepareWebPushSubscriptionError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+  });
+  const ProbeNotificationAppRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const ProbeNotificationAppError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NotReachable' : IDL.Null,
+  });
+  const ProbeNotificationPathRequest = IDL.Record({
+    'path' : NotificationPath,
+    'anchor_number' : UserNumber,
+  });
+  const ProbeNotificationPathError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NotReachable' : IDL.Null,
+  });
   const ChallengeResult = IDL.Record({
     'key' : ChallengeKey,
     'chars' : IDL.Text,
@@ -995,6 +1275,16 @@ export const idlFactory = ({ IDL }) => {
     'bad_challenge' : IDL.Null,
     'canister_full' : IDL.Null,
     'registered' : IDL.Record({ 'user_number' : UserNumber }),
+  });
+  const RemoveUnansweredPwaWebPushSubscriptionsRequest = IDL.Record({
+    'origin' : FrontendHostname,
+    'frontend_origin' : IDL.Opt(FrontendHostname),
+    'account_principal' : IDL.Principal,
+    'anchor_number' : UserNumber,
+  });
+  const RemoveUnansweredPwaWebPushSubscriptionsError = IDL.Variant({
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
   });
   const RemoveWebPushSubscriptionRequest = IDL.Record({
     'browser_id' : IDL.Nat32,
@@ -1023,16 +1313,16 @@ export const idlFactory = ({ IDL }) => {
     }),
   });
   const SetWebPushSubscriptionRequest = IDL.Record({
+    'sealed_auth' : IDL.Vec(IDL.Nat8),
     'endpoint' : IDL.Text,
-    'jwt_signatures' : IDL.Vec(IDL.Vec(IDL.Nat8)),
-    'jwt_issued_at_ns' : IDL.Nat64,
     'anchor_number' : UserNumber,
-    'vapid_public_key' : IDL.Vec(IDL.Nat8),
+    'p256dh' : IDL.Vec(IDL.Nat8),
+    'transport_key' : IDL.Vec(IDL.Nat8),
   });
   const SetWebPushSubscriptionError = IDL.Variant({
     'InvalidBrowserKey' : IDL.Null,
     'InternalCanisterError' : IDL.Text,
-    'StaleJwtPool' : IDL.Null,
+    'TransportKeyExpired' : IDL.Null,
   });
   const SmtpAddress = IDL.Record({ 'domain' : IDL.Text, 'user' : IDL.Text });
   const SmtpEnvelope = IDL.Record({
@@ -1119,9 +1409,60 @@ export const idlFactory = ({ IDL }) => {
         [AddTentativeDeviceResponse],
         [],
       ),
+    'app_disable_pwa_webpush_subscription' : IDL.Func(
+        [AppDisablePwaWebPushSubscriptionRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : AppDisablePwaWebPushSubscriptionError,
+            'Pending' : IDL.Null,
+          }),
+        ],
+        [],
+      ),
     'app_get_delegation' : IDL.Func(
         [AppGetDelegationRequest],
         [IDL.Variant({ 'Ok' : SignedDelegation, 'Err' : AppSessionError })],
+        ['query'],
+      ),
+    'app_get_pwa_notification' : IDL.Func(
+        [AppGetPwaNotificationRequest],
+        [
+          IDL.Variant({
+            'Ok' : AppGetPwaNotificationResponse,
+            'Err' : AppGetPwaNotificationError,
+          }),
+        ],
+        ['query'],
+      ),
+    'app_get_pwa_webpush_subscription_status' : IDL.Func(
+        [AppGetPwaWebPushSubscriptionStatusRequest],
+        [
+          IDL.Variant({
+            'Ok' : PwaWebPushSubscriptionStatus,
+            'Err' : AppGetPwaWebPushSubscriptionStatusError,
+          }),
+        ],
+        ['query'],
+      ),
+    'app_get_same_device_link_status' : IDL.Func(
+        [],
+        [
+          IDL.Variant({
+            'Ok' : SameDeviceLinkStatus,
+            'Err' : AppGetSameDeviceLinkStatusError,
+          }),
+        ],
+        ['query'],
+      ),
+    'app_notification_consent_status' : IDL.Func(
+        [],
+        [
+          IDL.Variant({
+            'Ok' : AppNotificationConsentStatusResponse,
+            'Err' : AppNotificationConsentStatusError,
+          }),
+        ],
         ['query'],
       ),
     'app_prepare_delegation' : IDL.Func(
@@ -1130,6 +1471,57 @@ export const idlFactory = ({ IDL }) => {
           IDL.Variant({
             'Ok' : AppPrepareDelegationResponse,
             'Err' : AppSessionError,
+          }),
+        ],
+        [],
+      ),
+    'app_prepare_pwa_webpush_subscription' : IDL.Func(
+        [AppPreparePwaWebPushSubscriptionRequest],
+        [
+          IDL.Variant({
+            'Ok' : PrepareWebPushSubscriptionResponse,
+            'Err' : AppPreparePwaWebPushSubscriptionError,
+            'Pending' : IDL.Null,
+          }),
+        ],
+        [],
+      ),
+    'app_prepare_same_device_link' : IDL.Func(
+        [AppPrepareSameDeviceLinkRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : AppPrepareSameDeviceLinkError,
+          }),
+        ],
+        [],
+      ),
+    'app_probe_pwa_webpush_subscription' : IDL.Func(
+        [AppProbePwaWebPushSubscriptionRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : AppProbePwaWebPushSubscriptionError,
+          }),
+        ],
+        [],
+      ),
+    'app_remove_pwa_notification' : IDL.Func(
+        [AppRemovePwaNotificationRequest],
+        [
+          IDL.Variant({
+            'Ok' : RemoveNotificationResponse,
+            'Err' : AppRemovePwaNotificationError,
+          }),
+        ],
+        [],
+      ),
+    'app_revoke_notification_consent' : IDL.Func(
+        [],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : AppRevokeNotificationConsentError,
           }),
         ],
         [],
@@ -1145,6 +1537,16 @@ export const idlFactory = ({ IDL }) => {
           IDL.Variant({
             'Ok' : SendNotificationResponse,
             'Err' : SendNotificationError,
+          }),
+        ],
+        [],
+      ),
+    'app_set_pwa_webpush_subscription' : IDL.Func(
+        [AppSetPwaWebPushSubscriptionRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : AppSetPwaWebPushSubscriptionError,
           }),
         ],
         [],
@@ -1245,12 +1647,12 @@ export const idlFactory = ({ IDL }) => {
         ],
         [],
       ),
-    'browser_get_next_notification' : IDL.Func(
-        [GetNextNotificationRequest],
+    'browser_get_notification' : IDL.Func(
+        [GetNotificationRequest],
         [
           IDL.Variant({
-            'Ok' : GetNextNotificationResponse,
-            'Err' : GetNextNotificationError,
+            'Ok' : GetNotificationResponse,
+            'Err' : GetNotificationError,
           }),
         ],
         ['query'],
@@ -1276,6 +1678,16 @@ export const idlFactory = ({ IDL }) => {
         [],
       ),
     'check_session' : IDL.Func([], [IDL.Bool], ['query']),
+    'claim_notification_app' : IDL.Func(
+        [ClaimNotificationAppRequest],
+        [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : ClaimNotificationAppError })],
+        [],
+      ),
+    'claim_same_device_link' : IDL.Func(
+        [ClaimSameDeviceLinkRequest],
+        [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : ClaimSameDeviceLinkError })],
+        [],
+      ),
     'config' : IDL.Func([], [InternetIdentityInit], ['query']),
     'create_account' : IDL.Func(
         [UserNumber, FrontendHostname, IDL.Text],
@@ -1284,6 +1696,11 @@ export const idlFactory = ({ IDL }) => {
       ),
     'create_challenge' : IDL.Func([], [Challenge], []),
     'deploy_archive' : IDL.Func([IDL.Vec(IDL.Nat8)], [DeployArchiveResult], []),
+    'disable_notification_app' : IDL.Func(
+        [DisableNotificationAppRequest],
+        [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : DisableNotificationAppError })],
+        [],
+      ),
     'discover_sso' : IDL.Func([IDL.Text], [], []),
     'email_challenge_diagnostics' : IDL.Func(
         [IDL.Text],
@@ -1343,6 +1760,16 @@ export const idlFactory = ({ IDL }) => {
     'email_recovery_submit_dkim_leaf' : IDL.Func(
         [EmailChallengeSubmitDkimLeafArg],
         [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : EmailChallengeError })],
+        [],
+      ),
+    'enable_notification_app' : IDL.Func(
+        [EnableNotificationAppRequest],
+        [
+          IDL.Variant({
+            'Ok' : NotificationId,
+            'Err' : EnableNotificationAppError,
+          }),
+        ],
         [],
       ),
     'enter_device_registration_mode' : IDL.Func([UserNumber], [Timestamp], []),
@@ -1436,12 +1863,27 @@ export const idlFactory = ({ IDL }) => {
         [IDL.Variant({ 'Ok' : SignedDelegation, 'Err' : IDL.Text })],
         ['query'],
       ),
+    'get_notification_app_status' : IDL.Func(
+        [GetNotificationAppStatusRequest],
+        [NotificationAppStatus],
+        ['query'],
+      ),
     'get_notification_delegation' : IDL.Func(
         [GetNotificationDelegationRequest],
         [
           IDL.Variant({
             'Ok' : GetNotificationDelegationResponse,
             'Err' : NotificationDelegationError,
+          }),
+        ],
+        ['query'],
+      ),
+    'get_notification_path_status' : IDL.Func(
+        [GetNotificationPathStatusRequest],
+        [
+          IDL.Variant({
+            'Ok' : NotificationPathStatus,
+            'Err' : GetNotificationPathStatusError,
           }),
         ],
         ['query'],
@@ -1513,6 +1955,16 @@ export const idlFactory = ({ IDL }) => {
         [],
       ),
     'init_salt' : IDL.Func([], [], []),
+    'link_notification_app' : IDL.Func(
+        [LinkNotificationAppRequest],
+        [
+          IDL.Variant({
+            'Ok' : LinkNotificationAppResponse,
+            'Err' : LinkNotificationAppError,
+          }),
+        ],
+        [],
+      ),
     'list_applications' : IDL.Func(
         [ListApplicationsRequest],
         [
@@ -1547,6 +1999,16 @@ export const idlFactory = ({ IDL }) => {
     'lookup_device_key' : IDL.Func(
         [IDL.Vec(IDL.Nat8)],
         [IDL.Opt(DeviceKeyWithAnchor)],
+        ['query'],
+      ),
+    'mcp_filter_live_sessions' : IDL.Func(
+        [McpFilterLiveSessionsRequest],
+        [
+          IDL.Variant({
+            'Ok' : McpFilterLiveSessionsResponse,
+            'Err' : McpFilterLiveSessionsError,
+          }),
+        ],
         ['query'],
       ),
     'mcp_get_accounts' : IDL.Func(
@@ -1594,6 +2056,11 @@ export const idlFactory = ({ IDL }) => {
         [UserNumber, McpConfig],
         [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : IDL.Text })],
         [],
+      ),
+    'notification_app_anchors' : IDL.Func(
+        [NotificationAppAnchorsRequest],
+        [IDL.Vec(UserNumber)],
+        ['query'],
       ),
     'notification_consent_granted' : IDL.Func(
         [NotificationConsentGrantedRequest],
@@ -1736,6 +2203,16 @@ export const idlFactory = ({ IDL }) => {
         ],
         [],
       ),
+    'prepare_notification_app_link' : IDL.Func(
+        [PrepareNotificationAppLinkRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : PrepareNotificationAppLinkError,
+          }),
+        ],
+        [],
+      ),
     'prepare_notification_delegation' : IDL.Func(
         [PrepareNotificationDelegationRequest],
         [
@@ -1756,12 +2233,48 @@ export const idlFactory = ({ IDL }) => {
         ],
         [],
       ),
+    'prepare_webpush_subscription' : IDL.Func(
+        [UserNumber],
+        [
+          IDL.Variant({
+            'Ok' : PrepareWebPushSubscriptionResponse,
+            'Err' : PrepareWebPushSubscriptionError,
+            'Pending' : IDL.Null,
+          }),
+        ],
+        [],
+      ),
+    'probe_notification_app' : IDL.Func(
+        [ProbeNotificationAppRequest],
+        [
+          IDL.Variant({
+            'Ok' : NotificationId,
+            'Err' : ProbeNotificationAppError,
+          }),
+        ],
+        [],
+      ),
+    'probe_notification_path' : IDL.Func(
+        [ProbeNotificationPathRequest],
+        [IDL.Variant({ 'Ok' : IDL.Null, 'Err' : ProbeNotificationPathError })],
+        [],
+      ),
     'register' : IDL.Func(
         [DeviceData, ChallengeResult, IDL.Opt(IDL.Principal)],
         [RegisterResponse],
         [],
       ),
     'remove' : IDL.Func([UserNumber, DeviceKey], [], []),
+    'remove_unanswered_pwa_webpush_subscriptions' : IDL.Func(
+        [RemoveUnansweredPwaWebPushSubscriptionsRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : RemoveUnansweredPwaWebPushSubscriptionsError,
+          }),
+        ],
+        [],
+      ),
     'remove_webpush_subscription' : IDL.Func(
         [RemoveWebPushSubscriptionRequest],
         [
@@ -1843,8 +2356,8 @@ export const idlFactory = ({ IDL }) => {
 };
 export const init = ({ IDL }) => {
   const DohConfig = IDL.Record({
+    'reserved_domains' : IDL.Opt(IDL.Vec(IDL.Text)),
     'max_cache_age_secs' : IDL.Opt(IDL.Nat64),
-    'allowed_domains' : IDL.Vec(IDL.Text),
   });
   const DnssecRootAnchor = IDL.Record({
     'algorithm' : IDL.Nat8,

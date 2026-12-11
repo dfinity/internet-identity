@@ -1,6 +1,8 @@
 use crate::anchor_management::tentative_device_registration::ValidatedRegistrationId;
 use crate::archive::{ArchiveData, ArchiveState, ArchiveStatusCache};
-use crate::notifications::backlog::{NotificationBacklog, NOTIFICATION_BACKLOG};
+use crate::notifications::backlog::app::{AppBacklog, APP_BACKLOG};
+use crate::notifications::backlog::identity::{IdentityBacklog, IDENTITY_BACKLOG};
+use crate::notifications::delivery_metrics;
 use crate::state::flow_states::FlowStates;
 use crate::state::temp_keys::TempKeys;
 use crate::stats::activity_stats::activity_counter::active_anchor_counter::ActiveAnchorCounter;
@@ -117,6 +119,9 @@ pub struct PersistentState {
     // `.well-known/ic-domains` asset so the backend is reachable on its
     // custom domain.
     pub backend_origin: Option<String>,
+    /// That key's public half, uncompressed SEC1. Asked of the management canister once
+    /// and kept, because a browser subscribes with it and every push names it.
+    pub vapid_public_key: Option<Vec<u8>>,
     // Configuration for New Flow Origins
     pub new_flow_origins: Option<Vec<String>>,
     // Configurations for OpenID clients
@@ -158,9 +163,10 @@ pub struct PersistentState {
     /// in later PRs and by any future feature that needs DNSSEC-verified
     /// DNS — see `docs/ongoing/email-recovery.md` §7.5.
     pub dnssec_config: Option<DnssecConfig>,
-    /// DoH (DNS-over-HTTPS) fallback config. Allowlists domains for
-    /// which the canister may fetch DKIM/DMARC TXT records via HTTP
-    /// outcalls when no DNSSEC chain is available — see
+    /// DoH (DNS-over-HTTPS) config. While set, the canister fetches
+    /// DKIM/DMARC TXT records via HTTP outcalls for any domain without
+    /// a DNSSEC chain, with a separate outcall budget for
+    /// `reserved_domains`. See
     /// `docs/ongoing/email-recovery.md` §7.6.
     pub doh_config: Option<DohConfig>,
     pub mcp_official_url: Option<String>,
@@ -180,6 +186,7 @@ impl Default for PersistentState {
             active_authn_method_stats: ActivityStats::new(time),
             captcha_config: DEFAULT_CAPTCHA_CONFIG,
             related_origins: None,
+            vapid_public_key: None,
             backend_origin: None,
             new_flow_origins: None,
             openid_configs: None,
@@ -263,7 +270,10 @@ struct State {
     // Notifications apps have submitted and the dispatcher has not sent yet. Absent
     // until the first one arrives, so the queue's clocks start from canister time
     // rather than the epoch. An upgrade drops what is still here.
-    notification_backlog: RefCell<Option<NotificationBacklog>>,
+    notification_backlog: RefCell<Option<AppBacklog>>,
+    // Internet Identity's own wake-ups the dispatcher has not posted yet, taking turns
+    // across identities. Absent and dropped on upgrade for the same reasons as above.
+    identity_backlog: RefCell<Option<IdentityBacklog>>,
 }
 
 /// Gives the canister a salt where it has none, and does nothing where it already has one.
@@ -423,14 +433,44 @@ pub fn signature_map_mut<R>(f: impl FnOnce(&mut SignatureMap) -> R) -> R {
 }
 
 /// Initialize the backlog at `now_ns` on first use.
-pub fn notification_backlog_mut<R>(
-    now_ns: Timestamp,
-    f: impl FnOnce(&mut NotificationBacklog) -> R,
-) -> R {
-    STATE.with(|s| {
+pub fn notification_backlog_mut<R>(now_ns: Timestamp, f: impl FnOnce(&mut AppBacklog) -> R) -> R {
+    let (result, expired_items) = STATE.with(|s| {
         let mut backlog = s.notification_backlog.borrow_mut();
-        f(backlog.get_or_insert_with(|| NotificationBacklog::new(NOTIFICATION_BACKLOG, now_ns)))
-    })
+        let backlog = backlog.get_or_insert_with(|| AppBacklog::new(APP_BACKLOG, now_ns));
+        let result = f(backlog);
+        (result, backlog.drain_expired())
+    });
+    for expired_item in expired_items {
+        let labels = delivery_metrics::Labels::app_number(
+            expired_item.item.application_number,
+            &expired_item.item.urgency,
+        );
+        delivery_metrics::count_lost(expiry_reason(expired_item.by_own_deadline), &labels);
+    }
+    result
+}
+
+fn expiry_reason(by_own_deadline: bool) -> delivery_metrics::Reason {
+    if by_own_deadline {
+        delivery_metrics::Reason::ExpiredAppDeadline
+    } else {
+        delivery_metrics::Reason::ExpiredInBacklog
+    }
+}
+
+/// Initialize the identity backlog at `now_ns` on first use.
+pub fn identity_backlog_mut<R>(now_ns: Timestamp, f: impl FnOnce(&mut IdentityBacklog) -> R) -> R {
+    let (result, expired_items) = STATE.with(|s| {
+        let mut backlog = s.identity_backlog.borrow_mut();
+        let backlog = backlog.get_or_insert_with(|| IdentityBacklog::new(IDENTITY_BACKLOG, now_ns));
+        let result = f(backlog);
+        (result, backlog.drain_expired())
+    });
+    for expired_item in expired_items {
+        let labels = delivery_metrics::Labels::identity(&expired_item.item.urgency);
+        delivery_metrics::count_lost(expiry_reason(expired_item.by_own_deadline), &labels);
+    }
+    result
 }
 
 pub fn storage_borrow<R>(f: impl FnOnce(&Storage<DefaultMemoryImpl>) -> R) -> R {

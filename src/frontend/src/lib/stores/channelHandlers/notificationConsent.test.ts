@@ -24,11 +24,15 @@ vi.mock("$lib/utils/validateDerivationOrigin", () => ({
 /// of. What it resolves to is this suite's subject: whether a question opens a
 /// screen, and whether nothing to ask answers the app without one.
 vi.mock("$lib/utils/notifications/notificationState", () => ({
-  notificationsUnavailableHere: vi.fn(() => false),
   readBrowserPushState: vi.fn(() => Promise.resolve({})),
   readGranted: vi.fn(() => Promise.resolve(true)),
   resolveOptIn: vi.fn(() =>
-    Promise.resolve({ screen: "enable", state: {}, consented: false }),
+    Promise.resolve({
+      screen: "enable",
+      state: {},
+      consented: false,
+      installFirst: false,
+    }),
   ),
 }));
 vi.mock("$lib/stores/authentication.store", async () => {
@@ -62,7 +66,6 @@ import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
 import { waitForStore } from "$lib/utils/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import {
-  notificationsUnavailableHere,
   readBrowserPushState,
   readGranted,
   resolveOptIn,
@@ -120,7 +123,7 @@ const run = async ({
   if (settle) {
     void (async () => {
       await waitForStore(notificationConsentStore);
-      notificationConsentStore.settle();
+      notificationConsentStore.settle(get(notificationConsentStore));
     })();
   }
   await running;
@@ -135,9 +138,9 @@ beforeEach(async () => {
     screen: "enable",
     state: {} as never,
     consented: false,
+    installFirst: false,
   });
   vi.mocked(readGranted).mockResolvedValue(true);
-  vi.mocked(notificationsUnavailableHere).mockReturnValue(false);
   notificationConsentStore.clear();
   (PUSH_NOTIFICATIONS as unknown as Writable<boolean>).set(true);
   const { authorizationPromptStore, authorizedStore } =
@@ -217,7 +220,7 @@ describe("handleNotificationConsentRequest", () => {
       context?.identityNumber === BigInt(20_000) ? context : undefined,
     );
     expect(reopened.identityNumber).toBe(BigInt(20_000));
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await running;
 
     // Read for the identity the user ended on, not the one the screen opened for.
@@ -226,6 +229,7 @@ describe("handleNotificationConsentRequest", () => {
       identityNumber: BigInt(20_000),
       origin: ORIGIN,
       actor: { notification_consent_granted: switchedStatus },
+      isInstalledApp: false,
     });
     expect(sent[0].result).toEqual({ granted: true });
   });
@@ -319,7 +323,7 @@ describe("handleNotificationConsentRequest", () => {
 
     await waitForStore(notificationConsentStore);
     order.push("screen reopened");
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await consent;
 
     expect(order).toEqual(["sign-in, screen closed", "screen reopened"]);
@@ -333,6 +337,7 @@ describe("handleNotificationConsentRequest", () => {
     vi.mocked(resolveOptIn).mockResolvedValue({
       screen: "skip",
       granted: true,
+      state: { source: "installed-app" },
     });
     const opened = vi.fn();
     const unsubscribe = notificationConsentStore.subscribe((context) => {
@@ -353,6 +358,7 @@ describe("handleNotificationConsentRequest", () => {
 
   it("opens the screen on the state the resolution read", async () => {
     const state = {
+      source: "browser" as const,
       supported: true,
       permission: "denied" as NotificationPermission,
       subscribed: false,
@@ -362,6 +368,7 @@ describe("handleNotificationConsentRequest", () => {
       screen: "enable",
       state,
       consented: false,
+      installFirst: false,
     });
     let opened: NotificationConsentContext | undefined;
     const unsubscribe = notificationConsentStore.subscribe((context) => {
@@ -399,14 +406,14 @@ describe("handleNotificationConsentRequest", () => {
     await waitForStore(notificationConsentStore);
     expect(get(pendingScreenStore)).toBe(true);
 
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await running;
 
     expect(get(pendingScreenStore)).toBe(false);
   });
 
   /** Reading the answer back takes two canister calls, and the screen the user came
-   *  from is not what belongs in front of them while that runs — the redirect is. */
+   *  from is not what belongs in front of them while that runs: the redirect is. */
   it("releases the screen before reading the answer back", async () => {
     let answer: (granted: boolean) => void;
     vi.mocked(readGranted).mockReturnValueOnce(
@@ -428,7 +435,7 @@ describe("handleNotificationConsentRequest", () => {
     } as unknown as JsonRequest);
 
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await vi.waitFor(() => expect(readGranted).toHaveBeenCalled());
 
     expect(get(pendingScreenStore)).toBe(false);
@@ -445,6 +452,7 @@ describe("handleNotificationConsentRequest", () => {
     vi.mocked(resolveOptIn).mockResolvedValueOnce({
       screen: "skip",
       granted: true,
+      state: { source: "installed-app" },
     });
     const { sent } = await run({ settle: false });
     expect(sent[0].result).toEqual({ granted: true });
@@ -484,37 +492,15 @@ describe("handleNotificationConsentRequest", () => {
 
     // The first holds the queue. It reused its own probe, taken a moment earlier.
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await first;
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     // The second's turn, with its probe now predating a ceremony.
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle();
+    notificationConsentStore.settle(get(notificationConsentStore));
     await second;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
-  });
-
-  /** iOS delivers notifications only to a Home Screen app, which is not built, so
-   *  nothing is offered there. The method exists, so this is an answer and not a
-   *  refusal: the app is told plainly that it may not notify here. */
-  it("answers no on iOS without opening a screen", async () => {
-    vi.mocked(notificationsUnavailableHere).mockReturnValue(true);
-    const opened = vi.fn();
-    const unsubscribe = notificationConsentStore.subscribe((context) => {
-      if (context !== undefined) {
-        opened();
-      }
-    });
-
-    const { sent, errors } = await run({ settle: false });
-
-    unsubscribe();
-    expect(opened).not.toHaveBeenCalled();
-    expect(sent[0].result).toEqual({ granted: false });
-    expect(errors).toEqual([]);
-    expect(resolveOptIn).not.toHaveBeenCalled();
-    expect(readGranted).not.toHaveBeenCalled();
   });
 
   it("reports what the canister recorded", async () => {
@@ -525,7 +511,28 @@ describe("handleNotificationConsentRequest", () => {
       identityNumber: BigInt(10_000),
       origin: ORIGIN,
       actor: { notification_consent_granted: consentStatus },
+      isInstalledApp: false,
     });
+  });
+
+  it("asks and reports for an installed app where the request says it comes from one", async () => {
+    const { sent } = await run({ params: { installedApp: true } });
+    expect(sent[0].result).toEqual({ granted: true });
+    expect(resolveOptIn).toHaveBeenCalledWith(
+      expect.objectContaining({ isInstalledApp: true }),
+    );
+    expect(readGranted).toHaveBeenCalledWith(
+      expect.objectContaining({ isInstalledApp: true }),
+    );
+  });
+
+  it("refuses an installed app flag that is not a boolean", async () => {
+    const { sent } = await run({
+      params: { installedApp: "yes" },
+      settle: false,
+    });
+    expect(sent[0].error).toBeDefined();
+    expect(resolveOptIn).not.toHaveBeenCalled();
   });
 
   it("accepts a request that carries no params", async () => {

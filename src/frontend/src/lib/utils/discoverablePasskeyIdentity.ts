@@ -9,6 +9,7 @@ import borc from "borc";
 import { extractAAGUID } from "$lib/utils/webAuthn";
 import { bufFromBufLike, toHex } from "$lib/utils/utils";
 import { getPrimaryOrigin } from "$lib/globals";
+import { WebAuthnCredentialMissingError } from "$lib/utils/webAuthnErrorUtils";
 
 /**
  * From the documentation;
@@ -307,7 +308,20 @@ export class DiscoverablePasskeyIdentity extends SignIdentity {
         : Promise.reject(new Error("Missing credential options")));
 
     if (credential === null) {
-      throw Error("WebAuthn credential is missing");
+      // A `null` result (rather than a rejection) is a rare browser/embedding
+      // edge case, so capture the ceremony and the origins it ran against —
+      // none of it user data — to diagnose it from logs. `handleError` surfaces
+      // a non-technical message and logs this context.
+      throw new WebAuthnCredentialMissingError({
+        ceremony:
+          this.#credentialCreationOptions !== undefined ? "create" : "get",
+        origin: globalThis.location.origin,
+        rpId:
+          this.#credentialCreationOptions?.publicKey.rp.id ??
+          this.#credentialRequestOptions?.publicKey.rpId,
+        primaryOrigin: getPrimaryOrigin(),
+        userAgent: globalThis.navigator.userAgent,
+      });
     }
 
     const result = parseCredential(credential);

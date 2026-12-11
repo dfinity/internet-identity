@@ -21,7 +21,13 @@ pub mod registration;
 pub mod tentative_device_registration;
 
 pub fn get_anchor_info(anchor_number: AnchorNumber) -> IdentityAnchorInfo {
-    let anchor = state::anchor(anchor_number);
+    anchor_info(&state::anchor(anchor_number))
+}
+
+/// As [`get_anchor_info`], for a caller that has already read the anchor. Reading one is
+/// a full stable-memory read and deserialise, so a caller assembling several answers
+/// about the same identity reads it once and passes it.
+pub fn anchor_info(anchor: &Anchor) -> IdentityAnchorInfo {
     let devices = anchor
         .devices()
         .clone()
@@ -39,7 +45,7 @@ pub fn get_anchor_info(anchor_number: AnchorNumber) -> IdentityAnchorInfo {
     let name = anchor.name();
 
     let device_registration =
-        tentative_device_registration::get_tentative_registration(anchor_number);
+        tentative_device_registration::get_tentative_registration(anchor.anchor_number());
 
     let created_at = anchor.created_at();
 
@@ -225,11 +231,12 @@ pub fn add_openid_credential_skip_checks(
     now_ns: u64,
 ) -> Result<Operation, AnchorError> {
     let mirrored_address = openid_credential.get_verified_email();
+    let is_private_relay = openid_credential.has_private_relay_email();
     anchor.add_openid_credential(openid_credential.clone())?;
 
     // Mirror so the address survives an OIDC unlink.
     if let Some(address) = mirrored_address {
-        anchor.mirror_verified_email_from_oidc(&address, now_ns);
+        anchor.mirror_verified_email_from_oidc(&address, is_private_relay, now_ns);
     }
 
     Ok(Operation::AddOpenIdCredential {
@@ -493,6 +500,7 @@ fn oidc_link_at_verified_emails_cap_skips_mirror_but_succeeds() {
         anchor.verified_emails.push(VerifiedEmail {
             address: format!("user{i}@example.com"),
             verified_at: 100,
+            is_private_relay: None,
         });
     }
 

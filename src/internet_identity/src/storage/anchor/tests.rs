@@ -1,3 +1,4 @@
+use crate::notifications::webpush::fixtures::subscription_at;
 use crate::openid::OpenIdCredential;
 use crate::storage::anchor::{Anchor, AnchorError, Device};
 use candid::Principal;
@@ -6,7 +7,7 @@ use internet_identity_interface::internet_identity::types::{
     Timestamp,
 };
 use serde_bytes::ByteBuf;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const TEST_CALLER_PUBKEY: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
@@ -1211,7 +1212,7 @@ mod mirror_verified_email_tests {
     fn appends_new_address() {
         let mut anchor = Anchor::new(ANCHOR_NUMBER, 0);
 
-        assert!(anchor.mirror_verified_email_from_oidc("user@example.com", 100));
+        assert!(anchor.mirror_verified_email_from_oidc("user@example.com", false, 100));
 
         let entries: Vec<&VerifiedEmail> = anchor.verified_emails.iter().collect();
         assert_eq!(entries.len(), 1);
@@ -1223,7 +1224,7 @@ mod mirror_verified_email_tests {
     fn lowercases_address_on_append() {
         let mut anchor = Anchor::new(ANCHOR_NUMBER, 0);
 
-        assert!(anchor.mirror_verified_email_from_oidc("User@Example.COM", 100));
+        assert!(anchor.mirror_verified_email_from_oidc("User@Example.COM", false, 100));
 
         assert_eq!(anchor.verified_emails[0].address, "user@example.com");
     }
@@ -1234,9 +1235,10 @@ mod mirror_verified_email_tests {
         anchor.verified_emails.push(VerifiedEmail {
             address: "user@example.com".to_string(),
             verified_at: 50,
+            is_private_relay: None,
         });
 
-        assert!(!anchor.mirror_verified_email_from_oidc("USER@EXAMPLE.com", 999));
+        assert!(!anchor.mirror_verified_email_from_oidc("USER@EXAMPLE.com", false, 999));
 
         assert_eq!(anchor.verified_emails.len(), 1);
         assert_eq!(
@@ -1253,10 +1255,11 @@ mod mirror_verified_email_tests {
             anchor.verified_emails.push(VerifiedEmail {
                 address: format!("user{i}@example.com"),
                 verified_at: i as u64,
+                is_private_relay: None,
             });
         }
 
-        assert!(!anchor.mirror_verified_email_from_oidc("new@example.com", 999));
+        assert!(!anchor.mirror_verified_email_from_oidc("new@example.com", false, 999));
 
         assert_eq!(
             anchor.verified_emails.len(),
@@ -1272,9 +1275,16 @@ mod mirror_verified_email_tests {
 
 mod browser_tests {
     use super::*;
-    use crate::storage::anchor::{BrowserError, MAX_BROWSERS};
+    use crate::browser_key::test_keys::{claim_token, public_key, signing_key};
+    use crate::notifications::installed_app::{
+        NotificationApp, NotificationAppId, NotificationAppRef,
+    };
+    use crate::storage::anchor::{
+        BrowserError, InboxNotification, InboxNotificationKind, MAX_BROWSERS,
+    };
     use internet_identity_interface::internet_identity::types::{
-        BrowserBrand, BrowserDescription, FormFactor, OperatingSystem, PublicKey,
+        BrowserBrand, BrowserDescription, BrowserId, FormFactor, NotificationAppInfo,
+        NotificationAppStatus, OperatingSystem, PublicKey,
     };
 
     fn anchor() -> Anchor {
@@ -1307,6 +1317,482 @@ mod browser_tests {
         let mut key = vec![browser; 91];
         key[0] = step;
         ByteBuf::from(key)
+    }
+
+    /// The one-shot principal a browser names when it mints an install URL.
+    fn link_principal(seed: u8) -> Principal {
+        Principal::self_authenticating([seed; 32])
+    }
+
+    /// An anchor holding the one registered browser an install starts from.
+    fn anchor_with_browser() -> (Anchor, BrowserId) {
+        let mut anchor = anchor();
+        let (id, _) = anchor
+            .resolve_browser(
+                browser_key(1),
+                successor_key(1),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+        (anchor, id)
+    }
+
+    /// A record as storage answers with one, with nothing registered: an app that has
+    /// been opened and has not been given permission yet.
+    fn record(app_id: NotificationAppId, last_used: Timestamp) -> NotificationApp {
+        NotificationApp {
+            id: app_id,
+            principal: Principal::self_authenticating(vec![app_id as u8; 91]),
+            created_at_ns: 1_000,
+            last_used_ns: last_used,
+            anchors: std::collections::BTreeSet::new(),
+            webpush_subscription: None,
+            pending_probe: None,
+        }
+    }
+
+    #[test]
+    fn a_pending_install_is_found_by_the_principal_it_names() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(
+            anchor.browser_awaiting_link(link_principal(1), 2_000),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn a_pending_install_is_not_found_by_another_principal() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(anchor.browser_awaiting_link(link_principal(2), 2_000), None);
+    }
+
+    #[test]
+    fn a_pending_install_is_not_found_once_it_has_expired() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(anchor.browser_awaiting_link(link_principal(1), 5_000), None);
+        assert_eq!(anchor.browser_awaiting_link(link_principal(1), 5_001), None);
+    }
+
+    #[test]
+    fn a_second_install_retires_the_principal_the_first_named() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+        anchor.start_notification_app_link(id, link_principal(2), 6_000);
+
+        assert_eq!(anchor.browser_awaiting_link(link_principal(1), 2_000), None);
+        assert_eq!(
+            anchor.browser_awaiting_link(link_principal(2), 2_000),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn a_pending_install_points_at_no_app_yet() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(
+            anchor.notification_app(id).and_then(|app| app.linked_app()),
+            None
+        );
+    }
+
+    /// The install the user has not opened yet, which is neither an app nor nothing: the
+    /// key is still spendable, so the only thing left to do is open it.
+    #[test]
+    fn a_live_pending_install_reads_as_awaiting_the_app() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(
+            anchor.notification_app_status(id, 4_999, |app_id| Some(record(app_id, 2_000))),
+            NotificationAppStatus::AwaitingInstall(5_000)
+        );
+    }
+
+    /// Past its expiry the app holding that key can never finish, and the URL on the
+    /// Home Screen is frozen, so there is nothing to wait for.
+    #[test]
+    fn an_expired_pending_install_reads_as_no_app_at_all() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        assert_eq!(
+            anchor.notification_app_status(id, 5_000, |app_id| Some(record(app_id, 2_000))),
+            NotificationAppStatus::NoApp
+        );
+    }
+
+    #[test]
+    fn a_pending_install_has_no_delivery_to_switch() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+
+        anchor.disable_notification_app(id);
+        assert_eq!(
+            anchor.browser_awaiting_link(link_principal(1), 2_000),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn linking_points_the_browser_at_the_app_with_delivery_on() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(
+            anchor.notification_app(id),
+            Some(NotificationAppRef::Linked {
+                app_id: 7,
+                enabled: true
+            })
+        );
+    }
+
+    #[test]
+    fn linking_spends_the_pending_install() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.start_notification_app_link(id, link_principal(1), 5_000);
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(anchor.browser_awaiting_link(link_principal(1), 2_000), None);
+    }
+
+    /// A browser points at the record it was pointed at last, and lets go of the one it
+    /// had: an entry carries one reference, so the record it left may now have no browser
+    /// pointing at it at all.
+    #[test]
+    fn a_browser_points_at_one_app_at_a_time() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        anchor.point_at_notification_app(id, 8);
+
+        assert_eq!(
+            anchor.notification_app(id).and_then(|app| app.linked_app()),
+            Some(8)
+        );
+    }
+
+    #[test]
+    fn pointing_at_the_same_app_twice_leaves_it_pointed_there() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+
+        anchor.point_at_notification_app(id, 7);
+        assert_eq!(
+            anchor.notification_app(id).and_then(|app| app.linked_app()),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn pointing_at_the_same_app_again_keeps_it_switched_off() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        anchor.disable_notification_app(id);
+
+        anchor.point_at_notification_app(id, 7);
+        assert_eq!(
+            anchor.notification_app(id),
+            Some(NotificationAppRef::Linked {
+                app_id: 7,
+                enabled: false,
+            })
+        );
+    }
+
+    #[test]
+    fn pointing_at_another_app_starts_enabled() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        anchor.disable_notification_app(id);
+
+        anchor.point_at_notification_app(id, 8);
+        assert_eq!(
+            anchor.notification_app(id),
+            Some(NotificationAppRef::Linked {
+                app_id: 8,
+                enabled: true,
+            })
+        );
+    }
+
+    /// A browser key rotates on every sign-in, so the reference moves between this
+    /// identity's entries without the user deciding anything. Their answer about the app
+    /// moves with it, or signing in again would turn delivery back on unasked.
+    #[test]
+    fn moving_a_reference_between_browsers_keeps_it_switched_off() {
+        let (mut anchor, first) = anchor_with_browser();
+        let (second, _) = anchor
+            .resolve_browser(
+                browser_key(2),
+                successor_key(2),
+                description("Safari on iPhone"),
+                2_000,
+            )
+            .unwrap();
+        anchor.point_at_notification_app(first, 7);
+        anchor.disable_notification_app(first);
+
+        anchor.point_at_notification_app(second, 7);
+
+        assert_eq!(
+            anchor.notification_app(second),
+            Some(NotificationAppRef::Linked {
+                app_id: 7,
+                enabled: false
+            })
+        );
+    }
+
+    /// Nobody to carry an answer from, and every caller that points an entry at an app
+    /// is the user asking for that app, so it starts delivering.
+    #[test]
+    fn pointing_at_an_app_this_identity_has_never_had_starts_it_on() {
+        let (mut anchor, id) = anchor_with_browser();
+
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(
+            anchor.notification_app(id),
+            Some(NotificationAppRef::Linked {
+                app_id: 7,
+                enabled: true
+            })
+        );
+    }
+
+    #[test]
+    fn pointing_a_second_browser_at_one_app_takes_it_off_the_first() {
+        let (mut anchor, first) = anchor_with_browser();
+        let (second, _) = anchor
+            .resolve_browser(
+                browser_key(2),
+                successor_key(2),
+                description("Safari on iPhone"),
+                2_000,
+            )
+            .unwrap();
+        anchor.point_at_notification_app(first, 7);
+
+        anchor.point_at_notification_app(second, 7);
+        assert_eq!(anchor.notification_app(first), None);
+        assert_eq!(
+            anchor
+                .notification_app(second)
+                .and_then(|app| app.linked_app()),
+            Some(7)
+        );
+        assert_eq!(anchor.browser_pointing_at_notification_app(7), Some(second));
+    }
+
+    #[test]
+    fn taking_an_app_off_an_entry_keeps_what_it_has_waiting() {
+        let mut anchor = anchor();
+        let (first, _) = anchor
+            .resolve_browser(
+                browser_key(1),
+                successor_key(1),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+        let (second, _) = anchor
+            .resolve_browser(
+                browser_key(2),
+                successor_key(2),
+                description("Safari on iPhone"),
+                2_000,
+            )
+            .unwrap();
+        anchor.point_at_notification_app(first, 7);
+        anchor
+            .notifications_for_browser_mut(first)
+            .expect("a listed browser")
+            .push(InboxNotification {
+                inbox_notification_id: 0,
+                kind: InboxNotificationKind::App {
+                    account_principal: Principal::from_slice(&[9; 10]),
+                },
+                sender: Principal::from_slice(&[7; 10]),
+                notification_id: 1,
+                expires_at_ns: u64::MAX,
+            });
+
+        anchor.point_at_notification_app(second, 7);
+
+        assert_eq!(anchor.notifications_for_browser(first).len(), 1);
+    }
+
+    /// A browser entry still carrying the retired inbox, key 11, reads with that inbox
+    /// skipped, so as an empty one, and is written back without it.
+    #[test]
+    fn a_browser_stored_with_the_retired_inbox_reads_as_empty_and_is_rewritten_without_it() {
+        use crate::storage::anchor::Browser;
+        use crate::storage::storable::browser::StorableBrowser;
+
+        let mut anchor = anchor();
+        let (id, _) = anchor
+            .resolve_browser(
+                browser_key(1),
+                successor_key(1),
+                description("Chrome on a Mac"),
+                1_000,
+            )
+            .unwrap();
+        let browser = anchor.browser(id).expect("a listed browser").clone();
+        let mut current_bytes = Vec::new();
+        minicbor::encode(StorableBrowser::from(browser), &mut current_bytes).expect("encoding it");
+
+        // The same map with one entry more: key 11, holding one entry in the shape it had,
+        // an app's notification for an account by number.
+        let header = *current_bytes.first().expect("a map header");
+        assert!(
+            (0xa0..0xb7).contains(&header),
+            "a map of fewer than 23 keys"
+        );
+        let mut retired_bytes = vec![header + 1];
+        retired_bytes.extend_from_slice(current_bytes.get(1..).expect("the map's entries"));
+        let mut encoder = minicbor::Encoder::new(&mut retired_bytes);
+        encoder.u8(11).unwrap().array(1).unwrap().map(6).unwrap();
+        encoder.u8(0).unwrap().u64(1).unwrap();
+        encoder.u8(6).unwrap().u64(0).unwrap();
+        encoder.u8(1).unwrap().bytes(&[7; 10]).unwrap();
+        encoder.u8(2).unwrap().u64(1).unwrap();
+        encoder.u8(3).unwrap().u64(u64::MAX).unwrap();
+        encoder.u8(4).unwrap().u64(3).unwrap();
+
+        let decoded_browser = Browser::from(
+            minicbor::decode::<StorableBrowser>(&retired_bytes)
+                .expect("decoding the retired shape"),
+        );
+        assert!(decoded_browser.notifications.is_empty());
+
+        let mut rewritten_bytes = Vec::new();
+        minicbor::encode(StorableBrowser::from(decoded_browser), &mut rewritten_bytes)
+            .expect("encoding it");
+        assert_eq!(rewritten_bytes, current_bytes);
+    }
+
+    #[test]
+    fn repointing_a_browser_keeps_what_is_waiting() {
+        let mut anchor = anchor();
+        let (id, _) = anchor
+            .resolve_browser(
+                browser_key(1),
+                successor_key(1),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+        anchor.point_at_notification_app(id, 7);
+        anchor
+            .notifications_for_browser_mut(id)
+            .expect("a listed browser")
+            .push(InboxNotification {
+                inbox_notification_id: 0,
+                kind: InboxNotificationKind::App {
+                    account_principal: Principal::from_slice(&[9; 10]),
+                },
+                sender: Principal::from_slice(&[7; 10]),
+                notification_id: 1,
+                expires_at_ns: u64::MAX,
+            });
+
+        anchor.point_at_notification_app(id, 7);
+        assert_eq!(anchor.notifications_for_browser(id).len(), 1);
+
+        anchor.point_at_notification_app(id, 8);
+
+        assert_eq!(anchor.notifications_for_browser(id).len(), 1);
+    }
+
+    /// A reference naming a record that is gone is no app this identity has. The record
+    /// is the only evidence the app exists, so answering one without it would report a
+    /// vanished app as an app last seen at the epoch.
+    #[test]
+    fn a_reference_whose_record_is_gone_reads_as_no_app() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(
+            anchor.notification_app_status(id, 1_000, |app_id| Some(record(app_id, 2_000))),
+            NotificationAppStatus::Linked(NotificationAppInfo {
+                subscribed: false,
+                enabled: true,
+                last_seen_ns: 2_000,
+            })
+        );
+        assert_eq!(
+            anchor.notification_app_status(id, 1_000, |_| None),
+            NotificationAppStatus::NoApp
+        );
+        // What is gone is the record. The reference stays, because the only thing that
+        // creates one is a key the app itself spent.
+        assert_eq!(
+            anchor.notification_app(id).and_then(|app| app.linked_app()),
+            Some(7)
+        );
+    }
+
+    /// The identity's own view of its browsers answers what the browser's own read of
+    /// the same entry does, a record that is gone included.
+    #[test]
+    fn a_browsers_entry_reads_as_no_app_where_the_record_is_gone() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(
+            anchor
+                .browsers_info(|app_id| Some(record(app_id, 2_000)))
+                .expect("one browser")[0]
+                .notification_app,
+            Some(NotificationAppInfo {
+                subscribed: false,
+                enabled: true,
+                last_seen_ns: 2_000,
+            })
+        );
+        assert_eq!(
+            anchor.browsers_info(|_| None).expect("one browser")[0].notification_app,
+            None
+        );
+    }
+
+    #[test]
+    fn an_unknown_browser_holds_neither_an_install_nor_an_app() {
+        let mut anchor = anchor();
+
+        anchor.start_notification_app_link(42, link_principal(1), 5_000);
+        anchor.point_at_notification_app(42, 7);
+
+        assert_eq!(anchor.browser_awaiting_link(link_principal(1), 2_000), None);
+        assert_eq!(anchor.notification_app(42), None);
+    }
+
+    #[test]
+    fn a_key_a_browser_signs_with_is_recognised_in_either_slot() {
+        let mut anchor = anchor();
+        anchor
+            .resolve_browser(
+                browser_key(1),
+                successor_key(1),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+
+        assert!(anchor.browser_signs_as(Principal::self_authenticating(browser_key(1))));
+        assert!(anchor.browser_signs_as(Principal::self_authenticating(successor_key(1))));
+        assert!(!anchor.browser_signs_as(Principal::self_authenticating(browser_key(2))));
     }
 
     #[test]
@@ -1733,6 +2219,62 @@ mod browser_tests {
     }
 
     #[test]
+    fn a_claim_token_is_signed_by_the_key_the_browser_still_holds() {
+        let retired = signing_key(1);
+        let held = signing_key(2);
+        let mut anchor = anchor();
+        let (id, _) = anchor
+            .resolve_browser(
+                public_key(&retired),
+                public_key(&held),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+
+        assert_eq!(
+            anchor.browser_that_signed_claim(
+                &claim_token(&held, 10_000, 10_001, 5_000),
+                10_001,
+                5_000
+            ),
+            Some(id)
+        );
+        assert_eq!(
+            anchor.browser_that_signed_claim(
+                &claim_token(&retired, 10_000, 10_001, 5_000),
+                10_001,
+                5_000
+            ),
+            None,
+            "the key the sign-in retired must not sign a claim token"
+        );
+    }
+
+    #[test]
+    fn a_claim_token_signed_for_another_offering_anchor_names_no_browser() {
+        let held = signing_key(2);
+        let mut anchor = anchor();
+        anchor
+            .resolve_browser(
+                public_key(&signing_key(1)),
+                public_key(&held),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+
+        assert_eq!(
+            anchor.browser_that_signed_claim(
+                &claim_token(&held, 10_002, 10_001, 5_000),
+                10_001,
+                5_000
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn rotating_repeatedly_keeps_the_same_browser() {
         let mut anchor = anchor();
         let (id, _) = anchor
@@ -1854,5 +2396,193 @@ mod browser_tests {
         // The entry is left as it was, still awaiting a successor it has not seen.
         assert_eq!(anchor.browsers()[0].current_browser_key, browser_key(1));
         assert_eq!(anchor.browsers()[0].next_browser_key, successor_key(1));
+    }
+
+    /// A browser has one route: pointing at a record takes the address it registered for
+    /// itself, and what that address was sent goes with it.
+    #[test]
+    fn pointing_at_an_app_takes_the_browsers_own_address() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor
+            .set_webpush_subscription(id, Some(subscription_at("https://push.example/one", 1_000)));
+        anchor
+            .notifications_for_browser_mut(id)
+            .expect("a listed browser")
+            .push(InboxNotification {
+                inbox_notification_id: 0,
+                kind: InboxNotificationKind::App {
+                    account_principal: Principal::from_slice(&[9; 10]),
+                },
+                sender: Principal::from_slice(&[7; 10]),
+                notification_id: 1,
+                expires_at_ns: u64::MAX,
+            });
+
+        anchor.point_at_notification_app(id, 7);
+
+        assert!(anchor.webpush_subscription(id).is_none());
+        assert_eq!(anchor.notifications_for_browser(id).len(), 1);
+    }
+
+    /// The other half of one route per browser: registering an address of its own is how
+    /// a browser leaves the record it points at. An install still running is not a route,
+    /// so it is left where it is.
+    #[test]
+    fn registering_an_address_of_its_own_leaves_the_record_it_points_at() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+
+        assert_eq!(anchor.leave_notification_app(id), Some(7));
+        assert!(anchor.notification_app(id).is_none());
+
+        anchor.start_notification_app_link(id, link_principal(1), u64::MAX);
+
+        assert_eq!(anchor.leave_notification_app(id), None);
+        assert!(anchor.notification_app(id).is_some());
+    }
+
+    /// A worker reads only the entry its push named, so an entry waiting when delivery is
+    /// switched off is never shown in place of another, and the inbox is shared with the
+    /// entry's installed web apps.
+    #[test]
+    fn switching_delivery_off_keeps_what_was_queued() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        anchor
+            .notifications_for_browser_mut(id)
+            .expect("a listed browser")
+            .push(InboxNotification {
+                inbox_notification_id: 0,
+                kind: InboxNotificationKind::App {
+                    account_principal: Principal::from_slice(&[9; 10]),
+                },
+                sender: Principal::from_slice(&[7; 10]),
+                notification_id: 1,
+                expires_at_ns: u64::MAX,
+            });
+
+        anchor.disable_notification_app(id);
+
+        assert_eq!(anchor.notifications_for_browser(id).len(), 1);
+    }
+
+    /// An install that has not completed is a route of its own: what was posted while
+    /// the entry pointed at the app before it is unreadable by the app that finishes.
+    #[test]
+    fn finishing_an_install_over_an_old_app_keeps_what_is_waiting() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        anchor
+            .notifications_for_browser_mut(id)
+            .expect("a listed browser")
+            .push(InboxNotification {
+                inbox_notification_id: 0,
+                kind: InboxNotificationKind::App {
+                    account_principal: Principal::from_slice(&[9; 10]),
+                },
+                sender: Principal::from_slice(&[7; 10]),
+                notification_id: 1,
+                expires_at_ns: u64::MAX,
+            });
+        anchor.start_notification_app_link(id, link_principal(1), u64::MAX);
+
+        anchor.point_at_notification_app(id, 8);
+
+        assert_eq!(anchor.notifications_for_browser(id).len(), 1);
+    }
+
+    #[test]
+    fn taking_over_an_app_this_identity_already_switched_on_keeps_it_on() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        let (second, _) = anchor
+            .resolve_browser(
+                browser_key(2),
+                successor_key(2),
+                description("Safari on iPhone"),
+                1_000,
+            )
+            .unwrap();
+
+        anchor.point_at_notification_app(second, 7);
+
+        assert_eq!(
+            anchor.notification_app(second),
+            Some(NotificationAppRef::Linked {
+                app_id: 7,
+                enabled: true
+            })
+        );
+    }
+
+    /// Two entries of one identity, the second linked to the first as sharing its device.
+    fn linked_pair() -> (Anchor, BrowserId, BrowserId) {
+        let (mut anchor, safari) = anchor_with_browser();
+        let (installed_app, _) = anchor
+            .resolve_browser(
+                browser_key(2),
+                successor_key(2),
+                description("Installed app on iPhone"),
+                2_000,
+            )
+            .unwrap();
+        anchor.link_same_device(installed_app, safari, &BTreeSet::new());
+        (anchor, safari, installed_app)
+    }
+
+    /// Signs in from enough new browsers, each used later than the last, to evict the
+    /// least recently used entry.
+    fn evict_the_oldest(anchor: &mut Anchor) -> Vec<BrowserId> {
+        let mut evicted_browser_ids = Vec::new();
+        for seed in 10..=40u8 {
+            let (_, dropped) = anchor
+                .resolve_browser(
+                    browser_key(seed),
+                    successor_key(seed),
+                    description("Chrome on a Mac"),
+                    10_000 + u64::from(seed),
+                )
+                .unwrap();
+            evicted_browser_ids.extend(dropped);
+            if !evicted_browser_ids.is_empty() {
+                break;
+            }
+        }
+        evicted_browser_ids
+    }
+
+    #[test]
+    fn a_link_names_its_entry_while_the_identity_has_it() {
+        let (anchor, safari, installed_app) = linked_pair();
+
+        assert_eq!(anchor.same_device_browser_of(installed_app), Some(safari));
+    }
+
+    #[test]
+    fn evicting_an_entry_clears_every_link_to_it() {
+        let (mut anchor, safari, installed_app) = linked_pair();
+        // The installed app is used again, so Safari's is the entry to go.
+        anchor.stamp_browser_use(installed_app, 5_000);
+
+        assert_eq!(evict_the_oldest(&mut anchor), vec![safari]);
+
+        assert_eq!(anchor.same_device_browser_of(installed_app), None);
+        assert_eq!(
+            anchor
+                .browser(installed_app)
+                .and_then(|browser| browser.same_device_browser_id),
+            None
+        );
+    }
+
+    #[test]
+    fn a_link_to_an_entry_the_identity_no_longer_has_names_nothing() {
+        let (mut anchor, safari, installed_app) = linked_pair();
+        anchor.stamp_browser_use(installed_app, 5_000);
+        evict_the_oldest(&mut anchor);
+        // Put the stale pointer back, as a rollback could leave it.
+        anchor.link_same_device(installed_app, safari, &BTreeSet::new());
+
+        assert_eq!(anchor.same_device_browser_of(installed_app), None);
     }
 }

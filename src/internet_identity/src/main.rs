@@ -3,13 +3,17 @@ use crate::archive::ArchiveState;
 use crate::assets::init_assets;
 use crate::authz_utils::IdentityUpdateError;
 use crate::delegation::DelegationAccess;
+use crate::origin::ApplicationOrigin;
+use crate::origin::FetchableApplicationOrigin;
 use crate::state::persistent_state;
 use crate::stats::event_stats::all_aggregations_top_n;
 use anchor_management::registration;
 use authz_utils::check_session_authorization;
 use authz_utils::{
-    anchor_operation_with_authz_check, check_authorization, check_authz_and_record_activity,
-    check_browser_authorization, AuthorizationError,
+    anchor_operation_with_authz_check, check_app_authorization, check_authorization,
+    check_authz_and_record_activity, check_browser_authorization,
+    check_browser_or_notification_app_authorization, check_notification_app_authorization,
+    AuthorizedSession, NotificationKey,
 };
 use candid::Principal;
 use ic_canister_sig_creation::signature_map::LABEL_SIG;
@@ -39,17 +43,15 @@ use internet_identity_interface::internet_identity::types::vc_mvp::{
     PrepareIdAliasRequest, PreparedIdAlias,
 };
 use internet_identity_interface::internet_identity::types::*;
-use notifications::senders::Senders;
-use notifications::webpush::{
-    ValidatedGetWebPushSubscriptionStatusRequest, ValidatedRemoveWebPushSubscriptionRequest,
-    ValidatedSetWebPushSubscriptionRequest,
-};
-use notifications::{
-    ValidatedGetNextNotificationRequest, ValidatedGetNotificationDelegationRequest,
-    ValidatedNotificationConsentGrantedRequest, ValidatedNotificationGrantConsentRequest,
-    ValidatedNotificationRevokeConsentRequest, ValidatedPrepareNotificationDelegationRequest,
-    ValidatedRemoveNotificationRequest, ValidatedSendNotificationArg,
-};
+use notifications::installed_app::NotificationAppRef;
+use notifications::same_device_link::ClaimRefusal;
+use notifications::submission::BatchRefusal;
+use notifications::validation::NOT_ENABLED_MESSAGE;
+use notifications::webpush::pwa_subscription;
+use notifications::webpush::rotation;
+use notifications::webpush::vapid_key::VapidPublicKey;
+use notifications::webpush::{deliverable_endpoint, PushEndpoint, SealedAuth, SubscriberKey};
+use notifications::{admit_batch, check_notifications_enabled, TooManyNotifications};
 use serde_bytes::ByteBuf;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -57,6 +59,8 @@ use storage::account::{AccountDelegationError, PrepareAccountDelegation};
 use storage::{Salt, Storage};
 
 mod account_management;
+mod admission_queue;
+mod alternative_origins;
 mod anchor_management;
 mod archive;
 mod assets;
@@ -81,6 +85,7 @@ mod mcp_registration;
 
 mod notifications;
 mod openid;
+mod origin;
 mod session_delegation;
 mod sessions;
 mod single_flight_cache;
@@ -95,6 +100,7 @@ mod verified_emails;
 const fn secs_to_nanos(secs: u64) -> u64 {
     secs * 1_000_000_000
 }
+pub const SECOND_NS: u64 = secs_to_nanos(1);
 const MINUTE_NS: u64 = secs_to_nanos(60);
 const HOUR_NS: u64 = 60 * MINUTE_NS;
 const DAY_NS: u64 = 24 * HOUR_NS;
@@ -354,37 +360,139 @@ fn lookup_caller_identity_by_recovery_phrase() -> Option<IdentityNumber> {
 
 // ---- Notifications: called by II's frontend / service worker ----
 
-/// Authorized by the browser key the caller signs with, which is what says whose
-/// subscription this is: the row it writes is the caller's own.
+/// Both keys a browser needs before it can subscribe: the one every push is signed with,
+/// and a one-shot key it encrypts this subscription's `auth` secret to.
+///
+/// An update call, because a query reply is signed by one replica. One that answered with
+/// a VAPID key of its own choosing would bind the subscription to it permanently, and the
+/// browser has nothing to check the answer against.
+///
+/// `Pending` where the VAPID key is not held yet or the seeds the transport key is derived
+/// from are not pooled yet. Asking puts the missing one in flight, so a caller coming back
+/// finds it.
+#[update]
+fn prepare_webpush_subscription(anchor_number: AnchorNumber) -> PrepareWebPushSubscriptionResult {
+    if let Err(err) =
+        check_notifications_enabled(PrepareWebPushSubscriptionError::InternalCanisterError)
+    {
+        return PrepareWebPushSubscriptionResult::Err(err);
+    }
+    let Ok(key) = check_browser_or_notification_app_authorization(anchor_number) else {
+        return PrepareWebPushSubscriptionResult::Err(
+            PrepareWebPushSubscriptionError::InvalidBrowserKey,
+        );
+    };
+
+    let vapid_public_key = match notifications::webpush::vapid_key::read_or_fetch_public_key() {
+        VapidPublicKey::Held(key) => key,
+        VapidPublicKey::Fetching => return PrepareWebPushSubscriptionResult::Pending,
+        VapidPublicKey::Unavailable(reason) => {
+            return PrepareWebPushSubscriptionResult::Err(
+                PrepareWebPushSubscriptionError::InternalCanisterError(reason),
+            )
+        }
+    };
+
+    let now_ns = ic_cdk::api::time();
+    // Nothing pooled to derive from yet, which only happens when nobody has subscribed for
+    // a while. Asking for it put the draw in flight, so a caller coming back finds it.
+    let Some(seeds) = notifications::webpush::seed_pool::seeds_for(anchor_number, key, now_ns)
+    else {
+        return PrepareWebPushSubscriptionResult::Pending;
+    };
+
+    let transport_public_key =
+        notifications::webpush::transport::public_key_of(&seeds.transport_secret);
+    // Held on the registration the subscribe will write, which is the only call that can
+    // spend it.
+    if let Err(err) = notifications::webpush::start_subscription(
+        key,
+        anchor_number,
+        seeds.transport_secret,
+        seeds.sender_seed,
+        now_ns,
+    ) {
+        return PrepareWebPushSubscriptionResult::Err(err);
+    }
+
+    PrepareWebPushSubscriptionResult::Ok(PrepareWebPushSubscriptionResponse {
+        vapid_public_key: ByteBuf::from(vapid_public_key),
+        transport_public_key: ByteBuf::from(transport_public_key),
+    })
+}
+
+/// Authorized by the caller's own key: a browser writes its entry's subscription, an app
+/// writes its record's.
 #[update]
 fn set_webpush_subscription(
     request: SetWebPushSubscriptionRequest,
 ) -> Result<(), SetWebPushSubscriptionError> {
-    let validated: ValidatedSetWebPushSubscriptionRequest = request.try_into()?;
-    let (anchor, browser_id) = check_browser_authorization(validated.anchor_number)
+    let SetWebPushSubscriptionRequest {
+        anchor_number,
+        endpoint,
+        p256dh,
+        transport_key,
+        sealed_auth,
+    } = request;
+    check_notifications_enabled(SetWebPushSubscriptionError::InternalCanisterError)?;
+
+    // Every field at once rather than the first to fail, so a browser doesn't go round
+    // four times to learn what one answer can say.
+    let (endpoint, p256dh, transport_key, sealed_auth) = match (
+        PushEndpoint::try_from(endpoint.as_str())
+            .and_then(|endpoint| deliverable_endpoint(&endpoint).map(|()| endpoint)),
+        SubscriberKey::try_from(p256dh.into_vec()),
+        SubscriberKey::try_from(transport_key.into_vec()),
+        SealedAuth::try_from(sealed_auth.into_vec()),
+    ) {
+        (Ok(endpoint), Ok(p256dh), Ok(transport_key), Ok(sealed_auth)) => {
+            (endpoint, p256dh, transport_key, sealed_auth)
+        }
+        (endpoint, p256dh, transport_key, sealed_auth) => {
+            let problems: Vec<String> = [
+                endpoint.err(),
+                p256dh.err(),
+                transport_key.err(),
+                sealed_auth.err(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            return Err(SetWebPushSubscriptionError::InternalCanisterError(
+                problems.join("; "),
+            ));
+        }
+    };
+
+    let key = check_browser_or_notification_app_authorization(anchor_number)
         .map_err(|_| SetWebPushSubscriptionError::InvalidBrowserKey)?;
 
-    notifications::webpush::set_subscription(anchor, browser_id, validated, ic_cdk::api::time())
+    notifications::webpush::set_subscription(
+        key,
+        anchor_number,
+        endpoint,
+        p256dh,
+        transport_key,
+        sealed_auth,
+        ic_cdk::api::time(),
+    )
 }
 
-/// Authorized by the browser key the caller signs with, like the write it reconciles
-/// against: a browser asks about its own registration, so the key that says which
-/// browser is asking is also the answer to which one to report.
-///
-/// `None` for a deployment that does not notify and for a caller that is no browser of
-/// this identity, so neither can be probed with it.
+/// `None` for a deployment that does not notify and for a caller that is neither a browser
+/// of this identity nor an app one of its browsers points at, so neither can be probed with it.
 #[query]
 fn get_webpush_subscription_status(
     request: GetWebPushSubscriptionStatusRequest,
 ) -> Option<WebPushSubscriptionStatus> {
-    let Ok(validated) = ValidatedGetWebPushSubscriptionStatusRequest::try_from(request) else {
+    let GetWebPushSubscriptionStatusRequest { anchor_number } = request;
+    if !notifications::notifications_enabled() {
         return None;
-    };
-    let Ok((anchor, browser_id)) = check_browser_authorization(validated.anchor_number) else {
+    }
+    let Ok(key) = check_browser_or_notification_app_authorization(anchor_number) else {
         return None;
     };
 
-    notifications::webpush::subscription_status(&anchor, browser_id)
+    notifications::webpush::subscription_status(anchor_number, key, time())
 }
 
 /// Authorized by the identity rather than by the browser, so a browser that is lost or
@@ -393,137 +501,1158 @@ fn get_webpush_subscription_status(
 fn remove_webpush_subscription(
     request: RemoveWebPushSubscriptionRequest,
 ) -> Result<(), RemoveWebPushSubscriptionError> {
-    let validated: ValidatedRemoveWebPushSubscriptionRequest = request.try_into()?;
-    check_authz_and_record_activity(validated.anchor_number)
+    let RemoveWebPushSubscriptionRequest {
+        anchor_number,
+        browser_id,
+    } = request;
+    check_notifications_enabled(RemoveWebPushSubscriptionError::InternalCanisterError)?;
+    check_authz_and_record_activity(anchor_number)
         .map_err(|_| RemoveWebPushSubscriptionError::Unauthorized(caller()))?;
 
-    notifications::webpush::remove_subscription(validated)
+    notifications::webpush::remove_subscription(anchor_number, browser_id)
 }
 
-/// Authorized by the browser key the caller signs with.
+/// How long an install has to complete. Long enough to walk the steps at a reading pace,
+/// short enough that a fragment left in a browser history is of little use.
+const PENDING_LINK_LIFETIME_NS: u64 = 30 * 60 * 1_000_000_000;
+
+/// Hands this browser's install a one-shot key, named by the principal the app will sign
+/// the link call as. The private half travels to the app in the URL fragment and never
+/// crosses the network, so a boundary node that sees the link call cannot replay it
+/// against a key of its own.
+#[update]
+fn prepare_notification_app_link(
+    request: PrepareNotificationAppLinkRequest,
+) -> Result<(), PrepareNotificationAppLinkError> {
+    let PrepareNotificationAppLinkRequest {
+        anchor_number,
+        link_principal,
+    } = request;
+    if !notifications::notifications_enabled() {
+        return Err(PrepareNotificationAppLinkError::InternalCanisterError(
+            notifications::NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    // The whole authority of an install URL is the key behind this principal, and the
+    // anonymous principal is held by everyone, so an install offered to it is one
+    // anybody could complete.
+    if link_principal == Principal::anonymous() {
+        return Err(PrepareNotificationAppLinkError::LinkPrincipalIsAnonymous);
+    }
+    let (mut anchor, browser_id) = check_browser_authorization(anchor_number)
+        .map_err(|_| PrepareNotificationAppLinkError::InvalidBrowserKey)?;
+    let now = ic_cdk::api::time();
+    // The install slot replaces the reference this entry holds, so starting one takes
+    // delivery off an app that is working. What decides whether it is working is what the
+    // canister stores about it, never anything the caller asserts: an app switched off or
+    // with no registration of its own is replaced freely, and so is one that was asked to
+    // prove itself, had its window, and never called.
+    if let Some(NotificationAppRef::Linked {
+        app_id,
+        enabled: true,
+    }) = anchor.notification_app(browser_id)
+    {
+        // A repair probe through the app that had its window and was never removed is the
+        // same evidence as an enable probe nobody answered.
+        let is_app_delivering = state::storage_borrow(|storage| storage.notification_app(app_id))
+            .is_some_and(|app| app.is_still_delivering(now));
+        if is_app_delivering {
+            return Err(PrepareNotificationAppLinkError::AppAlreadyDelivering);
+        }
+    }
+
+    anchor.start_notification_app_link(
+        browser_id,
+        link_principal,
+        now.saturating_add(PENDING_LINK_LIFETIME_NS),
+    );
+
+    state::storage_borrow_mut(|storage| {
+        storage.write(anchor).map_err(|err| {
+            PrepareNotificationAppLinkError::InternalCanisterError(format!("{err:?}"))
+        })
+    })
+}
+
+/// Authorized by the browser key alone, so the install page can ask without a session, and
+/// only about the caller's own entry. A deployment with notifications off and a caller we
+/// do not recognise both read as `NoApp`, which is what they have in common.
+#[query]
+fn get_notification_app_status(request: GetNotificationAppStatusRequest) -> NotificationAppStatus {
+    if !notifications::notifications_enabled() {
+        return NotificationAppStatus::NoApp;
+    }
+    let Ok((anchor, browser_id)) = check_browser_authorization(request.anchor_number) else {
+        return NotificationAppStatus::NoApp;
+    };
+    anchor.notification_app_status(
+        browser_id,
+        ic_cdk::api::time(),
+        notifications::installed_app::record,
+    )
+}
+
+/// Switches delivery on and proves the app is there in one call, because the two cannot
+/// be separated: a reference that is off is skipped when the canister picks who to send
+/// to, so a probe sent first finds nothing to wake, and a switch thrown first announces
+/// itself and then has the probe say the same thing to the same device. The probe is the
+/// announcement here. Where nothing can be woken the switch does not stay on: an entry
+/// that delivers for nobody must not read as on while the caller offers the install.
+#[update]
+fn enable_notification_app(
+    request: EnableNotificationAppRequest,
+) -> Result<NotificationId, EnableNotificationAppError> {
+    let EnableNotificationAppRequest { anchor_number } = request;
+    if !notifications::notifications_enabled() {
+        return Err(EnableNotificationAppError::InternalCanisterError(
+            notifications::NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let (mut anchor, browser_id) = check_browser_authorization(anchor_number)
+        .map_err(|_| EnableNotificationAppError::InvalidBrowserKey)?;
+    // An install nobody has opened is not an app to switch on: the flag lives on the
+    // reference the app writes, so flipping it here would answer Ok and change nothing.
+    if anchor
+        .notification_app(browser_id)
+        .and_then(|reference| reference.linked_app())
+        .is_none()
+    {
+        return Err(EnableNotificationAppError::NoNotificationApp);
+    }
+
+    let now_ns = ic_cdk::api::time();
+    // One already on its way is asking what this call asks, and a second would reach the
+    // same address with the same thing to say. The ask is the record's, so another
+    // identity pointing at this app may be the one that made it.
+    let outstanding = outstanding_probe_of(&anchor, browser_id, now_ns);
+    anchor.enable_notification_app(browser_id);
+    let identity = identity_for_notification(&anchor);
+    state::storage_borrow_mut(|storage| {
+        storage
+            .write(anchor)
+            .map_err(|err| EnableNotificationAppError::InternalCanisterError(format!("{err:?}")))
+    })?;
+    if let Some(probe) = outstanding {
+        return Ok(probe);
+    }
+
+    match notifications::dispatch::notify_identity(
+        anchor_number,
+        browser_id,
+        NotificationEvent::NotificationsOn(identity),
+        now_ns,
+    ) {
+        Some(probe) => Ok(probe),
+        None => {
+            // Read again rather than reusing what was written above: the dispatch owns the
+            // anchor while it runs, and the queue it may have touched is on it.
+            state::storage_borrow_mut(|storage| {
+                let mut anchor = storage.read(anchor_number).map_err(|err| {
+                    EnableNotificationAppError::InternalCanisterError(format!("{err:?}"))
+                })?;
+                anchor.disable_notification_app(browser_id);
+                storage.write(anchor).map_err(|err| {
+                    EnableNotificationAppError::InternalCanisterError(format!("{err:?}"))
+                })
+            })?;
+            Err(EnableNotificationAppError::NotReachable)
+        }
+    }
+}
+
+/// The reference stays: this stops delivery for this identity and leaves the app where it
+/// is, subscription included, because the subscription is the record's and is shared.
+///
+/// Nothing is announced. An app reads who it delivers for from the canister, and a
+/// wake-up posted to an entry that has just stopped delivering would be dropped on its
+/// way out anyway.
+#[update]
+fn disable_notification_app(
+    request: DisableNotificationAppRequest,
+) -> Result<(), DisableNotificationAppError> {
+    let DisableNotificationAppRequest { anchor_number } = request;
+    if !notifications::notifications_enabled() {
+        return Err(DisableNotificationAppError::InternalCanisterError(
+            notifications::NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let (mut anchor, browser_id) = check_browser_authorization(anchor_number)
+        .map_err(|_| DisableNotificationAppError::InvalidBrowserKey)?;
+    // As for switching on: there is nothing to switch until the app has linked.
+    if anchor
+        .notification_app(browser_id)
+        .and_then(|reference| reference.linked_app())
+        .is_none()
+    {
+        return Err(DisableNotificationAppError::NoNotificationApp);
+    }
+
+    anchor.disable_notification_app(browser_id);
+    state::storage_borrow_mut(|storage| {
+        storage
+            .write(anchor)
+            .map_err(|err| DisableNotificationAppError::InternalCanisterError(format!("{err:?}")))
+    })
+}
+
+/// The probe still inside its window on the record this entry points at.
+///
+/// The ask is kept on the record because the answer lands there, so every identity
+/// pointing at one app shares the ask: one of them probing is the whole device probing.
+fn outstanding_probe_of(
+    anchor: &storage::anchor::Anchor,
+    browser_id: BrowserId,
+    now_ns: Timestamp,
+) -> Option<NotificationId> {
+    let app_id = anchor
+        .notification_app(browser_id)
+        .and_then(|reference| reference.linked_app())?;
+    notifications::installed_app::record(app_id)?.outstanding_probe(now_ns)
+}
+
+/// Nothing says when a user deletes a web app, so the app proving itself is the only
+/// evidence. A browser whose record has a probe outstanding is given that one back.
+#[update]
+fn probe_notification_app(
+    request: ProbeNotificationAppRequest,
+) -> Result<NotificationId, ProbeNotificationAppError> {
+    if !notifications::notifications_enabled() {
+        return Err(ProbeNotificationAppError::InternalCanisterError(
+            notifications::NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let (anchor, browser_id) = check_browser_authorization(request.anchor_number)
+        .map_err(|_| ProbeNotificationAppError::InvalidBrowserKey)?;
+    if anchor.notification_app(browser_id).is_none() {
+        return Err(ProbeNotificationAppError::NoNotificationApp);
+    }
+    let now_ns = ic_cdk::api::time();
+    if let Some(outstanding) = outstanding_probe_of(&anchor, browser_id, now_ns) {
+        return Ok(outstanding);
+    }
+
+    notifications::dispatch::notify_identity(
+        request.anchor_number,
+        browser_id,
+        NotificationEvent::NotificationsOn(identity_for_notification(&anchor)),
+        now_ns,
+    )
+    .ok_or(ProbeNotificationAppError::NotReachable)
+}
+
+/// Which identity a notification is about, in the terms the user knows it by.
+fn identity_for_notification(anchor: &storage::anchor::Anchor) -> IdentityForNotification {
+    IdentityForNotification {
+        anchor_number: anchor.anchor_number(),
+        name: anchor.name(),
+    }
+}
+
+/// Thirty minutes. Bounding a claimed expiry from above keeps a signature made by a
+/// since-retired browser key worthless years later. The frontend asks for less.
+const CLAIM_TOKEN_LIFETIME_NS: u64 = 30 * 60 * 1_000_000_000;
+
+fn claim_token_expiry_in_range(expires_at_ns: Timestamp, now: Timestamp) -> bool {
+    expires_at_ns > now && expires_at_ns <= now.saturating_add(CLAIM_TOKEN_LIFETIME_NS)
+}
+
+#[cfg(test)]
+mod claim_token_expiry {
+    use super::{claim_token_expiry_in_range, CLAIM_TOKEN_LIFETIME_NS};
+
+    const NOW: u64 = 1_700_000_000_000_000_000;
+
+    #[test]
+    fn an_expiry_that_has_arrived_is_no_longer_claimable() {
+        assert!(!claim_token_expiry_in_range(NOW, NOW));
+        assert!(!claim_token_expiry_in_range(NOW - 1, NOW));
+    }
+
+    #[test]
+    fn an_expiry_is_claimable_up_to_and_including_the_ceiling() {
+        assert!(claim_token_expiry_in_range(NOW + 1, NOW));
+        assert!(claim_token_expiry_in_range(
+            NOW + CLAIM_TOKEN_LIFETIME_NS,
+            NOW
+        ));
+    }
+
+    #[test]
+    fn an_expiry_beyond_the_ceiling_is_refused() {
+        assert!(!claim_token_expiry_in_range(
+            NOW + CLAIM_TOKEN_LIFETIME_NS + 1,
+            NOW
+        ));
+    }
+
+    #[test]
+    fn a_ceiling_that_would_overflow_still_accepts_what_is_under_it() {
+        assert!(claim_token_expiry_in_range(u64::MAX, u64::MAX - 1));
+    }
+}
+
+/// Points a browser of `anchor_number` at the Home Screen app that
+/// `offering_anchor_number` already has on the same device.
+///
+/// Authorized twice over: the caller must be a browser of the identity being added, and
+/// `request.signature` must be one a browser of the offering identity made over both
+/// anchor numbers and the expiry. Nothing is stored between the two halves, and spending
+/// the same signature twice changes nothing.
+#[update]
+fn claim_notification_app(
+    request: ClaimNotificationAppRequest,
+) -> Result<(), ClaimNotificationAppError> {
+    let ClaimNotificationAppRequest {
+        anchor_number,
+        offering_anchor_number,
+        expires_at_ns,
+        signature,
+    } = request;
+    if !notifications::notifications_enabled() {
+        return Err(ClaimNotificationAppError::InternalCanisterError(
+            NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let now = ic_cdk::api::time();
+    if !claim_token_expiry_in_range(expires_at_ns, now) {
+        return Err(ClaimNotificationAppError::ClaimTokenExpired);
+    }
+    let (mut anchor, browser_id) = check_browser_authorization(anchor_number)
+        .map_err(|_| ClaimNotificationAppError::InvalidBrowserKey)?;
+
+    let offering_anchor = state::anchor(offering_anchor_number);
+    let offering_browser = offering_anchor
+        .browser_that_signed_claim(&signature, anchor_number, expires_at_ns)
+        .ok_or(ClaimNotificationAppError::InvalidClaimToken)?;
+    // Taken from the offering browser's own reference, so the claiming identity is never
+    // told which record it reached.
+    let app_id = offering_anchor
+        .notification_app(offering_browser)
+        .and_then(|reference| reference.linked_app())
+        .ok_or(ClaimNotificationAppError::NoNotificationApp)?;
+
+    // A claim is the user asking this identity to use the app already on the device, so
+    // it links with delivery on exactly as a first install does.
+    anchor.point_at_notification_app(browser_id, app_id);
+    state::storage_borrow_mut(|storage| {
+        storage
+            .write(anchor)
+            .map_err(|err| ClaimNotificationAppError::InternalCanisterError(format!("{err:?}")))
+    })?;
+
+    Ok(())
+}
+
+/// Links the entry that registered `link_public_key` to the calling browser's entry as
+/// sharing its device. Authorized by the browser key, and by the one-shot key's signature
+/// over the claim, which binds it to the caller.
+#[update]
+fn claim_same_device_link(
+    request: ClaimSameDeviceLinkRequest,
+) -> Result<(), ClaimSameDeviceLinkError> {
+    use ClaimSameDeviceLinkError::*;
+
+    let ClaimSameDeviceLinkRequest {
+        anchor_number,
+        link_public_key,
+        signature,
+    } = request;
+    check_notifications_enabled(InternalCanisterError)?;
+    let (anchor, browser_id) =
+        check_browser_authorization(anchor_number).map_err(|_| InvalidBrowserKey)?;
+
+    notifications::same_device_link::claim(
+        anchor,
+        browser_id,
+        caller(),
+        &link_public_key,
+        &signature,
+        time(),
+    )
+    .map_err(|refusal| match refusal {
+        ClaimRefusal::NoPendingLink => NoPendingLink,
+        ClaimRefusal::ClaimerAlreadyLinked => {
+            InternalCanisterError("this browser is already linked to another".to_string())
+        }
+        ClaimRefusal::BrowserAlreadyLinked => InternalCanisterError(
+            "the browser that registered the key is already linked to".to_string(),
+        ),
+        ClaimRefusal::ClaimerHasInstalledApp => InternalCanisterError(
+            "this browser holds an installed web app subscription of its own".to_string(),
+        ),
+        ClaimRefusal::InvalidSignature => {
+            InternalCanisterError("the signature is not the link key's over this claim".to_string())
+        }
+        ClaimRefusal::StorageError(err) => InternalCanisterError(err),
+    })
+}
+
+/// The subscriptions on a path to the calling browser's device that can deliver now, and
+/// their unanswered pushes.
+#[query]
+fn get_notification_path_status(
+    request: GetNotificationPathStatusRequest,
+) -> Result<NotificationPathStatus, GetNotificationPathStatusError> {
+    use GetNotificationPathStatusError::*;
+
+    let GetNotificationPathStatusRequest {
+        anchor_number,
+        path,
+    } = request;
+    check_notifications_enabled(InternalCanisterError)?;
+    let (anchor, browser_id) =
+        check_browser_authorization(anchor_number).map_err(|_| InvalidBrowserKey)?;
+    let path = notifications::repair::DevicePath::resolve(path).map_err(InternalCanisterError)?;
+
+    Ok(notifications::repair::read_path_status(
+        &anchor,
+        browser_id,
+        path,
+        time(),
+    ))
+}
+
+/// Sends Internet Identity's own notification through every subscription on a path to
+/// the calling browser's device, except one whose last probe is still waiting.
+#[update]
+fn probe_notification_path(
+    request: ProbeNotificationPathRequest,
+) -> Result<(), ProbeNotificationPathError> {
+    use ProbeNotificationPathError::*;
+
+    let ProbeNotificationPathRequest {
+        anchor_number,
+        path,
+    } = request;
+    check_notifications_enabled(InternalCanisterError)?;
+    let (anchor, browser_id) =
+        check_browser_authorization(anchor_number).map_err(|_| InvalidBrowserKey)?;
+    let path = notifications::repair::DevicePath::resolve(path).map_err(InternalCanisterError)?;
+
+    notifications::repair::probe_device_path(
+        &anchor,
+        browser_id,
+        path,
+        &identity_for_notification(&anchor),
+        time(),
+    )
+    .map_err(|refusal| match refusal {
+        notifications::repair::ProbeRefusal::NotReachable => NotReachable,
+        notifications::repair::ProbeRefusal::BacklogFull => {
+            InternalCanisterError("too many notifications waiting for this identity".to_string())
+        }
+    })
+}
+
+/// Removes an app's installed web app subscriptions of one of its frontends on the entries
+/// linked to the calling browser's, where a probe through them was never removed.
+#[update]
+fn remove_unanswered_pwa_webpush_subscriptions(
+    request: RemoveUnansweredPwaWebPushSubscriptionsRequest,
+) -> Result<(), RemoveUnansweredPwaWebPushSubscriptionsError> {
+    use RemoveUnansweredPwaWebPushSubscriptionsError::*;
+
+    let RemoveUnansweredPwaWebPushSubscriptionsRequest {
+        anchor_number,
+        origin,
+        account_principal,
+        frontend_origin,
+    } = request;
+    check_notifications_enabled(InternalCanisterError)?;
+    let (anchor, browser_id) =
+        check_browser_authorization(anchor_number).map_err(|_| InvalidBrowserKey)?;
+    let application_number =
+        notifications::repair::lookup_application_number(&origin).map_err(InternalCanisterError)?;
+    let frontend_origin_hash =
+        notifications::repair::hash_frontend_origin(&origin, frontend_origin.as_deref())
+            .map_err(InternalCanisterError)?;
+
+    notifications::repair::remove_unanswered_installed_apps(
+        &anchor,
+        browser_id,
+        application_number,
+        frontend_origin_hash,
+        account_principal,
+        time(),
+    );
+    Ok(())
+}
+
+/// Authorized as the app, which is in no anchor's browser list. Empty wherever there is
+/// nobody to deliver for, and those cases cannot be told apart.
+#[query]
+fn notification_app_anchors(request: NotificationAppAnchorsRequest) -> Vec<AnchorNumber> {
+    let NotificationAppAnchorsRequest { app_id } = request;
+    if !notifications::notifications_enabled() {
+        return vec![];
+    }
+    let Ok(app) = check_notification_app_authorization(app_id) else {
+        return vec![];
+    };
+    app.anchors.into_iter().collect()
+}
+
+/// Called by the Home Screen app, signed with the one-shot key its installing browser put
+/// in the URL fragment. The signature covers this call and nothing else, so it cannot be
+/// lifted onto a call naming another key, and the slot it spends is cleared here.
+#[update]
+fn link_notification_app(
+    request: LinkNotificationAppRequest,
+) -> Result<LinkNotificationAppResponse, LinkNotificationAppError> {
+    let LinkNotificationAppRequest {
+        anchor_number,
+        app_principal,
+        app_id,
+    } = request;
+    if !notifications::notifications_enabled() {
+        return Err(LinkNotificationAppError::InternalCanisterError(
+            notifications::NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    // The record is keyed by this principal, and the anonymous one is held by everyone,
+    // so a record keyed by it is one any caller at all would resolve to.
+    if app_principal == Principal::anonymous() {
+        return Err(LinkNotificationAppError::AppPrincipalIsAnonymous);
+    }
+    let now = ic_cdk::api::time();
+    let mut anchor = state::anchor(anchor_number);
+    let installing_browser = anchor
+        .browser_awaiting_link(caller(), now)
+        .ok_or(LinkNotificationAppError::NoPendingLink)?;
+    if anchor.browser_signs_as(app_principal) {
+        return Err(LinkNotificationAppError::PrincipalAlreadyInUse);
+    }
+
+    let app = state::storage_borrow_mut(|storage| {
+        storage.ensure_notification_app(app_principal, app_id, now)
+    })
+    .map_err(|err| LinkNotificationAppError::InternalCanisterError(format!("{err:?}")))?;
+    anchor.point_at_notification_app(installing_browser, app.id);
+
+    state::storage_borrow_mut(|storage| {
+        let Err(err) = storage.write(anchor) else {
+            // The app keeps this so a later link names the record it already has.
+            return Ok(LinkNotificationAppResponse { app_id: app.id });
+        };
+        // The record is already written, and this reply commits it whether it carries
+        // `Ok` or `Err`.
+        storage.delete_notification_app_if_unreferenced(app.id);
+        Err(LinkNotificationAppError::InternalCanisterError(format!(
+            "{err:?}"
+        )))
+    })
+}
+
+/// The browser this key is delivered through: the one that signed the call, or the one
+/// whose wake-ups route through the app that did, delivery switched on. `None` where the
+/// identity signed that browser out: it stays signed out, whoever asks, until it signs in
+/// again, and what its inbox holds is readable again then.
+///
+/// Read here rather than carried out of the authorization, so what a call acts on is what
+/// is stored when it acts rather than what was stored when it was let in.
+fn delivering_browser(
+    anchor_number: AnchorNumber,
+    key: NotificationKey,
+) -> Option<(storage::anchor::Anchor, BrowserId)> {
+    let anchor = state::anchor(anchor_number);
+    let browser_id = match key {
+        NotificationKey::Browser(browser_id) => Some(browser_id),
+        NotificationKey::App(app_id) => anchor.browser_delivering_through(app_id),
+    }?;
+    anchor
+        .browser(browser_id)
+        .filter(|browser| browser.session_count > 0)?;
+    Some((anchor, browser_id))
+}
+
+/// The anchor, where the key is delivered through the browser the request names. An app's
+/// key signs for every browser pointing at it, so the one named is checked, not trusted.
+fn anchor_delivering_to(
+    anchor_number: AnchorNumber,
+    key: NotificationKey,
+    browser_id: BrowserId,
+) -> Option<storage::anchor::Anchor> {
+    let (anchor, delivering) = delivering_browser(anchor_number, key)?;
+    (delivering == browser_id).then_some(anchor)
+}
+
+/// Authorized by the browser key the caller signs with, or by the key of the Home Screen
+/// app that entry routes through.
 #[update]
 fn prepare_notification_delegation(
     request: PrepareNotificationDelegationRequest,
 ) -> Result<PrepareNotificationDelegationResponse, NotificationDelegationError> {
-    let request: ValidatedPrepareNotificationDelegationRequest = request.try_into()?;
-    let (anchor, browser_id) = check_browser_authorization(request.anchor_number)
+    let PrepareNotificationDelegationRequest {
+        anchor_number,
+        origin,
+        account_number,
+        session_key,
+    } = request;
+    let origin = ApplicationOrigin::try_from(origin.as_str())
+        .map_err(NotificationDelegationError::InternalCanisterError)?;
+    check_notifications_enabled(NotificationDelegationError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
         .map_err(|_| NotificationDelegationError::NoNotificationAccess)?;
+    let (anchor, browser_id) = delivering_browser(request.anchor_number, key)
+        .ok_or(NotificationDelegationError::NoNotificationAccess)?;
 
-    notifications::delegation::prepare(request, &anchor, browser_id, ic_cdk::api::time())
+    notifications::delegation::prepare(
+        anchor_number,
+        &origin,
+        account_number,
+        session_key,
+        &anchor,
+        browser_id,
+        ic_cdk::api::time(),
+    )
 }
 
-/// Authorized by the browser key the caller signs with.
+/// Authorized like the prepare it follows: by the browser key, or by the app's key.
 #[query]
 fn get_notification_delegation(
     request: GetNotificationDelegationRequest,
 ) -> Result<GetNotificationDelegationResponse, NotificationDelegationError> {
-    let request: ValidatedGetNotificationDelegationRequest = request.try_into()?;
-    let (anchor, browser_id) = check_browser_authorization(request.anchor_number)
+    let GetNotificationDelegationRequest {
+        anchor_number,
+        origin,
+        account_number,
+        session_key,
+        expiration,
+    } = request;
+    let origin = ApplicationOrigin::try_from(origin.as_str())
+        .map_err(NotificationDelegationError::InternalCanisterError)?;
+    check_notifications_enabled(NotificationDelegationError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
         .map_err(|_| NotificationDelegationError::NoNotificationAccess)?;
+    let (anchor, browser_id) = delivering_browser(request.anchor_number, key)
+        .ok_or(NotificationDelegationError::NoNotificationAccess)?;
 
-    notifications::delegation::get(request, &anchor, browser_id)
+    notifications::delegation::get(
+        anchor_number,
+        &origin,
+        account_number,
+        session_key,
+        expiration,
+        &anchor,
+        browser_id,
+    )
 }
 
-/// Authorized by the browser key the caller signs with: a service worker reads its own
-/// browser's queue.
+/// Authorized by the browser key the caller signs with, or by the key of the Home Screen
+/// app that entry routes through.
 #[query]
-fn browser_get_next_notification(
-    request: GetNextNotificationRequest,
-) -> Result<GetNextNotificationResponse, GetNextNotificationError> {
-    let request: ValidatedGetNextNotificationRequest = request.try_into()?;
-    let (anchor, browser_id) = check_browser_authorization(request.anchor_number).map_err(
-        |AuthorizationError { principal }| {
-            GetNextNotificationError::InternalCanisterError(format!(
-                "{principal} is no browser of this identity"
-            ))
-        },
-    )?;
+fn browser_get_notification(
+    request: GetNotificationRequest,
+) -> Result<GetNotificationResponse, GetNotificationError> {
+    let GetNotificationRequest {
+        anchor_number,
+        browser_id,
+        inbox_notification_id,
+    } = request;
+    check_notifications_enabled(GetNotificationError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
+        .map_err(|_| GetNotificationError::InvalidBrowserKey)?;
+    let anchor = anchor_delivering_to(anchor_number, key, browser_id)
+        .ok_or(GetNotificationError::InvalidBrowserKey)?;
 
-    Ok(GetNextNotificationResponse {
-        notification: notifications::browser_queue::next_to_show(
+    Ok(GetNotificationResponse {
+        notification: notifications::browser_inbox::notification_named(
             &anchor,
             browser_id,
+            inbox_notification_id,
             ic_cdk::api::time(),
         ),
     })
 }
 
-/// Authorized by the browser key the caller signs with, like the read it follows.
+/// Authorized like the read it follows: by the browser key, or by the app's key.
 #[update]
 fn browser_remove_notification(
     request: RemoveNotificationRequest,
 ) -> Result<RemoveNotificationResponse, RemoveNotificationError> {
-    let request: ValidatedRemoveNotificationRequest = request.try_into()?;
-    let (anchor, browser_id) = check_browser_authorization(request.anchor_number).map_err(
-        |AuthorizationError { principal }| {
-            RemoveNotificationError::InternalCanisterError(format!(
-                "{principal} is no browser of this identity"
-            ))
-        },
-    )?;
+    let RemoveNotificationRequest {
+        anchor_number,
+        browser_id,
+        inbox_notification_id,
+        not_shown,
+    } = request;
+    check_notifications_enabled(RemoveNotificationError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
+        .map_err(|_| RemoveNotificationError::InvalidBrowserKey)?;
+    let anchor = anchor_delivering_to(anchor_number, key, browser_id)
+        .ok_or(RemoveNotificationError::InvalidBrowserKey)?;
 
-    notifications::browser_queue::remove_shown(anchor, browser_id, &request.notification)
-        .map(|()| RemoveNotificationResponse {})
-        .map_err(RemoveNotificationError::InternalCanisterError)
+    let now_ns = ic_cdk::api::time();
+    // An acknowledgement is the only thing that tells us the app is still installed.
+    if let NotificationKey::App(app_id) = key {
+        state::storage_borrow_mut(|storage| {
+            storage.stamp_notification_app_use(app_id, caller(), now_ns)
+        });
+    }
+
+    notifications::browser_inbox::remove_collected(
+        anchor,
+        browser_id,
+        inbox_notification_id,
+        not_shown,
+        now_ns,
+    )
+    .map_err(RemoveNotificationError::InternalCanisterError)?;
+    notifications::webpush::unanswered::reset_unanswered_pushes(rotation::RegistrationId::of_key(
+        anchor_number,
+        key,
+    ));
+    Ok(RemoveNotificationResponse {})
 }
 
 #[update]
 fn notification_grant_consent(
     request: NotificationGrantConsentRequest,
 ) -> Result<(), NotificationGrantConsentError> {
-    let validated: ValidatedNotificationGrantConsentRequest = request.try_into()?;
-    check_authz_and_record_activity(validated.anchor_number)
-        .map_err(|_| NotificationGrantConsentError::Unauthorized(caller()))?;
+    use NotificationGrantConsentError::*;
 
-    notifications::grant_consent(validated, ic_cdk::api::time())
+    let NotificationGrantConsentRequest {
+        anchor_number,
+        origin,
+    } = request;
+
+    let origin = ApplicationOrigin::try_from(origin.as_str()).map_err(InternalCanisterError)?;
+    notifications::check_notifications_enabled(InternalCanisterError)?;
+
+    check_authz_and_record_activity(anchor_number).map_err(|_| Unauthorized(caller()))?;
+
+    notifications::grant_consent(anchor_number, &origin, ic_cdk::api::time())
 }
 
 #[update]
 fn notification_revoke_consent(
-    request: NotificationRevokeConsentRequest,
+    NotificationRevokeConsentRequest {
+        anchor_number,
+        origin,
+    }: NotificationRevokeConsentRequest,
 ) -> Result<(), NotificationRevokeConsentError> {
-    let validated: ValidatedNotificationRevokeConsentRequest = request.try_into()?;
-    check_authz_and_record_activity(validated.anchor_number)
-        .map_err(|_| NotificationRevokeConsentError::Unauthorized(caller()))?;
+    use NotificationRevokeConsentError::*;
 
-    notifications::revoke_consent(validated, ic_cdk::api::time())
+    let origin = ApplicationOrigin::try_from(origin.as_str()).map_err(InternalCanisterError)?;
+    notifications::check_notifications_enabled(InternalCanisterError)?;
+
+    check_authz_and_record_activity(anchor_number).map_err(|_| Unauthorized(caller()))?;
+
+    notifications::revoke_consent(anchor_number, &origin, ic_cdk::api::time())
+        .map_err(|err| InternalCanisterError(format!("{err}")))
 }
 
 /// `false` for an origin this deployment does not notify for and for an unauthorized
 /// caller, so neither can be probed with it.
 #[query]
 fn notification_consent_granted(request: NotificationConsentGrantedRequest) -> bool {
-    let Ok(validated) = ValidatedNotificationConsentGrantedRequest::try_from(request) else {
+    let NotificationConsentGrantedRequest {
+        anchor_number,
+        origin,
+    } = request;
+    let Ok(origin) = ApplicationOrigin::try_from(origin.as_str()) else {
         return false;
     };
-    if check_authorization(validated.anchor_number).is_err() {
+    if !notifications::notifications_enabled() {
+        return false;
+    }
+    if check_authorization(anchor_number).is_err() {
         return false;
     }
 
-    notifications::consent_granted(validated)
+    notifications::consent_granted(anchor_number, &origin)
+}
+
+// ---- Notifications: called by an app's frontend ----
+
+#[query]
+fn app_notification_consent_status(
+) -> Result<AppNotificationConsentStatusResponse, AppNotificationConsentStatusError> {
+    use AppNotificationConsentStatusError::*;
+
+    notifications::check_notifications_enabled(InternalCanisterError)?;
+
+    let AuthorizedSession {
+        anchor_number,
+        origin,
+        ..
+    } = check_app_authorization(ic_cdk::api::time()).map_err(|_| NoSuchSession)?;
+
+    Ok(AppNotificationConsentStatusResponse {
+        is_granted: notifications::consent_granted_for(anchor_number, &origin),
+    })
+}
+
+#[update]
+fn app_revoke_notification_consent() -> Result<(), AppRevokeNotificationConsentError> {
+    use AppRevokeNotificationConsentError::*;
+
+    let now = ic_cdk::api::time();
+
+    let AuthorizedSession {
+        anchor_number,
+        origin,
+        ..
+    } = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+
+    notifications::check_notifications_enabled(InternalCanisterError)?;
+    let origin = ApplicationOrigin::try_from(origin.as_str()).map_err(InternalCanisterError)?;
+
+    notifications::revoke_consent(anchor_number, &origin, now)
+        .map_err(|err| InternalCanisterError(format!("{err}")))
+}
+
+// ---- Notifications: called by an app's installed web app ----
+
+/// The keys an installed web app subscribes with, for the calling session's identity, app,
+/// browser entry and the frontend the request names. An update call for the reason
+/// `prepare_webpush_subscription` is one, and `Pending` on the same grounds, or while the
+/// app's alternative origins are fetched.
+#[update]
+fn app_prepare_pwa_webpush_subscription(
+    request: AppPreparePwaWebPushSubscriptionRequest,
+) -> AppPreparePwaWebPushSubscriptionResult {
+    use pwa_subscription::PreparedPwaSubscription::*;
+    use AppPreparePwaWebPushSubscriptionError::*;
+
+    let now = time();
+    let Ok(session) = check_app_authorization(now) else {
+        return AppPreparePwaWebPushSubscriptionResult::Err(NoSuchSession);
+    };
+    if let Err(err) = check_notifications_enabled(InternalCanisterError) {
+        return AppPreparePwaWebPushSubscriptionResult::Err(err);
+    }
+    let AppPreparePwaWebPushSubscriptionRequest { frontend_origin } = request;
+    let frontend_origin = match pwa_subscription::validate_frontend_origin(frontend_origin) {
+        Ok(frontend_origin) => frontend_origin,
+        Err(reason) => {
+            return AppPreparePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+        }
+    };
+    let vapid_public_key = match notifications::webpush::vapid_key::read_or_fetch_public_key() {
+        VapidPublicKey::Held(key) => key,
+        VapidPublicKey::Fetching => return AppPreparePwaWebPushSubscriptionResult::Pending,
+        VapidPublicKey::Unavailable(reason) => {
+            return AppPreparePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+        }
+    };
+    match pwa_subscription::prepare_pwa_subscription(
+        &session,
+        frontend_origin.as_ref(),
+        vapid_public_key,
+        now,
+    ) {
+        Ok(Keys(keys)) => AppPreparePwaWebPushSubscriptionResult::Ok(keys),
+        Ok(Pending) => AppPreparePwaWebPushSubscriptionResult::Pending,
+        Err(err) => {
+            use pwa_subscription::PreparePwaSubscriptionError::*;
+
+            let err = match err {
+                NotificationsNotAllowed => {
+                    AppPreparePwaWebPushSubscriptionError::NotificationsNotAllowed
+                }
+                NoSuchFrontend => AppPreparePwaWebPushSubscriptionError::NoSuchFrontend,
+                Internal(reason) => InternalCanisterError(reason),
+            };
+            AppPreparePwaWebPushSubscriptionResult::Err(err)
+        }
+    }
+}
+
+/// Sets or, with `None`, removes the installed web app subscription of the calling
+/// session's identity, app, browser entry and account, at the frontend the request names.
+/// `None` leaves one the app disabled as it is.
+#[update]
+fn app_set_pwa_webpush_subscription(
+    request: AppSetPwaWebPushSubscriptionRequest,
+) -> Result<(), AppSetPwaWebPushSubscriptionError> {
+    use AppSetPwaWebPushSubscriptionError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppSetPwaWebPushSubscriptionRequest {
+        subscription,
+        frontend_origin,
+    } = request;
+    let subscription = subscription
+        .map(pwa_subscription::ValidatedPwaWebPushSubscription::try_from)
+        .transpose()
+        .map_err(InternalCanisterError)?;
+    let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
+        .map_err(InternalCanisterError)?;
+    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
+        .map_err(InternalCanisterError)?;
+
+    pwa_subscription::set_pwa_subscription(holder, session.account_principal, subscription, now)
+        .map_err(|err| {
+            use pwa_subscription::SetPwaSubscriptionError::*;
+
+            match err {
+                NotificationsNotAllowed => {
+                    AppSetPwaWebPushSubscriptionError::NotificationsNotAllowed
+                }
+                TransportKeyExpired => AppSetPwaWebPushSubscriptionError::TransportKeyExpired,
+                EndpointInUse => AppSetPwaWebPushSubscriptionError::EndpointInUse,
+                FrontendNotListed => AppSetPwaWebPushSubscriptionError::TransportKeyExpired,
+                Internal(reason) => InternalCanisterError(reason),
+            }
+        })
+}
+
+/// Disables the installed web app subscription of the calling session's identity, app,
+/// browser entry and account, at the frontend the request names. `Pending` while the
+/// app's alternative origins are fetched, where that frontend has nothing subscribed.
+#[update]
+fn app_disable_pwa_webpush_subscription(
+    request: AppDisablePwaWebPushSubscriptionRequest,
+) -> AppDisablePwaWebPushSubscriptionResult {
+    use AppDisablePwaWebPushSubscriptionError::*;
+
+    let now = time();
+    let Ok(session) = check_app_authorization(now) else {
+        return AppDisablePwaWebPushSubscriptionResult::Err(NoSuchSession);
+    };
+    if let Err(err) = check_notifications_enabled(InternalCanisterError) {
+        return AppDisablePwaWebPushSubscriptionResult::Err(err);
+    }
+    let AppDisablePwaWebPushSubscriptionRequest { frontend_origin } = request;
+    let frontend_origin = match pwa_subscription::validate_frontend_origin(frontend_origin) {
+        Ok(frontend_origin) => frontend_origin,
+        Err(reason) => {
+            return AppDisablePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+        }
+    };
+    match pwa_subscription::disable_pwa_subscription(&session, frontend_origin.as_ref(), now) {
+        Ok(()) => AppDisablePwaWebPushSubscriptionResult::Ok,
+        Err(err) => {
+            use pwa_subscription::DisablePwaSubscriptionError::*;
+
+            match err {
+                FrontendNotReadYet => AppDisablePwaWebPushSubscriptionResult::Pending,
+                FrontendNotListed => AppDisablePwaWebPushSubscriptionResult::Err(NoSuchFrontend),
+                Internal(reason) => {
+                    AppDisablePwaWebPushSubscriptionResult::Err(InternalCanisterError(reason))
+                }
+            }
+        }
+    }
+}
+
+/// Whether the calling session's browser entry is subscribed for the session's account at
+/// the frontend the request names, disabled there by the app, or not subscribed.
+#[query]
+fn app_get_pwa_webpush_subscription_status(
+    request: AppGetPwaWebPushSubscriptionStatusRequest,
+) -> Result<PwaWebPushSubscriptionStatus, AppGetPwaWebPushSubscriptionStatusError> {
+    use AppGetPwaWebPushSubscriptionStatusError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppGetPwaWebPushSubscriptionStatusRequest { frontend_origin } = request;
+    let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
+        .map_err(InternalCanisterError)?;
+    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
+        .map_err(InternalCanisterError)?;
+
+    Ok(pwa_subscription::read_pwa_subscription_status(
+        holder,
+        session.account_principal,
+        now,
+    ))
+}
+
+/// The notification a wake-up named, where it is the calling session's app's, to its
+/// account, in its browser entry's inbox.
+#[query]
+fn app_get_pwa_notification(
+    request: AppGetPwaNotificationRequest,
+) -> Result<AppGetPwaNotificationResponse, AppGetPwaNotificationError> {
+    use AppGetPwaNotificationError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppGetPwaNotificationRequest {
+        inbox_notification_id,
+    } = request;
+    // The inbox is the browser entry's, shared by every frontend's installed web app.
+    let holder =
+        pwa_subscription::resolve_pwa_holder(&session, None).map_err(InternalCanisterError)?;
+
+    Ok(notifications::browser_inbox::find_pwa_notification(
+        holder,
+        session.account_principal,
+        inbox_notification_id,
+        now,
+    ))
+}
+
+/// Removes the notification a wake-up named, on the terms `app_get_pwa_notification`
+/// reads it.
+#[update]
+fn app_remove_pwa_notification(
+    request: AppRemovePwaNotificationRequest,
+) -> Result<RemoveNotificationResponse, AppRemovePwaNotificationError> {
+    use AppRemovePwaNotificationError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppRemovePwaNotificationRequest {
+        inbox_notification_id,
+        not_shown,
+        frontend_origin,
+    } = request;
+    let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
+        .map_err(InternalCanisterError)?;
+    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
+        .map_err(InternalCanisterError)?;
+
+    notifications::browser_inbox::remove_pwa_collected(
+        holder,
+        session.account_principal,
+        inbox_notification_id,
+        not_shown,
+        now,
+    )
+    .map_err(InternalCanisterError)?;
+    // Only the account the installed app delivers for answers for its subscription: a
+    // session of an account it no longer delivers for may still remove its own entries.
+    if pwa_subscription::is_delivering_for(holder, session.account_principal) {
+        notifications::webpush::unanswered::reset_unanswered_pushes(rotation::RegistrationId::Pwa(
+            holder,
+        ));
+    }
+    Ok(RemoveNotificationResponse {})
+}
+
+/// Sends Internet Identity's own notification to the calling session's installed web app
+/// at the frontend the request names, unless one sent before is still waiting to be
+/// removed.
+#[update]
+fn app_probe_pwa_webpush_subscription(
+    request: AppProbePwaWebPushSubscriptionRequest,
+) -> Result<(), AppProbePwaWebPushSubscriptionError> {
+    use AppProbePwaWebPushSubscriptionError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppProbePwaWebPushSubscriptionRequest { frontend_origin } = request;
+    let frontend_origin = pwa_subscription::validate_frontend_origin(frontend_origin)
+        .map_err(InternalCanisterError)?;
+    let holder = pwa_subscription::resolve_pwa_holder(&session, frontend_origin.as_ref())
+        .map_err(InternalCanisterError)?;
+    let anchor = state::storage_borrow(|storage| storage.read(session.anchor_number))
+        .map_err(|err| InternalCanisterError(format!("{err}")))?;
+
+    notifications::repair::probe_installed_app(
+        &anchor,
+        holder,
+        session.account_principal,
+        &identity_for_notification(&anchor),
+        now,
+    )
+    .map_err(|refusal| match refusal {
+        notifications::repair::ProbeRefusal::NotReachable => NotReachable,
+        notifications::repair::ProbeRefusal::BacklogFull => {
+            InternalCanisterError("too many notifications waiting for this identity".to_string())
+        }
+    })
+}
+
+/// Whether the calling session's browser entry is linked to another entry of its identity
+/// as sharing its device, or whether another entry may deliver notifications.
+#[query]
+fn app_get_same_device_link_status() -> Result<SameDeviceLinkStatus, AppGetSameDeviceLinkStatusError>
+{
+    use AppGetSameDeviceLinkStatusError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    // The link and the app are the browser entry's, whichever frontend asks.
+    let holder =
+        pwa_subscription::resolve_pwa_holder(&session, None).map_err(InternalCanisterError)?;
+    let anchor = state::storage_borrow(|storage| storage.read(session.anchor_number))
+        .map_err(|err| InternalCanisterError(format!("{err}")))?;
+
+    Ok(notifications::same_device_link::status(
+        &anchor,
+        session.browser_id,
+        holder.application_number,
+        now,
+    ))
+}
+
+/// Registers the one-shot key another entry of the calling session's identity claims the
+/// same-device link with.
+#[update]
+fn app_prepare_same_device_link(
+    request: AppPrepareSameDeviceLinkRequest,
+) -> Result<(), AppPrepareSameDeviceLinkError> {
+    use AppPrepareSameDeviceLinkError::*;
+
+    let now = time();
+    let session = check_app_authorization(now).map_err(|_| NoSuchSession)?;
+    check_notifications_enabled(InternalCanisterError)?;
+    let AppPrepareSameDeviceLinkRequest { link_public_key } = request;
+
+    notifications::same_device_link::prepare(
+        session.anchor_number,
+        session.browser_id,
+        link_public_key,
+        now,
+    )
+    .map_err(InternalCanisterError)
 }
 
 // ---- Notifications: called by an app's backend ----
 
-/// Authorized by the origin listing the caller in the sender list it publishes. A
-/// caller II cannot judge yet has its batch deferred rather than refused.
+/// Authorized by the application listing the caller in the sender list it publishes,
+/// and, where the caller names a frontend on the application's behalf, that frontend
+/// among its alternative origins. A caller II cannot judge yet has its batch deferred
+/// rather than refused.
 #[update]
 fn app_send_notification(
     request: SendNotificationArg,
 ) -> Result<SendNotificationResponse, SendNotificationError> {
-    let request: ValidatedSendNotificationArg = request.try_into()?;
+    use BatchRefusal::*;
 
-    match notifications::senders::authorize(&request, caller(), ic_cdk::api::time()) {
-        Senders::NotListed => Err(SendNotificationError::NoSuchSender),
-        Senders::Pending { retry_after } => {
-            Ok(notifications::defer_whole_batch(request, retry_after))
+    let SendNotificationArg {
+        origin,
+        notifications,
+        derivation_origin,
+    } = request;
+    let frontend_origin = ApplicationOrigin::try_from(origin.as_str())
+        .map_err(SendNotificationError::InternalCanisterError)?;
+    let application_origin = match derivation_origin {
+        Some(derivation_origin) => ApplicationOrigin::try_from(derivation_origin.as_str())
+            .map_err(SendNotificationError::InternalCanisterError)?,
+        None => frontend_origin.clone(),
+    };
+    check_notifications_enabled(SendNotificationError::InternalCanisterError)?;
+    FetchableApplicationOrigin::try_from(&application_origin)
+        .map_err(SendNotificationError::InternalCanisterError)?;
+    let notifications = admit_batch(notifications).map_err(|TooManyNotifications { limit }| {
+        SendNotificationError::TooManyNotifications {
+            limit: limit as u32,
         }
-        Senders::Listed => Ok(notifications::submission::submit(
-            request,
-            caller(),
-            ic_cdk::api::time(),
-        )),
-    }
+    })?;
+
+    notifications::submission::authorize_and_submit(
+        &application_origin,
+        &frontend_origin,
+        notifications,
+        caller(),
+        ic_cdk::api::time(),
+    )
+    .map_err(|refusal| match refusal {
+        NoSuchSender => SendNotificationError::NoSuchSender,
+        NoSuchFrontend => SendNotificationError::NoSuchFrontend,
+    })
 }
 
 #[query]
@@ -740,7 +1869,14 @@ fn get_account_session(
 fn app_prepare_delegation(
     request: AppPrepareDelegationRequest,
 ) -> Result<AppPrepareDelegationResponse, AppSessionError> {
-    sessions::app_prepare_delegation(request)
+    let now = ic_cdk::api::time();
+
+    // `NoSuchSession` whichever bound refused: which one it was would tell the app
+    // something about the identity behind the session, and it would do nothing
+    // differently either way.
+    let session = check_app_authorization(now).map_err(|_| AppSessionError::NoSuchSession)?;
+
+    sessions::app_prepare_delegation(session, request, now)
 }
 
 #[update]
@@ -752,19 +1888,29 @@ fn revoke_browser_sessions(
 
 #[update]
 fn app_revoke_session() -> Result<(), AppSessionError> {
-    sessions::app_revoke_session(ic_cdk::api::time())
+    // Nothing to authorize: the caller arrives as the principal its session signs with,
+    // which names that session and no other, and a session past its bounds is still the
+    // caller's to sign out. Idempotent — a session that is not there is `Ok`.
+    state::storage_borrow_mut(|storage| storage.revoke_session(caller(), ic_cdk::api::time()))
+        .map_err(|err| AppSessionError::InternalCanisterError(err.to_string()))
 }
 
+/// Whether the calling session is still usable, for the II frontend's silent re-auth
+/// path. Advisory: a query reply is not certified, and the refresh path enforces the
+/// same conditions on every mint regardless of the answer here.
 #[query]
 fn check_session() -> bool {
-    sessions::check_session()
+    check_app_authorization(ic_cdk::api::time()).is_ok()
 }
 
 #[query]
 fn app_get_delegation(
     request: AppGetDelegationRequest,
 ) -> Result<SignedDelegation, AppSessionError> {
-    sessions::app_get_delegation(request)
+    let now = ic_cdk::api::time();
+    let session = check_app_authorization(now).map_err(|_| AppSessionError::NoSuchSession)?;
+
+    sessions::app_get_delegation(session, request, now)
 }
 
 #[update]
@@ -916,6 +2062,18 @@ fn mcp_get_accounts(
     target_origin: FrontendHostname,
 ) -> Result<Vec<AccountInfo>, AccountDelegationError> {
     mcp::authorize_mcp_session()?.get_accounts(target_origin)
+}
+
+/// Public, unauthenticated: which of the requested MCP session principals hold
+/// a live session (see `mcp::filter_live_sessions`), so an MCP server can tell
+/// which of its sessions have ended.
+#[query]
+fn mcp_filter_live_sessions(
+    request: McpFilterLiveSessionsRequest,
+) -> Result<McpFilterLiveSessionsResponse, McpFilterLiveSessionsError> {
+    let McpFilterLiveSessionsRequest { session_principals } = request;
+    let live_sessions = mcp::filter_live_sessions(&session_principals, time())?;
+    Ok(McpFilterLiveSessionsResponse { live_sessions })
 }
 
 #[update]
@@ -1128,6 +2286,16 @@ fn initialize(maybe_arg: Option<InternetIdentityInit>) {
     update_root_hash();
     if let Some(openid_configs) = config.openid_configs {
         openid::setup(openid_configs);
+    }
+    // A browser subscribes with this key, so it has to be in hand before the first one
+    // asks rather than when the first wake-up goes out: nothing can be delivered to a
+    // browser that could not subscribe. Reading it is a call this hook cannot make, so it
+    // runs the moment the install returns, as the salt does.
+    if notifications::notifications_enabled() {
+        set_timer(
+            Duration::ZERO,
+            notifications::webpush::vapid_key::ensure_public_key,
+        );
     }
 }
 
@@ -1375,9 +2543,10 @@ mod v2_api {
     #[update]
     fn identity_info(identity_number: IdentityNumber) -> Result<IdentityInfo, IdentityInfoError> {
         check_authz_and_record_activity(identity_number).map_err(IdentityInfoError::from)?;
-        let anchor_info = anchor_management::get_anchor_info(identity_number);
+        let anchor = state::anchor(identity_number);
+        let anchor_info = anchor_management::anchor_info(&anchor);
 
-        let metadata = state::anchor(identity_number)
+        let metadata = anchor
             .identity_metadata()
             .clone()
             .unwrap_or_default()
@@ -1391,21 +2560,21 @@ mod v2_api {
         // enforces ≤1 entry, so the FE picks the first to render the
         // recovery-email card — but a future bump to N>1 won't need a
         // candid schema change.
-        let stored_email_recovery = state::anchor(identity_number).email_recovery.clone();
+        let stored_email_recovery = anchor.email_recovery.clone();
         let email_recovery = if stored_email_recovery.is_empty() {
             None
         } else {
             Some(stored_email_recovery)
         };
 
-        let stored_verified_emails = state::anchor(identity_number).verified_emails.clone();
+        let stored_verified_emails = anchor.verified_emails.clone();
         let verified_emails = if stored_verified_emails.is_empty() {
             None
         } else {
             Some(stored_verified_emails)
         };
 
-        let browsers = state::anchor(identity_number).browsers_info();
+        let browsers = anchor.browsers_info(notifications::installed_app::record);
 
         let identity_info = IdentityInfo {
             authn_methods: anchor_info
@@ -2302,7 +3471,7 @@ mod email_challenge_api {
     }
 
     /// Anonymous. Resolves the DKIM key over the canister's own
-    /// allowlist-gated DoH path, reusing the partial-verification record
+    /// DoH path, reusing the partial-verification record
     /// stashed at email-arrival time, then runs the same DMARC alignment +
     /// binding. Used for the pure-DoH (Gmail) case and as the fallback for
     /// the DNSSEC path when the FE can't walk a fully-signed resolution
@@ -2313,8 +3482,8 @@ mod email_challenge_api {
     /// reports `ResolvingDoh`. Each call reads the DoH cache: a cache miss
     /// spawns the fetch and returns `Ok(())` with the status left at
     /// `ResolvingDoh` (poll again); a cache hit verifies and stamps the
-    /// terminal verdict. Idempotent — completing more than once is a no-op. A
-    /// domain the operator hasn't enabled lands as `DomainNotAllowlisted`.
+    /// terminal verdict. Idempotent — completing more than once is a no-op. With
+    /// no DoH configuration set, it lands as `InternalCanisterError`.
     ///
     /// Anonymous for the same reason as `email_challenge_submit_dkim_leaf`:
     /// the 64-bit nonce is the only authentication, and the call is a no-op
@@ -2394,7 +3563,7 @@ mod email_recovery_api {
 
     /// Authenticated. Validates the caller owns `identity_number`,
     /// validates the DNS input shape (DNSSEC bundle if supplied,
-    /// otherwise DoH allowlist gate), and issues a fresh nonce. The
+    /// otherwise DoH), and issues a fresh nonce. The
     /// nonce is stored alongside the claimed address + selector +
     /// anchor in the heap pending-challenge map; an inbound email
     /// with that nonce in `Subject:` completes the binding via
@@ -2432,7 +3601,7 @@ mod email_recovery_api {
 
     /// Anonymous. The FE-side counterpart of `prepare_add` for the
     /// recovery flow: validates the same DNSSEC skeleton chain or
-    /// DoH allowlist, parks a pending challenge bound to the
+    /// DoH path, parks a pending challenge bound to the
     /// FE-supplied `session_key`, and returns the nonce +
     /// `recover@id.ai` recipient. The anchor isn't resolved here —
     /// that happens at submit-leaf (or DoH-path smtp_request) time
@@ -2737,6 +3906,7 @@ mod attribute_sharing {
         let ValidatedListAvailableAttributesRequest {
             identity_number,
             attributes,
+            include_private_relay_emails,
         } = request.try_into()?;
 
         // Gate `sso:<domain>` rows by the certified bundle; the bundle is the trusted source of the SSO domain.
@@ -2747,7 +3917,11 @@ mod attribute_sharing {
                 ListAvailableAttributesError::AuthorizationError(principal)
             })?;
 
-        Ok(anchor.list_available_attributes(attributes, sso_session_domain))
+        Ok(anchor.list_available_attributes(
+            attributes,
+            sso_session_domain,
+            include_private_relay_emails,
+        ))
     }
 }
 
