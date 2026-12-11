@@ -25,6 +25,7 @@
 //!   enough for "who changed their recovery email when?" analytics
 //!   without leaking the address itself.
 
+use crate::anchor_management::tentative_device_registration;
 use crate::storage::anchor::Anchor;
 use internet_identity_interface::archive::types::Operation;
 
@@ -57,10 +58,12 @@ pub fn remove_credential(anchor: &mut Anchor, address: &str) -> Result<Operation
         .position(|c| c.address.eq_ignore_ascii_case(address))
         .ok_or(RemoveError::NotRegistered)?;
 
-    // Drop pending email challenges before clearing the credential so
-    // a prepare started under recovery-delegation auth cannot finalize
-    // after the recovery email is detached.
+    // Drop pending email challenges and the pending device registration
+    // before clearing the credential so neither, started under
+    // recovery-delegation auth, can finish after the recovery email is
+    // detached.
     crate::email_inbound::drop_challenges_for_anchor(anchor.anchor_number());
+    tentative_device_registration::exit_device_registration_mode(anchor.anchor_number());
 
     anchor.email_recovery.remove(position);
 

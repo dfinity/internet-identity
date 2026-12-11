@@ -513,50 +513,6 @@ It is the responsibility of the frontend UI to protect the user from doing these
 If the device has the `protected` flag, then the request must be sent to the canister with `caller` that is the self-authenticating id derived from the public key of that particular device.
 :::
 
-#### The `enter_device_registration_mode` method
-
-:::note
-API V2: `authn_method_registration_mode_enter`
-:::
-
-**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
-
-Enables device registration mode for the given identity anchor. When device registration mode is active, new devices can be added using `add_tentative_device` and `verify_tentative_device`. Device registration mode stays active for at most 15 minutes or until the flow is either completed or aborted.
-
-#### The `exit_device_registration_mode` method
-
-:::note
-API V2: `authn_method_registration_mode_exit`
-:::
-
-**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
-
-Exits device registration mode immediately. Any non verified tentative devices are discarded.
-
-#### The `add_tentative_device` method
-
-:::note
-API V2: `authn_method_register`
-:::
-
-**Authorization**: Anyone can call this
-
-Tentatively adds a new device to the supplied identity anchor and returns a verification code. This code has to be used with the `verify_tentative_device` method to verify this device. If the flow is aborted or not completed within 15 minutes, the tentative device is discarded.
-
-Tentatively added devices cannot be used to login into the management view or authorize authentications for other dApps.
-
-#### The `verify_tentative_device` method
-
-:::note
-API V2: `authn_method_confirm`
-:::
-
-**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
-
-For an anchor in device registration mode: if called with a valid verification code, adds the tentative device as a regular device to the anchor and exits registration mode. The registration flow is aborted if this method is called five times with invalid verification codes.
-
-Returns an error if called for a device not in registration mode.
-
 #### The `lookup` query method
 
 :::note
@@ -626,6 +582,38 @@ Replaces the `authn_method_security_settings_replace` map of the given authn_met
 **Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
 
 Replaces the `metadata` map associated with the given identity.
+
+#### The `authn_method_registration_mode_enter` method
+
+**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
+
+Enables registration mode for the given identity under a registration id, which is required. While registration mode is active, a new authentication method can be added with `authn_method_register` or `authn_method_session_register`, and confirmed with `authn_method_confirm`. Registration mode stays active for at most 15 minutes or until the flow is either completed or aborted. Removing or replacing an authentication method or OpenID credential of the identity also ends it.
+
+A registration id is refused while another identity's registration mode holds it. `lookup_by_registration_mode_id` returns the identity number for a registration id while its registration mode is active.
+
+#### The `authn_method_registration_mode_exit` method
+
+**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call, or by the confirmed session when it adds an authentication method.
+
+Exits registration mode immediately. Any unconfirmed authentication method or session is discarded.
+
+Called with an authentication method but without a confirmed session, for example after registration mode ended, the call fails with `RegistrationModeOff` and adds nothing.
+
+#### The `authn_method_register` and `authn_method_session_register` methods
+
+**Authorization**: Anyone can call `authn_method_register`; `authn_method_session_register` requires a self-authenticating `caller`.
+
+Tentatively adds a new authentication method (or the caller as a session) to the given identity and returns a confirmation code. The call carries the registration id the registration mode was entered with; without it, or with any other id, the call fails as if registration mode were off. The confirmation code has to be entered with `authn_method_confirm`. If the flow is aborted or not completed within 15 minutes, the tentative authentication method or session is discarded.
+
+Tentatively added authentication methods cannot be used to sign in or authorize authentications for other dApps.
+
+#### The `authn_method_confirm` method
+
+**Authorization**: This request must be sent to the canister with `caller` that is the self-authenticating id derived from any of the public keys of devices associated with the user before this call.
+
+For an identity in registration mode: if called with the valid confirmation code, adds the tentative authentication method to the identity and exits registration mode, or confirms the tentative session so it can add an authentication method with `authn_method_registration_mode_exit`. The registration flow is aborted after three invalid confirmation codes.
+
+Returns an error if called for an identity not in registration mode.
 
 ### Account Management
 

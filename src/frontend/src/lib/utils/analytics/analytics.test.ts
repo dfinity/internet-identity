@@ -131,4 +131,63 @@ describe("reported url", () => {
       url: `${window.location.origin}/ios-installed-app`,
     });
   });
+
+  it.each([["/activate"], ["/pair"]])(
+    "never reports the fragment of the pairing link page %s, which holds a registration id",
+    (path) => {
+      window.history.replaceState(null, "", `${path}#Ab3dE`);
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode: [true] },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
+
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}${path}`,
+      });
+    },
+  );
+
+  it.each([
+    ["path mode", []],
+    ["hash mode", [true]],
+  ])(
+    "never reports the registration id in the activate search parameter, in %s",
+    (_mode, hash_mode) => {
+      window.history.replaceState(
+        null,
+        "",
+        "/manage/access?activate=Ab3dE&tab=passkeys",
+      );
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
+
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}/manage/access?tab=passkeys`,
+      });
+    },
+  );
+
+  it.each([
+    ["path mode", []],
+    ["hash mode", [true]],
+  ])(
+    "never reports the next search parameter, which can carry a registration id, in %s",
+    (_mode, hash_mode) => {
+      window.history.replaceState(
+        null,
+        "",
+        "/login?next=%2Fmanage%2Faccess%3Factivate%3DAb3dE&tab=passkeys",
+      );
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
+
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}/login?tab=passkeys`,
+      });
+    },
+  );
 });
