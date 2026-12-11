@@ -571,24 +571,27 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         admissions
     }
 
-    /// Offer live entries to `decide` one at a time in rotation order, examining at most
-    /// `max_examined` turns, and remove those it takes. An entry it skips or stops at
-    /// stays where it is, so the next pass offers it again in its place.
+    /// Offer live entries to `decide` one at a time in rotation order, at most
+    /// `max_offered` of them, and remove those it takes. An entry it skips or stops at
+    /// stays where it is, so the next pass offers it again in its place. A sender with
+    /// nothing left but skipped entries is passed over for the rest of the pass.
     pub(crate) fn take_pass(
         &mut self,
-        max_examined: usize,
+        max_offered: usize,
         now_ns: Timestamp,
         mut decide: impl FnMut(&Taken<Sender, Item>) -> PassDecision,
     ) {
-        if max_examined == 0 {
+        if max_offered == 0 {
             return;
         }
         // Discard expired entries before taking, so they don't consume turns.
         self.discard_all_expired(now_ns);
 
         let mut skipped_keys_by_sender: BTreeMap<Sender, BTreeSet<Item::Key>> = BTreeMap::new();
+        let mut passed_over_senders: BTreeSet<Sender> = BTreeSet::new();
+        let mut num_offered = 0;
         let mut is_any_taken = false;
-        for _ in 0..max_examined {
+        while num_offered < max_offered {
             use PassDecision::*;
 
             let Some(sender) = self.next_sender_in_rotation() else {
@@ -597,8 +600,15 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             let skipped_keys = skipped_keys_by_sender.entry(sender.clone()).or_default();
             let Some((priority, entry)) = self.next_live_entry(&sender, skipped_keys, now_ns)
             else {
+                if self.senders.contains_key(&sender) {
+                    passed_over_senders.insert(sender);
+                }
+                if passed_over_senders.len() >= self.senders.len() {
+                    break;
+                }
                 continue;
             };
+            num_offered += 1;
             let key = entry.item.key();
             let taken = Taken { sender, entry };
             match decide(&taken) {
@@ -1901,12 +1911,12 @@ mod tests {
     /// Offers entries to `decide` in one pass, answering the keys it was offered in order.
     fn keys_offered(
         backlog: &mut TestQueue,
-        max_examined: usize,
+        max_offered: usize,
         now_ns: Timestamp,
         mut decide: impl FnMut(&(u8, u8)) -> PassDecision,
     ) -> Vec<(u8, u8)> {
         let mut offered_keys = Vec::new();
-        backlog.take_pass(max_examined, now_ns, |offered| {
+        backlog.take_pass(max_offered, now_ns, |offered| {
             let key = offered.entry.item.key();
             offered_keys.push(key);
             decide(&key)
@@ -1934,7 +1944,7 @@ mod tests {
 
         let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::Skip);
 
-        // Each is offered once, however many turns the pass may examine.
+        // Each is offered once, however many the pass may offer.
         assert_eq!(keys, vec![(1, 1), (2, 2)]);
         assert_eq!(backlog.stored_total, 2);
         assert_eq!(backlog.stats(30).silence_ns, 30, "a skip is no progress");
@@ -2024,7 +2034,43 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_examines_no_more_turns_than_it_is_allowed() {
+    fn senders_left_with_skipped_entries_only_leave_the_pass_to_the_others() {
+        let mut backlog = TestQueue::new(
+            QueueConfig {
+                max_entries: 30,
+                max_entries_per_sender: 30,
+                ..config()
+            },
+            0,
+        );
+        backlog.admit(1, vec![item(1, 1)], 1);
+        backlog.admit(2, vec![item(2, 1)], 1);
+        admit_each(&mut backlog, 3, (1..=6).map(|id| item(3, id)).collect(), 1);
+
+        let keys = keys_offered(&mut backlog, 6, 30, |(group, _)| match group {
+            3 => PassDecision::Take,
+            _ => PassDecision::Skip,
+        });
+
+        assert_eq!(keys, vec![(1, 1), (2, 1), (3, 1), (3, 2), (3, 3), (3, 4)]);
+        assert_eq!(backlog.stored_total, 4);
+        assert_consistent(&backlog);
+    }
+
+    #[test]
+    fn a_pass_ends_once_every_sender_holds_only_skipped_entries() {
+        let mut backlog = TestQueue::new(config(), 0);
+        backlog.admit(1, vec![item(1, 1)], 1);
+        backlog.admit(2, vec![item(2, 2)], 1);
+
+        let keys = keys_offered(&mut backlog, 10, 30, |_| PassDecision::Skip);
+
+        assert_eq!(keys, vec![(1, 1), (2, 2)]);
+        assert_eq!(backlog.stored_total, 2);
+    }
+
+    #[test]
+    fn a_pass_offers_no_more_entries_than_it_is_allowed() {
         let mut backlog = TestQueue::new(config(), 0);
         backlog.admit(1, vec![item(1, 1), item(2, 2), item(3, 3)], 1);
 
