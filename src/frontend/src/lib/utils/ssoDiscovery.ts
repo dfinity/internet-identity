@@ -6,7 +6,7 @@
  * that resolution with `discover_sso`, reads it with
  * `get_sso_discovery_status`, and shapes the result for the auth UI.
  */
-import { anonymousActor } from "$lib/globals";
+import { anonymousActor, anonymousAgent, canisterId } from "$lib/globals";
 import type { SsoDiscovery } from "$lib/generated/internet_identity_types";
 import { nanosToMillis } from "$lib/utils/time";
 
@@ -69,8 +69,9 @@ export interface SsoDiscoveryResult {
 export class DomainNotConfiguredError extends Error {
   readonly reason: "timeout" | "origin-denied" | "failed";
   /**
-   * For `failed`: when the canister fetches the domain again, so a retry before
-   * then fails the same way. Absent when no retry can help.
+   * For `failed`: when the canister fetches the domain again, on the browser's
+   * clock, so a retry before then fails the same way. Absent when no retry can
+   * help.
    */
   readonly retryAfter?: Date;
   /**
@@ -223,6 +224,11 @@ const waitUntil = (
  *    until its `retry_after`, and at least as long as `Pending` would, then
  *    goes back to step 1.
  *
+ * `retry_after` is a time on the IC's clock. It is moved onto the browser's
+ * clock with the anonymous agent's time difference to the IC, which is
+ * synced with the backend canister first when the agent has not synced yet,
+ * so a browser clock that runs ahead or behind doesn't change the wait.
+ *
  * The lookup fails with `failed` when the status reads `Failed` and no
  * `discover_sso` call can help within `LOOKUP_BUDGET_MILLIS` of its start:
  * `Failed` carries no `retry_after`, the wait after it ends past that budget,
@@ -290,11 +296,20 @@ export const discoverSsoConfig = async (
     let resumeAtMillis = Date.now() + pendingGapMillis;
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
+      if (retryAfterNs !== undefined && !anonymousAgent.hasSyncedTime()) {
+        // A failed sync leaves the agent's time difference at 0, so
+        // `retry_after` is then read as if the browser clock were the IC's.
+        await waitUntil(
+          deadlineMillis,
+          signal,
+          anonymousAgent.syncTime({ canisterId }),
+        );
+        throwIfAborted(signal);
+      }
       const retryAfterMillis =
-        retryAfterNs !== undefined ? nanosToMillis(retryAfterNs) : undefined;
-      // `retry_after` is read on the canister's clock; the pending gap keeps
-      // the calls spread out when it looks past on a browser clock that runs
-      // ahead.
+        retryAfterNs !== undefined
+          ? nanosToMillis(retryAfterNs) - anonymousAgent.getTimeDiffMsecs()
+          : undefined;
       if (retryAfterMillis !== undefined) {
         resumeAtMillis = Math.max(resumeAtMillis, retryAfterMillis);
       }
