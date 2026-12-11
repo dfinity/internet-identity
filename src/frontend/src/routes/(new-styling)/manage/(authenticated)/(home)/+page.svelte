@@ -3,7 +3,6 @@
   import type { Component } from "svelte";
   import { goto } from "$app/navigation";
   import {
-    ArrowUpRightIcon,
     BookAlertIcon,
     BookOpenIcon,
     MailIcon,
@@ -11,11 +10,6 @@
   } from "@lucide/svelte";
   import { t } from "$lib/stores/locale.store";
   import { Trans } from "$lib/components/locale";
-  import { frontendCanisterConfig } from "$lib/globals";
-  import {
-    getDapps,
-    type KnownDapp,
-  } from "$lib/legacy/flows/dappsExplorer/dapps";
   import { deriveSmartActions, type SmartActionId } from "./smartActions";
   import { EMAIL_RECOVERY_SETUP } from "$lib/state/featureFlags";
 
@@ -75,26 +69,6 @@
         onclick: () => goto("/manage/recovery", { state: { reset: true } }),
       },
     });
-
-  const featuredApps = $derived.by<KnownDapp[]>(() => {
-    const origins = frontendCanisterConfig.featured_dashboard_apps[0] ?? [];
-    if (origins.length === 0) return [];
-    const dapps = getDapps();
-    // De-duplicate: `KnownDapp.hasOrigin` matches a dapp's main
-    // website *or* any of its `authOrigins`, so a config entry
-    // listing both the website and an alias would otherwise push
-    // the same dapp twice and collide on the `{#each}` key below.
-    // The configured list is small (single-digit), so a linear
-    // `includes` check is fine and avoids reaching for a Map/Set.
-    const matches: KnownDapp[] = [];
-    for (const origin of origins) {
-      const dapp = dapps.find((d) => d.hasOrigin(origin));
-      if (dapp !== undefined && !matches.includes(dapp)) {
-        matches.push(dapp);
-      }
-    }
-    return matches;
-  });
 </script>
 
 <!-- Column max-width matches the option-H design. The 0-min on the
@@ -129,50 +103,4 @@
       {/each}
     </div>
   </div>
-
-  {#if featuredApps.length > 0}
-    <!-- React to the manage pane's actual width, not the viewport:
-         the sidebar can leave a wide screen with a narrow content
-         area, and the cards squish if we key off the viewport. -->
-    <section class="@container mt-12 flex flex-col gap-3.5">
-      <h2 class="text-text-primary text-base font-medium tracking-tight">
-        {$t`Featured apps`}
-      </h2>
-      <div class="grid grid-cols-1 gap-3 @xl:grid-cols-3">
-        {#each featuredApps as dapp (dapp.website)}
-          <a
-            href={dapp.website}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="group bg-bg-primary_alt border-border-secondary hover:border-border-primary flex flex-col gap-5 rounded-xl border p-4 shadow-xs transition-colors"
-          >
-            <div class="flex items-start justify-between">
-              <img
-                src={dapp.logoSrc}
-                alt={`${dapp.name} logo`}
-                width="56"
-                height="56"
-                class="block size-14 rounded-xl"
-              />
-              <ArrowUpRightIcon
-                class="text-text-tertiary group-hover:text-text-primary size-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              />
-            </div>
-            <div class="flex flex-col gap-1">
-              <span
-                class="text-text-primary text-base font-semibold tracking-tight"
-              >
-                {dapp.name}
-              </span>
-              {#if dapp.oneLiner !== undefined}
-                <span class="text-text-tertiary text-sm leading-snug">
-                  {dapp.oneLiner}
-                </span>
-              {/if}
-            </div>
-          </a>
-        {/each}
-      </div>
-    </section>
-  {/if}
 </div>
