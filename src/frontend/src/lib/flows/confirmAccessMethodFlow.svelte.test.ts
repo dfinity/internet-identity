@@ -83,20 +83,29 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     authn_method: { PubKey: { pubkey: new Uint8Array([pubkeyByte]) } },
   });
 
-  /** An actor whose registration has a pending session, then closes with `closedAuthnMethods`. */
-  const makeConfirmingActor = (closedAuthnMethods: unknown[]) => {
+  /**
+   * An actor whose registration has a pending session while the identity has
+   * `existingAuthnMethods`, then closes with `closedAuthnMethods`.
+   */
+  const makeConfirmingActor = (
+    existingAuthnMethods: unknown[],
+    closedAuthnMethods: unknown[],
+  ) => {
     const identity_info = vi
       .fn()
       .mockResolvedValueOnce({
         Ok: {
-          authn_methods: [passkey(1)],
+          authn_methods: existingAuthnMethods,
           authn_method_registration: [
             { expiration: FAR_FUTURE_NS, session: ["session"] },
           ],
         },
       })
       .mockResolvedValueOnce({
-        Ok: { authn_methods: [passkey(1)], authn_method_registration: [] },
+        Ok: {
+          authn_methods: existingAuthnMethods,
+          authn_method_registration: [],
+        },
       })
       .mockResolvedValueOnce({
         Ok: {
@@ -116,7 +125,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
 
   it("completes when the closed registration added a passkey", async () => {
     authStore.set({
-      actor: makeConfirmingActor([passkey(1), passkey(2)]),
+      actor: makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]),
       identityNumber: BigInt(1),
     });
     const flow = new ConfirmAccessMethodFlow();
@@ -127,7 +136,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
 
   it("fails when the registration closed without adding a passkey", async () => {
     authStore.set({
-      actor: makeConfirmingActor([passkey(1)]),
+      actor: makeConfirmingActor([passkey(1)], [passkey(1)]),
       identityNumber: BigInt(1),
     });
     const flow = new ConfirmAccessMethodFlow();
@@ -136,5 +145,58 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     await expect(flow.confirmDevice("123456")).rejects.toThrow(
       "Registration ended without adding a passkey",
     );
+  });
+
+  it("fails when the registration closed because another passkey was replaced", async () => {
+    authStore.set({
+      actor: makeConfirmingActor(
+        [passkey(1), passkey(3)],
+        [passkey(1), passkey(4)],
+      ),
+      identityNumber: BigInt(1),
+    });
+    const flow = new ConfirmAccessMethodFlow();
+    await flow.enterRegistrationMode();
+
+    await expect(flow.confirmDevice("123456")).rejects.toThrow(
+      "Registration ended without adding a passkey",
+    );
+  });
+});
+
+describe("ConfirmAccessMethodFlow registration closure", () => {
+  const FAR_FUTURE_NS = BigInt(Date.now() + 3_600_000) * BigInt(1_000_000);
+
+  /** An actor whose registration is open until `FAR_FUTURE_NS` but reads as closed. */
+  const makeClosedRegistrationActor = () => ({
+    ...makeActor(),
+    authn_method_registration_mode_enter: vi.fn(() =>
+      Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } }),
+    ),
+  });
+
+  it("fails when the registration closes before a new device joins", async () => {
+    authStore.set({
+      actor: makeClosedRegistrationActor(),
+      identityNumber: BigInt(1),
+    });
+    const flow = new ConfirmAccessMethodFlow();
+
+    await expect(flow.enterRegistrationMode()).rejects.toThrow(
+      "Registration ended before a new device joined",
+    );
+  });
+
+  it("stops without failing when the registration is cancelled", async () => {
+    authStore.set({
+      actor: makeClosedRegistrationActor(),
+      identityNumber: BigInt(1),
+    });
+    const flow = new ConfirmAccessMethodFlow();
+
+    const registration = flow.enterRegistrationMode();
+    await flow.cancelRegistration();
+
+    await expect(registration).resolves.toBeUndefined();
   });
 });

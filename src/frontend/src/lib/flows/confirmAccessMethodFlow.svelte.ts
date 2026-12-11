@@ -11,6 +11,7 @@ export class ConfirmAccessMethodFlow {
   >("continueOnNewDevice");
   #newDeviceLink = $state<URL>();
   #sessionExpiration = $state<bigint>();
+  #abortController = new AbortController();
 
   get view() {
     return this.#view;
@@ -43,16 +44,18 @@ export class ConfirmAccessMethodFlow {
         const info = await actor
           .identity_info(identityNumber)
           .then(throwCanisterError);
-        // Exit if registration window was closed
+        if (this.#abortController.signal.aborted) {
+          return;
+        }
         if (info.authn_method_registration[0] === undefined) {
-          break;
+          throw new Error("Registration ended before a new device joined");
         }
         // Show confirmation code view if we got a pending session
         if (info.authn_method_registration[0]?.session[0] !== undefined) {
           this.#sessionExpiration =
             info.authn_method_registration[0].expiration;
           this.#view = "enterConfirmationCode";
-          break;
+          return;
         }
         // Wait before retrying
         await waitFor(POLL_INTERVAL_MS);
@@ -81,8 +84,12 @@ export class ConfirmAccessMethodFlow {
       const info = await actor
         .identity_info(identityNumber)
         .then(throwCanisterError);
+      if (this.#abortController.signal.aborted) {
+        return;
+      }
       // The registration window closes when the new device adds its passkey,
-      // and also when it is ended without one.
+      // and also when it is ended without one, as removing or replacing an
+      // access method does.
       if (info.authn_method_registration[0] === undefined) {
         const isAuthnMethodAdded = info.authn_methods.some(
           (authnMethod) =>
@@ -90,7 +97,13 @@ export class ConfirmAccessMethodFlow {
               authnMethodEqual(existingAuthnMethod, authnMethod),
             ),
         );
-        if (!isAuthnMethodAdded) {
+        const isEveryExistingAuthnMethodKept = existingAuthnMethods.every(
+          (existingAuthnMethod) =>
+            info.authn_methods.some((authnMethod) =>
+              authnMethodEqual(existingAuthnMethod, authnMethod),
+            ),
+        );
+        if (!isAuthnMethodAdded || !isEveryExistingAuthnMethodKept) {
           throw new Error("Registration ended without adding a passkey");
         }
         return;
@@ -99,6 +112,12 @@ export class ConfirmAccessMethodFlow {
       await waitFor(POLL_INTERVAL_MS);
     }
     throw new Error("Registration not completed within time window");
+  };
+
+  /** Stops polling without reporting the closed registration, then exits registration mode. */
+  cancelRegistration = async (): Promise<void> => {
+    this.#abortController.abort();
+    await this.exitRegistrationMode();
   };
 
   exitRegistrationMode = async (): Promise<void> => {

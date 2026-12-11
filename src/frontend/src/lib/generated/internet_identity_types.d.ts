@@ -3306,7 +3306,8 @@ export interface _SERVICE {
   >,
   /**
    * Exits the authentication method registration mode for the identity.
-   * Requires authentication.
+   * Requires authentication, or, to add an authentication method, the session confirmed in
+   * registration mode. An authentication method without a confirmed session fails with RegistrationModeOff.
    */
   'authn_method_registration_mode_exit' : ActorMethod<
     [IdentityNumber, [] | [AuthnMethodData]],

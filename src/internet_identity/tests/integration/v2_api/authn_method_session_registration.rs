@@ -881,3 +881,58 @@ fn should_end_registration_mode_when_an_authn_method_is_replaced() -> Result<(),
         &new_authn_method,
     )
 }
+
+#[test]
+fn should_refuse_an_authn_method_from_an_authorized_session_after_registration_mode_ended(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_ii_with_archive(&env, None, None);
+    let [confirming_authn_method, remaining_authn_method, new_authn_method] =
+        array::from_fn(|i| sample_webauthn_authn_method(i.try_into().unwrap()));
+    let identity_number = create_identity_with_authn_methods(
+        &env,
+        canister_id,
+        &[
+            confirming_authn_method.clone(),
+            remaining_authn_method.clone(),
+        ],
+    );
+    // The session is also an authn method of the identity, so it stays authorized on its own.
+    let session = remaining_authn_method.principal();
+    confirm_session(
+        &env,
+        canister_id,
+        identity_number,
+        &confirming_authn_method,
+        session,
+    )?;
+
+    api_v2::authn_method_remove(
+        &env,
+        canister_id,
+        remaining_authn_method.principal(),
+        identity_number,
+        &confirming_authn_method.public_key(),
+    )?
+    .expect("authn_method_remove failed");
+
+    let result = api_v2::authn_method_registration_mode_exit(
+        &env,
+        canister_id,
+        session,
+        identity_number,
+        Some(new_authn_method.clone()),
+    )?;
+    assert_eq!(
+        result,
+        Err(AuthnMethodRegistrationModeExitError::RegistrationModeOff)
+    );
+
+    let identity_info = api_v2::identity_info(&env, canister_id, session, identity_number)?
+        .expect("identity_info failed");
+    assert!(!identity_info
+        .authn_methods
+        .into_iter()
+        .any(|data| data.authn_method == new_authn_method.authn_method));
+    Ok(())
+}

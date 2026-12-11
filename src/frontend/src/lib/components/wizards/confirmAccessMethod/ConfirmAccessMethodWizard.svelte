@@ -56,7 +56,7 @@
 
   onMount(() => {
     void handleEnterRegistrationMode();
-    return () => void confirmAccessMethodFlow.exitRegistrationMode();
+    return () => void confirmAccessMethodFlow.cancelRegistration();
   });
 </script>
 

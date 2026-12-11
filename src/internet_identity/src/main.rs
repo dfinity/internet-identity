@@ -2621,46 +2621,68 @@ mod v2_api {
         identity_number: IdentityNumber,
         authn_method: Option<AuthnMethodData>,
     ) -> Result<(), AuthnMethodRegistrationModeExitError> {
-        if let (Some(authn_method), Some(confirmed_session)) = (
-            authn_method,
-            tentative_device_registration::get_confirmed_session(identity_number),
-        ) {
-            // Verify that caller matches confirmed session
-            if confirmed_session != caller() {
-                return Err(AuthnMethodRegistrationModeExitError::Unauthorized(caller()));
+        let confirmed_session =
+            tentative_device_registration::get_confirmed_session(identity_number);
+        match (authn_method, confirmed_session) {
+            (Some(authn_method), Some(confirmed_session)) => {
+                add_authn_method_of_confirmed_session(
+                    identity_number,
+                    authn_method,
+                    confirmed_session,
+                )?;
             }
-            // Map authn method to device
-            let device_data = DeviceWithUsage::try_from(authn_method.clone())
-                .map(DeviceData::from)
-                .map_err(|err| {
-                    AuthnMethodRegistrationModeExitError::InvalidMetadata(err.to_string())
-                })?;
-
-            anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey).map_err(
-                |_| AuthnMethodRegistrationModeExitError::PasskeyWithThisPublicKeyIsAlreadyUsed,
-            )?;
-
-            // Add device to anchor with bookkeeping
-            let mut anchor = state::anchor(identity_number);
-            let operation = anchor_management::add_device(&mut anchor, device_data.clone());
-            state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
-                AuthnMethodRegistrationModeExitError::InternalCanisterError(err.to_string())
-            })?;
-            anchor_management::post_operation_bookkeeping(identity_number, operation);
-            // Add temp key for device as a workaround for WebAuthn needing two users interactions:
-            // one for "create" and one for "sign". So instead we only "create" and instead
-            // authenticate with a temporary key for their first visit from their new device.
-            state::with_temp_keys_mut(|temp_keys| {
-                temp_keys.add_temp_key(&device_data.pubkey, identity_number, confirmed_session);
-            });
-        } else {
-            // Else if there's no confirmed session, verify that caller is authenticated
-            check_authz_and_record_activity(identity_number)
-                .map_err(AuthnMethodRegistrationModeExitError::from)?;
+            // Without a confirmed session there is no registration to add the method to.
+            (Some(_), None) => {
+                check_authz_and_record_activity(identity_number)
+                    .map_err(AuthnMethodRegistrationModeExitError::from)?;
+                return Err(AuthnMethodRegistrationModeExitError::RegistrationModeOff);
+            }
+            (None, _) => {
+                check_authz_and_record_activity(identity_number)
+                    .map_err(AuthnMethodRegistrationModeExitError::from)?;
+            }
         }
 
         // Exit registration mode and return
         tentative_device_registration::exit_device_registration_mode(identity_number);
+        Ok(())
+    }
+
+    /// Adds `authn_method` to `identity_number` on behalf of `confirmed_session`, the session
+    /// confirmed in the registration of `identity_number`, which must be the caller.
+    fn add_authn_method_of_confirmed_session(
+        identity_number: IdentityNumber,
+        authn_method: AuthnMethodData,
+        confirmed_session: Principal,
+    ) -> Result<(), AuthnMethodRegistrationModeExitError> {
+        // Verify that caller matches confirmed session
+        if confirmed_session != caller() {
+            return Err(AuthnMethodRegistrationModeExitError::Unauthorized(caller()));
+        }
+        // Map authn method to device
+        let device_data = DeviceWithUsage::try_from(authn_method)
+            .map(DeviceData::from)
+            .map_err(|err| {
+                AuthnMethodRegistrationModeExitError::InvalidMetadata(err.to_string())
+            })?;
+
+        anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey).map_err(|_| {
+            AuthnMethodRegistrationModeExitError::PasskeyWithThisPublicKeyIsAlreadyUsed
+        })?;
+
+        // Add device to anchor with bookkeeping
+        let mut anchor = state::anchor(identity_number);
+        let operation = anchor_management::add_device(&mut anchor, device_data.clone());
+        state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
+            AuthnMethodRegistrationModeExitError::InternalCanisterError(err.to_string())
+        })?;
+        anchor_management::post_operation_bookkeeping(identity_number, operation);
+        // Add temp key for device as a workaround for WebAuthn needing two users interactions:
+        // one for "create" and one for "sign". So instead we only "create" and instead
+        // authenticate with a temporary key for their first visit from their new device.
+        state::with_temp_keys_mut(|temp_keys| {
+            temp_keys.add_temp_key(&device_data.pubkey, identity_number, confirmed_session);
+        });
         Ok(())
     }
 
