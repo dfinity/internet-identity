@@ -3567,11 +3567,15 @@ mod sso_gating {
         Ok(())
     }
 
-    /// A bundle the previous release issued under a gateway spelling still carries
-    /// its SSO session across an upgrade when asked for under that spelling.
+    /// A bundle the previous release issued under a gateway spelling other than
+    /// the canonical `ic0.app` certifies no `sso:<domain>` attributes after the
+    /// upgrade, under any spelling. The previous release gated each spelling on
+    /// its own, so with only `ic0.app` listed, a sign-in at `icp0.io` used the
+    /// org's II client, and its bundle must not stand in for the gated app.
     #[test]
-    fn a_bundle_issued_before_an_upgrade_keeps_its_sso_session_under_its_spelling(
+    fn a_bundle_issued_before_an_upgrade_under_another_gateway_spelling_gets_no_sso_session(
     ) -> Result<(), RejectResponse> {
+        const IC0_ORIGIN: &str = "https://payroll.ic0.app";
         const ICP0_ORIGIN: &str = "https://payroll.icp0.io";
         let env = env();
         let canister_id = install_ii_canister_with_arg_and_cycles(
@@ -3584,37 +3588,41 @@ mod sso_gating {
             10_000_000_000_000,
         );
         let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
-        let app_clients = format!(r#"{{"{ICP0_ORIGIN}":"{PER_APP_CLIENT}"}}"#);
+        let app_clients = format!(r#"{{"{IC0_ORIGIN}":"{PER_APP_CLIENT}"}}"#);
         let responses = responses(well_known(&app_clients, false, "sub"), jwks);
         let identity_number =
             register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
-        let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
         let prepared =
-            sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, ICP0_ORIGIN)
-                .expect("the per-app token signs in on the previous release");
-        let request_attributes = || {
+            sso_prepare_delegation_at(&env, canister_id, &responses, &ii_client_jwt, ICP0_ORIGIN)
+                .expect("the previous release signs in at icp0.io with the II-client token");
+        let request_attributes = |origin: &str| {
             api::prepare_icrc3_attributes_with_bundle(
                 &env,
                 canister_id,
                 Principal::self_authenticating(prepared.user_key.as_ref()),
-                sso_attr_request(identity_number, ICP0_ORIGIN),
+                sso_attr_request(identity_number, origin),
                 prepared.sso_attr_bundle.as_ref(),
                 canister_id,
             )
         };
-        let attributes_before_upgrade = request_attributes()?;
+        let attributes_before_upgrade = request_attributes(ICP0_ORIGIN)?;
         assert!(
             attributes_before_upgrade.is_ok(),
-            "the previous release certifies sso:<domain> attributes, got {attributes_before_upgrade:?}"
+            "the previous release certifies sso:<domain> attributes at icp0.io, got {attributes_before_upgrade:?}"
         );
 
         upgrade_ii_canister(&env, canister_id, II_WASM.clone());
 
-        let attributes_after_upgrade = request_attributes()?;
-        assert!(
-            attributes_after_upgrade.is_ok(),
-            "the bundle must still certify sso:<domain> attributes, got {attributes_after_upgrade:?}"
-        );
+        for origin in GATEWAY_ORIGIN_SPELLINGS {
+            let attributes_after_upgrade = request_attributes(origin)?;
+            assert!(
+                matches!(
+                    attributes_after_upgrade,
+                    Err(PrepareIcrc3AttributeError::AttributeMismatch { .. })
+                ),
+                "{origin}: the bundle must certify no sso:<domain> attributes, got {attributes_after_upgrade:?}"
+            );
+        }
         Ok(())
     }
 
