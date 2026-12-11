@@ -2043,6 +2043,12 @@ impl Anchor {
             return Err(AnchorError::OpenIdCredentialAlreadyRegistered);
         }
 
+        if let Some(sso_domain) = openid_credential.sso_domain.as_ref() {
+            if self.has_sso_credential_for_domain(sso_domain) {
+                return Err(AnchorError::SsoDomainAlreadyLinked);
+            }
+        }
+
         let num_credentials = self.openid_credentials().len();
         if num_credentials >= MAX_LINKED_CREDENTIALS {
             return Err(AnchorError::TooManyOpenIdCredentials {
@@ -2053,6 +2059,15 @@ impl Anchor {
 
         self.openid_credentials.push(openid_credential);
         Ok(())
+    }
+
+    /// Whether one of this anchor's OpenID credentials was verified through
+    /// the SSO discovery domain `sso_domain`. An `sso:<domain>` attribute is
+    /// read from that domain's credential, so an anchor links at most one.
+    fn has_sso_credential_for_domain(&self, sso_domain: &Domain) -> bool {
+        self.openid_credentials
+            .iter()
+            .any(|credential| credential.sso_domain.as_ref() == Some(sso_domain))
     }
 
     pub fn remove_openid_credential(
@@ -2461,6 +2476,7 @@ pub enum AnchorError {
     OpenIdCredentialAlreadyRegistered,
     OpenIdCredentialNotFound,
     OpenIdCredentialSsoDomainMismatch,
+    SsoDomainAlreadyLinked,
     ReservedMetadataKey {
         key: String,
     },
@@ -2509,6 +2525,7 @@ impl fmt::Display for AnchorError {
             AnchorError::OpenIdCredentialAlreadyRegistered => write!(f, "OpenID credential has already been registered on this or another anchor."),
             AnchorError::OpenIdCredentialNotFound => write!(f, "OpenID credential not found."),
             AnchorError::OpenIdCredentialSsoDomainMismatch => write!(f, "OpenID credential is stored for a different SSO discovery domain."),
+            AnchorError::SsoDomainAlreadyLinked => write!(f, "An OpenID credential for this SSO discovery domain is already linked to this anchor."),
             AnchorError::NameTooLong {limit} => write!(f, "Name is too long. Maximum length of name is {limit}."),
             AnchorError::TooManyOpenIdCredentials { limit, num_credentials } => write!(f, "Too many OpenID credentials. Maximum number of OpenID credentials is {limit}. Current number of OpenID credentials is {num_credentials}."),
         }

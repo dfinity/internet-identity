@@ -3179,3 +3179,224 @@ mod sso_gating {
         Ok(())
     }
 }
+
+/// Test time for the synthetic SSO JWTs, around 2027-01-15T00:00:00Z.
+const SSO_ACCOUNT_TEST_TIME_MILLIS: u64 = 1_800_000_000_000;
+
+/// The `sub` of the SSO account linked first in the per-domain tests.
+const FIRST_SSO_SUB: &str = "first-sso-account";
+
+/// The `sub` of another account at the same SSO provider.
+const SECOND_SSO_SUB: &str = "second-sso-account";
+
+/// A synthetic SSO JWT for `sub` with audience `client_id`, bound to `salt`
+/// and `principal` and issued at `now_millis`, plus the discovery and JWKS
+/// responses on `domain` that verify it, with `domain` publishing `client_id`.
+fn sso_account_jwt(
+    sub: &str,
+    salt: &[u8; 32],
+    principal: &Principal,
+    domain: &str,
+    client_id: &str,
+    now_millis: u64,
+) -> (String, Vec<(String, String)>) {
+    let iat_secs = now_millis / 1_000 - 300;
+    let (jwt, jwks_json) =
+        crate::attributes::build_fake_google_jwt_and_jwks(crate::attributes::FakeJwtInput {
+            salt,
+            principal,
+            issuer: "https://accounts.google.com",
+            aud: client_id,
+            sub,
+            email: &format!("{sub}@{domain}"),
+            name: sub,
+            email_verified: true,
+            iat_secs,
+            exp_secs: iat_secs + 3_600,
+            extra_claims: &[],
+        });
+    let mut responses = sso_responses_with_hop1(client_id, "Example");
+    responses[0].0 = format!("https://{domain}/.well-known/ii-openid-configuration");
+    responses[2].1 = jwks_json;
+    (jwt, responses)
+}
+
+/// An identity on a fresh SSO canister, with the clock at the synthetic JWTs'
+/// issue time.
+struct SsoTestIdentity {
+    env: PocketIc,
+    canister_id: Principal,
+    principal: Principal,
+    identity_number: u64,
+    salt: [u8; 32],
+}
+
+impl SsoTestIdentity {
+    fn new() -> Self {
+        let env = env();
+        let canister_id = setup_sso_canister(&env);
+        let (_jwt, salt, _claims, _test_time, principal, authn_method) = openid_google_test_data();
+        let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
+        sync_time(&env, SSO_ACCOUNT_TEST_TIME_MILLIS);
+        Self {
+            env,
+            canister_id,
+            principal,
+            identity_number,
+            salt,
+        }
+    }
+
+    /// Links the SSO account `sub` through the discovery domain `domain`,
+    /// which publishes `client_id`, with a JWT issued at the current time.
+    fn add_sso_account(
+        &self,
+        sub: &str,
+        domain: &str,
+        client_id: &str,
+    ) -> Result<(), OpenIdCredentialAddError> {
+        let now_millis = time(&self.env) / 1_000_000;
+        let (jwt, responses) = sso_account_jwt(
+            sub,
+            &self.salt,
+            &self.principal,
+            domain,
+            client_id,
+            now_millis,
+        );
+        drive_sso_until_ready(&self.env, &responses, || {
+            api::openid_credential_add_with_discovery(
+                &self.env,
+                self.canister_id,
+                self.principal,
+                self.identity_number,
+                &jwt,
+                &self.salt,
+                Some(domain),
+            )
+            .expect("openid_credential_add call failed")
+        })
+    }
+
+    /// The `(sub, sso_domain)` of every OpenID credential on the identity.
+    fn linked_accounts(&self) -> Vec<(String, Option<String>)> {
+        api::get_anchor_info(
+            &self.env,
+            self.canister_id,
+            self.principal,
+            self.identity_number,
+        )
+        .expect("get_anchor_info call failed")
+        .openid_credentials
+        .expect("Could not fetch credentials!")
+        .into_iter()
+        .map(|credential| (credential.sub, credential.sso_domain))
+        .collect()
+    }
+}
+
+/// An identity links at most one account per SSO discovery domain: a second
+/// account at the same domain is refused and the first one is kept.
+#[test]
+fn sso_credential_add_refuses_second_account_on_same_domain() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
+
+    assert!(
+        matches!(
+            &result,
+            Err(OpenIdCredentialAddError::InternalCanisterError(message))
+                if message.contains("already linked")
+        ),
+        "expected the second account on {SSO_DOMAIN} to be refused, got {result:?}"
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
+
+/// The client ID a discovery domain publishes once it moves its sign-in to
+/// another app registration at its identity provider.
+const CHANGED_SSO_CLIENT_ID: &str = "changed-sso-client.apps.googleusercontent.com";
+
+/// How far to move the clock so the canister holds no cached discovery or JWKS
+/// result for a domain: past discovery freshness (1 hour) plus its stale window
+/// (7 days).
+const SSO_CACHE_EXPIRY: Duration = Duration::from_secs(8 * 24 * 60 * 60);
+
+/// The one-account-per-domain rule follows the domain, not the provider
+/// configuration: after the domain publishes another client ID, an account
+/// verified under that client ID is still refused while the first is linked.
+#[test]
+fn sso_credential_add_refuses_second_account_after_domain_changes_client_id() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+    identity.env.advance_time(SSO_CACHE_EXPIRY);
+
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, CHANGED_SSO_CLIENT_ID);
+
+    assert!(
+        matches!(
+            &result,
+            Err(OpenIdCredentialAddError::InternalCanisterError(message))
+                if message.contains("already linked")
+        ),
+        "expected the account under {CHANGED_SSO_CLIENT_ID} on {SSO_DOMAIN} to be refused, got {result:?}"
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
+
+/// Accounts at different SSO discovery domains link side by side.
+#[test]
+fn sso_credential_add_accepts_second_account_on_other_domain() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    identity
+        .add_sso_account(SECOND_SSO_SUB, OTHER_SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("SSO account add on another domain failed");
+
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![
+            (FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string())),
+            (
+                SECOND_SSO_SUB.to_string(),
+                Some(OTHER_SSO_DOMAIN.to_string())
+            ),
+        ]
+    );
+}
+
+/// Adding the SSO account an identity already holds reports it as already
+/// registered and leaves the identity unchanged.
+#[test]
+fn sso_credential_add_of_linked_account_reports_already_registered() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    let result = identity.add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
+
+    assert_eq!(
+        result,
+        Err(OpenIdCredentialAddError::OpenIdCredentialAlreadyRegistered)
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
