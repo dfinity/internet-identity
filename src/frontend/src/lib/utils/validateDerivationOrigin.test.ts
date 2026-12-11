@@ -331,6 +331,186 @@ for (const iiUrl of validIIUrls) {
   });
 }
 
+describe("request origin on a custom domain of a listed canister", () => {
+  const DERIVATION_ORIGIN = `https://${TEST_CANISTER_ID}.icp0.io`;
+  const APP_CANISTER_ID = Principal.fromText("rrkah-fqaaa-aaaaa-aaaaq-cai");
+  const APP_CUSTOM_DOMAIN_ORIGIN = "https://app.example.com";
+  const IC_DOMAINS_URL = `https://${APP_CANISTER_ID}.icp0.io/.well-known/ic-domains`;
+
+  /** Resolves the derivation origin to `TEST_CANISTER_ID` and every other origin
+   *  through `resolveRequestOrigin`. */
+  const resolverFor = (
+    resolveRequestOrigin: (
+      origin: string,
+    ) => Promise<{ ok: Principal } | "not_found">,
+  ) =>
+    vi.fn(({ origin }: { origin: string }) =>
+      origin === DERIVATION_ORIGIN
+        ? Promise.resolve({ ok: TEST_CANISTER_ID })
+        : resolveRequestOrigin(origin),
+    );
+
+  const setupFetch = ([firstResponse, ...laterResponses]: Response[]) => {
+    const fetchMock = setupMocks({
+      iiUrl: "https://id.ai",
+      response: firstResponse,
+    });
+    for (const response of laterResponses) {
+      fetchMock.mockReturnValueOnce(Promise.resolve(response));
+    }
+    return fetchMock;
+  };
+
+  test("should accept a listed request origin without resolving its canister", async () => {
+    const fetchMock = setupFetch([
+      Response.json({ alternativeOrigins: [APP_CUSTOM_DOMAIN_ORIGIN] }),
+    ]);
+    const resolveCanisterId = resolverFor(() =>
+      Promise.reject("should not be reached for a listed origin"),
+    );
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: APP_CUSTOM_DOMAIN_ORIGIN,
+      derivationOrigin: DERIVATION_ORIGIN,
+      resolveCanisterId,
+    });
+
+    expect(result).toEqual({ result: "valid" });
+    expect(resolveCanisterId).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("should accept a custom domain whose canister is listed and claims the domain", async () => {
+    const fetchMock = setupFetch([
+      Response.json({
+        alternativeOrigins: [`https://${APP_CANISTER_ID}.icp0.io`],
+      }),
+      new Response("other.example.com\napp.example.com\n"),
+    ]);
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: APP_CUSTOM_DOMAIN_ORIGIN,
+      derivationOrigin: DERIVATION_ORIGIN,
+      resolveCanisterId: resolverFor(() =>
+        Promise.resolve({ ok: APP_CANISTER_ID }),
+      ),
+    });
+
+    expect(result).toEqual({ result: "valid" });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      IC_DOMAINS_URL,
+      expect.objectContaining({ redirect: "error", credentials: "omit" }),
+    );
+  });
+
+  test("should not accept a custom domain whose canister is not listed", async () => {
+    const fetchMock = setupFetch([
+      Response.json({ alternativeOrigins: ["https://other.example.com"] }),
+    ]);
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: APP_CUSTOM_DOMAIN_ORIGIN,
+      derivationOrigin: DERIVATION_ORIGIN,
+      resolveCanisterId: resolverFor(() =>
+        Promise.resolve({ ok: APP_CANISTER_ID }),
+      ),
+    });
+
+    expect(result).toEqual({
+      result: "invalid",
+      message: expect.stringContaining(
+        `"${APP_CUSTOM_DOMAIN_ORIGIN}" is not listed`,
+      ),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("should not accept a custom domain whose canister cannot be resolved", async () => {
+    setupFetch([
+      Response.json({
+        alternativeOrigins: [`https://${APP_CANISTER_ID}.icp0.io`],
+      }),
+    ]);
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: APP_CUSTOM_DOMAIN_ORIGIN,
+      derivationOrigin: DERIVATION_ORIGIN,
+      resolveCanisterId: resolverFor(() => Promise.resolve("not_found")),
+    });
+
+    expect(result).toEqual({
+      result: "invalid",
+      message: expect.stringContaining(
+        `"${APP_CUSTOM_DOMAIN_ORIGIN}" is not listed`,
+      ),
+    });
+  });
+
+  test("should not accept a domain that names a listed canister the canister does not claim", async () => {
+    // Any server can answer that it is served by a listed canister; only the
+    // canister's own certified ic-domains can confirm it.
+    const spoofingOrigins = [
+      "https://evil.example.com",
+      "https://app.example.com.evil.com",
+      "https://evil-app.example.com",
+    ];
+
+    for (const requestOrigin of spoofingOrigins) {
+      setupFetch([
+        Response.json({
+          alternativeOrigins: [`https://${APP_CANISTER_ID}.icp0.io`],
+        }),
+        new Response("app.example.com\n"),
+      ]);
+
+      const result = await validateDerivationOrigin({
+        requestOrigin,
+        derivationOrigin: DERIVATION_ORIGIN,
+        resolveCanisterId: resolverFor(() =>
+          Promise.resolve({ ok: APP_CANISTER_ID }),
+        ),
+      });
+
+      expect(result.result, requestOrigin).toBe("invalid");
+    }
+  });
+
+  test("should not accept a custom domain whose canister has no ic-domains", async () => {
+    setupFetch([
+      Response.json({
+        alternativeOrigins: [`https://${APP_CANISTER_ID}.icp0.io`],
+      }),
+      new Response(undefined, { status: 404 }),
+    ]);
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: APP_CUSTOM_DOMAIN_ORIGIN,
+      derivationOrigin: DERIVATION_ORIGIN,
+      resolveCanisterId: resolverFor(() =>
+        Promise.resolve({ ok: APP_CANISTER_ID }),
+      ),
+    });
+
+    expect(result.result).toBe("invalid");
+  });
+
+  test("should not accept the raw domain of a listed canister", async () => {
+    setupFetch([
+      Response.json({
+        alternativeOrigins: [`https://${APP_CANISTER_ID}.icp0.io`],
+      }),
+      new Response("app.example.com\n"),
+    ]);
+
+    const result = await validateDerivationOrigin({
+      requestOrigin: `https://${APP_CANISTER_ID}.raw.icp0.io`,
+      derivationOrigin: DERIVATION_ORIGIN,
+    });
+
+    expect(result.result).toBe("invalid");
+  });
+});
+
 const setupMocks = ({
   iiUrl,
   response,
