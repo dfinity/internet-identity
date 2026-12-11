@@ -115,11 +115,18 @@ const PAIR_LINK_PATH = "/pair";
 const REGISTRATION_ID_SEARCH_PARAM = "activate";
 
 /**
+ * Search parameter `/login?next=<path>` carries the page to return to after signing in, which
+ * can be `/manage/access?activate=<registration id>`.
+ */
+const RETURN_PATH_SEARCH_PARAM = "next";
+
+/**
  * The tracker reports `location.href` unless told otherwise, fragment included. Plausible
  * reads the fragment only in hash mode, and the fragments of the notification app and of
  * the same-device link page are never a route: each holds a private one-shot link key. The
  * fragments of both pairing link pages and the `activate` search parameter hold a registration
- * id, which claims a pending device pairing, so none of them is reported in either mode.
+ * id, which claims a pending device pairing, so none of them is reported in either mode, and
+ * neither is the `next` search parameter, which can carry that search parameter.
  */
 const reportedUrl = (href: string): string => {
   const url = new URL(href);
@@ -134,6 +141,9 @@ const reportedUrl = (href: string): string => {
   }
   if (url.searchParams.has(REGISTRATION_ID_SEARCH_PARAM)) {
     url.searchParams.delete(REGISTRATION_ID_SEARCH_PARAM);
+  }
+  if (url.searchParams.has(RETURN_PATH_SEARCH_PARAM)) {
+    url.searchParams.delete(RETURN_PATH_SEARCH_PARAM);
   }
   return url.toString();
 };

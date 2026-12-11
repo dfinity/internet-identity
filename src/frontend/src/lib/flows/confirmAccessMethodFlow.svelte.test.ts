@@ -131,7 +131,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
-    await expect(flow.confirmDevice("123456")).resolves.toBeUndefined();
+    await expect(flow.confirmDevice("123456")).resolves.toBe("confirmed");
   });
 
   it("fails when the registration closed without adding a passkey", async () => {
@@ -145,6 +145,20 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     await expect(flow.confirmDevice("123456")).rejects.toThrow(
       "Registration ended without adding a passkey",
     );
+  });
+
+  it("reports cancellation, not confirmation, when cancelled while waiting", async () => {
+    authStore.set({
+      actor: makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]),
+      identityNumber: BigInt(1),
+    });
+    const flow = new ConfirmAccessMethodFlow();
+    await flow.enterRegistrationMode();
+
+    const confirmation = flow.confirmDevice("123456");
+    await flow.cancelRegistration();
+
+    await expect(confirmation).resolves.toBe("cancelled");
   });
 
   it("fails when the registration closed because another passkey was replaced", async () => {

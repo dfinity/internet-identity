@@ -67,7 +67,10 @@ export class ConfirmAccessMethodFlow {
     }
   };
 
-  confirmDevice = async (confirmationCode: string): Promise<void> => {
+  /** Resolves to `"cancelled"` when `cancelRegistration` stopped it before the registration closed. */
+  confirmDevice = async (
+    confirmationCode: string,
+  ): Promise<"confirmed" | "cancelled"> => {
     const { actor, identityNumber } = get(authenticatedStore);
     const { authn_methods: existingAuthnMethods } = await actor
       .identity_info(identityNumber)
@@ -85,7 +88,7 @@ export class ConfirmAccessMethodFlow {
         .identity_info(identityNumber)
         .then(throwCanisterError);
       if (this.#abortController.signal.aborted) {
-        return;
+        return "cancelled";
       }
       // The registration window closes when the new device adds its passkey,
       // and also when it is ended without one, as removing or replacing an
@@ -106,7 +109,7 @@ export class ConfirmAccessMethodFlow {
         if (!isAuthnMethodAdded || !isEveryExistingAuthnMethodKept) {
           throw new Error("Registration ended without adding a passkey");
         }
-        return;
+        return "confirmed";
       }
       // Wait before retrying
       await waitFor(POLL_INTERVAL_MS);

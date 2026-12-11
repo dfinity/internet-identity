@@ -40,8 +40,11 @@
   };
   const handleConfirmDevice = async (confirmationCode: string) => {
     try {
-      await confirmAccessMethodFlow.confirmDevice(confirmationCode);
-      onConfirm();
+      const outcome =
+        await confirmAccessMethodFlow.confirmDevice(confirmationCode);
+      if (outcome === "confirmed") {
+        onConfirm();
+      }
     } catch (error) {
       if (
         isCanisterError<AuthnMethodConfirmationError>(error) &&

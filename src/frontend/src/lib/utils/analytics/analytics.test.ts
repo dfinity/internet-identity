@@ -168,4 +168,26 @@ describe("reported url", () => {
       });
     },
   );
+
+  it.each([
+    ["path mode", []],
+    ["hash mode", [true]],
+  ])(
+    "never reports the next search parameter, which can carry a registration id, in %s",
+    (_mode, hash_mode) => {
+      window.history.replaceState(
+        null,
+        "",
+        "/login?next=%2Fmanage%2Faccess%3Factivate%3DAb3dE&tab=passkeys",
+      );
+      initAnalytics({
+        Plausible: { ...ENABLED_CONFIG.Plausible, hash_mode },
+      } as unknown as AnalyticsConfig);
+      analytics.pageView();
+
+      expect(trackPageview).toHaveBeenCalledWith({
+        url: `${window.location.origin}/login?tab=passkeys`,
+      });
+    },
+  );
 });
