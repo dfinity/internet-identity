@@ -365,6 +365,7 @@ fn resolve_recipient(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admission_queue::PassDecision;
     use crate::notifications::delivery_metrics;
     use crate::notifications::webpush::fixtures::{anchor, setup, subscribe};
     use crate::notifications::write_notifications_decision;
@@ -439,14 +440,14 @@ mod tests {
     }
 
     fn queued(now_ns: Timestamp) -> Vec<PendingNotification> {
+        let mut queued_items = Vec::new();
         state::notification_backlog_mut(now_ns, |backlog| {
-            backlog.take_batch(usize::MAX, now_ns, |batch| {
-                Ok::<_, std::convert::Infallible>(
-                    batch.iter().map(|taken| taken.entry.item.clone()).collect(),
-                )
+            backlog.take_pass(usize::MAX, now_ns, |offered| {
+                queued_items.push(offered.entry.item.clone());
+                PassDecision::Take
             })
-        })
-        .unwrap_or_default()
+        });
+        queued_items
     }
 
     fn rejected(recipient: &Recipient, id: u64, reason: NotAcceptedReason) -> NotAccepted {
