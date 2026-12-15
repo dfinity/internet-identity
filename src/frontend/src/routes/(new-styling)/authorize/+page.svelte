@@ -6,6 +6,7 @@
   import { authorizedStore } from "$lib/stores/authorization.store";
   import { isAuthenticatedStore } from "$lib/stores/authentication.store";
   import {
+    channelErrorStore,
     channelStore,
     establishedChannelStore,
   } from "$lib/stores/channelStore";
@@ -341,7 +342,8 @@
       derivationOrigin,
     });
     if (resolution.result === "invalid") {
-      throw new Error(resolution.message);
+      channelErrorStore.set("unverified-origin");
+      return;
     }
     const result = await discoverSsoConfig(
       domain,

@@ -195,13 +195,18 @@ type CappedFetch =
  * body under `maxBytes` (rejected up front when `Content-Length` declares an
  * oversize response, enforced while streaming otherwise). Fails on a non-200
  * status or when the cap is exceeded; network errors propagate to the caller.
- * The request and the body read together are aborted after `timeoutMillis`.
+ * The request and the body read together are aborted after `timeoutMillis`,
+ * and `cache` is the request's HTTP cache mode, the browser's default when
+ * unset.
  */
 export const fetchCapped = async (
   url: URL,
   accept: string,
   maxBytes: number,
-  timeoutMillis: number = APP_METADATA_FETCH_TIMEOUT_MILLIS,
+  {
+    timeoutMillis = APP_METADATA_FETCH_TIMEOUT_MILLIS,
+    cache,
+  }: { timeoutMillis?: number; cache?: RequestCache } = {},
 ): Promise<CappedFetch> => {
   // AbortController + setTimeout matches the rest of the FE (e.g.
   // `lib/utils/dnssec/doh.ts`, `lib/utils/ssoDiscovery.ts`); we avoid
@@ -219,6 +224,7 @@ export const fetchCapped = async (
       },
       // do not send cookies or other credentials
       credentials: "omit",
+      cache,
       signal: controller.signal,
     });
     if (response.status !== 200) {

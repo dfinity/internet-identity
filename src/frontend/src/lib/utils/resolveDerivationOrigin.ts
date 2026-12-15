@@ -123,7 +123,12 @@ const fetchDeclaredDerivationOrigin = async (
       new URL(DERIVATION_ORIGIN_PATH, appOrigin),
       "text/plain",
       MAX_DERIVATION_ORIGIN_FILE_BYTES,
-      DERIVATION_ORIGIN_FETCH_TIMEOUT_MILLIS,
+      // Bypasses the HTTP cache, so a changed file takes effect on the next
+      // sign-in whatever cache headers the app serves it with.
+      {
+        timeoutMillis: DERIVATION_ORIGIN_FETCH_TIMEOUT_MILLIS,
+        cache: "no-store",
+      },
     );
     if (!response.ok) {
       return undefined;
