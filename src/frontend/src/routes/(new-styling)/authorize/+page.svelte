@@ -80,6 +80,7 @@
   import SsoNormalLoginRequired from "$lib/components/wizards/auth/views/SsoNormalLoginRequired.svelte";
   import { waitForStore } from "$lib/utils/utils";
   import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+  import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 
   const { data }: PageProps = $props();
 
@@ -333,13 +334,20 @@
   const initiateSso = async (domain: string, derivationOrigin?: string) => {
     // `appOrigin` only selects which client to run against — the server
     // re-validates in the gate, so a wrong value can deny but never bypass.
-    // Remap to canonical (as the delegation path does) so it keys the origin the
-    // gate will.
-    const appOrigin = remapToLegacyDomain(
-      derivationOrigin ??
-        (await waitForStore(channelStore, (ch) => ch?.origin)),
+    // It is resolved as the delegation path resolves it, so it keys the origin
+    // the gate will.
+    const resolution = await resolveDerivationOrigin({
+      requestOrigin: await waitForStore(channelStore, (ch) => ch?.origin),
+      derivationOrigin,
+    });
+    if (resolution.result === "invalid") {
+      throw new Error(resolution.message);
+    }
+    const result = await discoverSsoConfig(
+      domain,
+      undefined,
+      resolution.origin,
     );
-    const result = await discoverSsoConfig(domain, undefined, appOrigin);
     // Stash the SSO discovery domain so `resumeOpenId` knows the returning JWT
     // belongs to a 1-click SSO flow rather than a 1-click OpenID one. The flow
     // type drives which auto-approve allowlist the attribute consent handler
