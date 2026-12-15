@@ -22,8 +22,7 @@ import {
   type BrowserPushState,
 } from "$lib/utils/notifications/notificationState";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
-import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import { remapToLegacyDomain } from "$lib/utils/urlUtils";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import { waitForStore } from "$lib/utils/utils";
 import {
   serializeAuthorizationRequest,
@@ -176,18 +175,16 @@ const answerConsent = async (
   releaseScreen: () => void,
 ): Promise<TurnOutcome> => {
   try {
-    const validation = await validateDerivationOrigin({
+    const resolution = await resolveDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin: params.icrc95DerivationOrigin,
     });
-    if (validation.result === "invalid") {
+    if (resolution.result === "invalid") {
       onError("unverified-origin");
       return "answered";
     }
 
-    const effectiveOrigin = remapToLegacyDomain(
-      params.icrc95DerivationOrigin ?? channel.origin,
-    );
+    const effectiveOrigin = resolution.origin;
 
     const granted = await runConsentCeremony(
       effectiveOrigin,

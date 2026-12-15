@@ -21,8 +21,7 @@ import {
   storeAppSession,
   type AppSessionRecord,
 } from "$lib/stores/app-session.store";
-import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import { remapToLegacyDomain } from "$lib/utils/urlUtils";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import { toPermissionsArg } from "$lib/utils/accessLevel";
 import {
   attributeConsentResultStore,
@@ -237,11 +236,11 @@ export const handleSessionDelegationRequest =
     await serializeSignInRequest(async () => {
       try {
         const params = parsed.data;
-        const validation = await validateDerivationOrigin({
+        const resolution = await resolveDerivationOrigin({
           requestOrigin: channel.origin,
           derivationOrigin: params.icrc95DerivationOrigin,
         });
-        if (validation.result === "invalid") {
+        if (resolution.result === "invalid") {
           if (isSilent) {
             await deny("login_required");
             return;
@@ -250,9 +249,7 @@ export const handleSessionDelegationRequest =
           return;
         }
 
-        const effectiveOrigin = remapToLegacyDomain(
-          params.icrc95DerivationOrigin ?? channel.origin,
-        );
+        const effectiveOrigin = resolution.origin;
 
         const { prompt, hint, resumable } = get(authorizationPromptStore);
         // Silence is something an app asks for. Anything else, an absent `prompt` included,

@@ -9,8 +9,7 @@ import { get } from "svelte/store";
 import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
 import { promiseQueue } from "$lib/utils/promiseQueue";
 import { getDapps } from "$lib/legacy/flows/dappsExplorer/dapps";
-import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import {
   type Authenticated,
   authenticationStore,
@@ -236,20 +235,15 @@ export const handleLegacyAttributes =
     // Confirm `icrc95DerivationOrigin` is an alternate origin the channel's
     // origin is permitted to use — prevents dapp A from certifying
     // attributes under dapp B's origin by claiming B as its derivation.
-    const validationResult = await validateDerivationOrigin({
+    const resolution = await resolveDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
     });
-    if (validationResult.result === "invalid") {
+    if (resolution.result === "invalid") {
       onError("unverified-origin");
       return;
     }
-
-    // Use the request's derivation origin if provided, else channel origin,
-    // remapped to legacy domain for backwards compatibility.
-    const origin = remapToLegacyDomain(
-      paramsResult.data.icrc95DerivationOrigin ?? channel.origin,
-    );
+    const { origin } = resolution;
 
     // Legacy attributes only certify the 1-click OpenID allowlist.
     const oneClickKeys = paramsResult.data.attributes.filter((key) =>
@@ -352,17 +346,15 @@ const resolveConsentPipeline = async (params: {
     const { accountNumberPromise } = authorized;
     const authenticated = await waitForStore(authenticationStore);
 
-    const validationResult = await validateDerivationOrigin({
+    const resolution = await resolveDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin,
     });
-    if (validationResult.result === "invalid") {
+    if (resolution.result === "invalid") {
       onError("unverified-origin");
       return null;
     }
-
-    const unmappedOrigin = derivationOrigin ?? channel.origin;
-    const origin = remapToLegacyDomain(unmappedOrigin);
+    const { origin, unmappedOrigin } = resolution;
 
     // TODO: pass `[requestedKeys]` once the canister silently drops unknown
     // keys. Today it errors on anything it doesn't recognise, which would
@@ -527,18 +519,15 @@ export const handleIcrc3OneClickOpenIdAttributes =
       const { accountNumberPromise } = await waitForStore(authorizedStore);
       const authenticated = await waitForStore(authenticationStore);
 
-      const validationResult = await validateDerivationOrigin({
+      const resolution = await resolveDerivationOrigin({
         requestOrigin: channel.origin,
         derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
       });
-      if (validationResult.result === "invalid") {
+      if (resolution.result === "invalid") {
         onError("unverified-origin");
         return;
       }
-
-      const unmappedOrigin =
-        paramsResult.data.icrc95DerivationOrigin ?? channel.origin;
-      const origin = remapToLegacyDomain(unmappedOrigin);
+      const { origin, unmappedOrigin } = resolution;
 
       // Filter to keys the canister actually has — the user may not have
       // granted every claim in the allowlist (e.g. missing verified_email).
@@ -617,18 +606,15 @@ export const handleIcrc3OneClickSsoAttributes =
       const authenticated = await waitForStore(authenticationStore);
       const { accountNumberPromise } = await waitForStore(authorizedStore);
 
-      const validationResult = await validateDerivationOrigin({
+      const resolution = await resolveDerivationOrigin({
         requestOrigin: channel.origin,
         derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
       });
-      if (validationResult.result === "invalid") {
+      if (resolution.result === "invalid") {
         onError("unverified-origin");
         return;
       }
-
-      const unmappedOrigin =
-        paramsResult.data.icrc95DerivationOrigin ?? channel.origin;
-      const origin = remapToLegacyDomain(unmappedOrigin);
+      const { origin, unmappedOrigin } = resolution;
 
       // Filter to keys the canister actually has — the user may have
       // signed in with a subset of the allowlist (e.g. no email claim).

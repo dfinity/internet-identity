@@ -10,8 +10,7 @@ import {
   authorizedStore,
   type Authorized,
 } from "$lib/stores/authorization.store";
-import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import { DelegationChain } from "@icp-sdk/core/identity";
 import {
   retryFor,
@@ -65,22 +64,17 @@ export const handleDelegationRequest =
       try {
         const params = result.data;
 
-        const validationResult = await validateDerivationOrigin({
+        const resolution = await resolveDerivationOrigin({
           requestOrigin: channel.origin,
           derivationOrigin: params.icrc95DerivationOrigin,
         });
-        if (validationResult.result === "invalid") {
+        if (resolution.result === "invalid") {
           onError("unverified-origin");
           return;
         }
 
-        // Compute effective origin (derivation origin if provided, else
-        // channel origin) and remap *.icp0.io to *.ic0.app for legacy
-        // compatibility. Setting the context triggers the authorization UI
-        // to render.
-        const effectiveOrigin = remapToLegacyDomain(
-          params.icrc95DerivationOrigin ?? channel.origin,
-        );
+        // Setting the context triggers the authorization UI to render.
+        const effectiveOrigin = resolution.origin;
         // Set the effective origin (which makes the sign-in UI render) and the
         // app's requested session duration together, so the sign-in screen
         // always sees the requested duration — the picker's ceiling — from its
