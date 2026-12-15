@@ -2,7 +2,7 @@ import { toPermissionsArg, type AccessLevel } from "$lib/utils/accessLevel";
 import type { Authenticated } from "$lib/stores/authentication.store";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
 import type { DerEncodedPublicKey } from "@icp-sdk/core/agent";
-import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import {
   fromBase64URL,
   retryFor,
@@ -32,13 +32,29 @@ interface CliAuthorizeInput {
   accessLevel: AccessLevel;
 }
 
-const derivationOrigin = (appOrigin: string | undefined): string =>
-  // Remap an app origin on a gateway (*.icp0.io / *.icp.net) to *.ic0.app so
-  // the principal matches the one /authorize derives for the same app. The
-  // generic origin is II's own and is never a gateway domain, so it's left be.
-  appOrigin === undefined
-    ? CLI_GENERIC_DERIVATION_ORIGIN
-    : remapToLegacyDomain(appOrigin);
+/**
+ * The origin the CLI's delegation is derived for: the one /authorize derives
+ * for a sign-in from `appOrigin` that sends no derivation origin, so the CLI
+ * acts as the same account as the app, or {@link CLI_GENERIC_DERIVATION_ORIGIN}
+ * when no app is named.
+ *
+ * @param appOrigin Origin of the app to get an identity for, if any.
+ */
+const resolveCliDerivationOrigin = async (
+  appOrigin: string | undefined,
+): Promise<string> => {
+  if (appOrigin === undefined) {
+    return CLI_GENERIC_DERIVATION_ORIGIN;
+  }
+  const resolution = await resolveDerivationOrigin({
+    requestOrigin: appOrigin,
+    derivationOrigin: undefined,
+  });
+  if (resolution.result === "invalid") {
+    throw new Error(resolution.message);
+  }
+  return resolution.origin;
+};
 
 /**
  * Builds a two-hop delegation chain rooted at the user's identity and ending
@@ -65,7 +81,7 @@ export const cliAuthorize = async ({
   accessLevel,
 }: CliAuthorizeInput): Promise<void> => {
   const { identityNumber, actor } = authenticated;
-  const effectiveOrigin = derivationOrigin(appOrigin);
+  const effectiveOrigin = await resolveCliDerivationOrigin(appOrigin);
   const maxTimeToLiveNanos = BigInt(ttlMinutes) * BigInt(60) * BigInt(1e9);
 
   const ephemeralIdentity = await ECDSAKeyIdentity.generate({

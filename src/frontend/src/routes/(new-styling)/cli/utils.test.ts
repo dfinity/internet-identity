@@ -54,10 +54,15 @@ beforeEach(() => {
   // jsdom does not implement form submission (the flow ends in a top-level
   // form-POST navigation); the canister arguments are what's under test.
   vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+  // No app in these tests serves a derivation origin file.
+  vi.stubGlobal("fetch", () =>
+    Promise.reject(new TypeError("Failed to fetch")),
+  );
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("cliAuthorize access-level wiring", () => {
@@ -103,6 +108,33 @@ describe("cliAuthorize derivation origin", () => {
 
     expect(actor.prepare_account_delegation.mock.calls[0][1]).toBe(
       "http://frontend.local.localhost:8000",
+    );
+  });
+
+  it("derives for the origin the app declares, as /authorize does", async () => {
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url.endsWith("/.well-known/ii-derivation-origin")) {
+        return Promise.resolve(
+          new Response("https://rdmx6-jaaaa-aaaaa-aaadq-cai.icp0.io\n", {
+            status: 200,
+          }),
+        );
+      }
+      if (url.includes("/.well-known/ii-alternative-origins")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ alternativeOrigins: ["https://app.example.com"] }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    const actor = makeActor();
+    await authorize(actor, "full-access", "https://app.example.com");
+
+    expect(actor.prepare_account_delegation.mock.calls[0][1]).toBe(
+      "https://rdmx6-jaaaa-aaaaa-aaadq-cai.ic0.app",
     );
   });
 

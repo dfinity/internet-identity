@@ -85,6 +85,39 @@ describe("resolveDerivationOrigin", () => {
       unmappedOrigin: "https://ryjl3-tyaaa-aaaaa-aaaba-cai.icp.net",
     });
   });
+
+  it("reads the file uncached and gives up on it after 3 seconds", async () => {
+    vi.useFakeTimers();
+    let request: RequestInit | undefined;
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      request = init;
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () =>
+          reject(new DOMException("Aborted", "AbortError")),
+        );
+      });
+    });
+
+    try {
+      const resolution = resolveDerivationOrigin({
+        requestOrigin: "https://qoctq-giaaa-aaaaa-aaaea-cai.icp0.io",
+        derivationOrigin: undefined,
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(request?.cache).toBe("no-store");
+      expect(request?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request?.signal?.aborted).toBe(true);
+
+      await expect(resolution).resolves.toEqual({
+        result: "resolved",
+        origin: "https://qoctq-giaaa-aaaaa-aaaea-cai.ic0.app",
+        unmappedOrigin: "https://qoctq-giaaa-aaaaa-aaaea-cai.icp0.io",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("parseDerivationOriginFile", () => {
