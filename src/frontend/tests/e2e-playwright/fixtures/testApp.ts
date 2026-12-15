@@ -5,6 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { readCanisterId } from "@dfinity/internet-identity-vite-plugins/utils";
+import { DERIVATION_ORIGIN_PATH } from "$lib/utils/resolveDerivationOrigin";
 import {
   II_URL,
   installTestAppClock,
@@ -485,6 +486,27 @@ export class TestApp {
       alternativeOrigins,
       { timeout: 15_000 },
     );
+  }
+
+  /**
+   * Declares `derivationOrigin` as this app's derivation origin, in the file
+   * II reads from the app's origin when a sign-in names none. Served to every
+   * page of the context, with the CORS header II's cross-origin read needs.
+   */
+  async declareDerivationOrigin(
+    derivationOrigin: string,
+    url: string = TEST_APP_URL,
+  ): Promise<void> {
+    await this.page
+      .context()
+      .route(new URL(DERIVATION_ORIGIN_PATH, url).href, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/plain",
+          headers: { "access-control-allow-origin": "*" },
+          body: `${derivationOrigin}\n`,
+        }),
+      );
   }
 }
 

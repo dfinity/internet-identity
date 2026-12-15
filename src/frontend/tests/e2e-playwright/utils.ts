@@ -23,7 +23,6 @@ import borc from "borc";
 import { _SERVICE } from "$lib/generated/internet_identity_types";
 import { idlFactory as internet_identity_idl } from "$lib/generated/internet_identity_idl";
 import { APP_METADATA_PATH } from "$lib/utils/appMetadata";
-import { DERIVATION_ORIGIN_PATH } from "$lib/utils/resolveDerivationOrigin";
 
 const testAppCanisterId = readCanisterId({ canisterName: "test_app" });
 const iiCanisterId = readCanisterId({ canisterName: "internet_identity" });
@@ -343,30 +342,6 @@ export const serveAppMetadata = async (
       contentType: "application/json",
       headers: { "access-control-allow-origin": "*" },
       body: JSON.stringify(metadata),
-    }),
-  );
-};
-
-/**
- * Serves `declaredOrigin` as the derivation origin file
- * (`DERIVATION_ORIGIN_PATH`) of `appOrigin` to every page of `context`, with
- * the CORS header II's cross-origin fetch of it needs.
- * @param context The browser context II's windows open in.
- * @param appOrigin The origin declaring its derivation origin, e.g. `TEST_APP_URL`.
- * @param declaredOrigin The derivation origin the app declares.
- */
-export const serveDerivationOriginFile = async (
-  context: BrowserContext,
-  appOrigin: string,
-  declaredOrigin: string,
-): Promise<void> => {
-  const fileUrl = new URL(DERIVATION_ORIGIN_PATH, appOrigin);
-  await context.route(fileUrl.href, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "text/plain",
-      headers: { "access-control-allow-origin": "*" },
-      body: `${declaredOrigin}\n`,
     }),
   );
 };
