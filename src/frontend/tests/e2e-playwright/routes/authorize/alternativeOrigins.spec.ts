@@ -353,4 +353,46 @@ test("Should derive from the origin an app declares in /.well-known/ii-derivatio
   await declaredAuthPage.waitForEvent("close");
 
   await expect(page.locator("#principal")).toHaveText(sentPrincipal ?? "");
+
+  // An origin the app sends takes precedence over the one it declares.
+  await page.locator("#derivationOrigin").fill(TEST_APP_URL);
+  const overridePagePromise = page.context().waitForEvent("page");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  const overrideAuthPage = await overridePagePromise;
+  await signInWithIdentity(overrideAuthPage, identities[0].identityNumber);
+  await overrideAuthPage
+    .getByRole("button", { name: "Continue", exact: true })
+    .click();
+  await overrideAuthPage.waitForEvent("close");
+
+  await expect(page.locator("#principal")).toHaveText(ownOriginPrincipal ?? "");
+});
+
+test("Should not issue delegation when the declared derivation origin does not list the app", async ({
+  page,
+}) => {
+  await page.goto(TEST_APP_URL);
+  await useLegacyProtocol(page);
+  await page.getByRole("textbox", { name: "Identity Provider" }).fill(II_URL);
+  await page.locator("#hostUrl").fill("https://localhost:5173");
+  await page
+    .locator("#newAlternativeOrigins")
+    .fill('{"alternativeOrigins":[]}');
+  await page.locator("#certified").click();
+  await page.locator("#updateNewAlternativeOrigins").click();
+  await expect(page.locator("#alternativeOrigins")).toHaveText(
+    '{"alternativeOrigins":[]}',
+    { timeout: 10000 },
+  );
+  await serveDerivationOriginFile(
+    page.context(),
+    TEST_APP_URL,
+    TEST_APP_CANONICAL_URL,
+  );
+
+  const pagePromise = page.context().waitForEvent("page");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  const authPage = await pagePromise;
+
+  await expect(authPage.getByText("Unverified origin")).toBeVisible();
 });

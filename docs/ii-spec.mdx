@@ -345,9 +345,8 @@ https://<canister_id>.icp0.io
 
 When a request carries no `derivationOrigin`, Internet Identity reads this file from the origin the request came from and uses the declared origin as if the request had carried it, so the declared origin must list the application in its `/.well-known/ii-alternative-origins` file as described above. A `derivationOrigin` set in the request always takes precedence over the file.
 
-- A missing file (`404`) declares nothing: principals are derived for the origin the request came from.
+- A file that is missing or can't be read, such as a `404`, a network error, a redirect or a response without the CORS header below, declares nothing: principals are derived for the origin the request came from.
 - A file that is not exactly one origin on one line, such as an HTML page an application serves at every path, declares nothing either.
-- Any other failure to read the file, such as a network error, a redirect or another HTTP status, fails the request rather than deriving principals for an origin the application did not declare.
 
 :::note
 In order for Internet Identity to read the path `/.well-known/ii-derivation-origin`, the CORS response header [`Access-Control-Allow-Origin`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin) must be set and allow the Internet Identity origin being used.

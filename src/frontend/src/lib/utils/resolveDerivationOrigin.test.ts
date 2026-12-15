@@ -4,6 +4,16 @@ import {
 } from "$lib/utils/resolveDerivationOrigin";
 
 describe("resolveDerivationOrigin", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", () =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("derives from the canonical form of the request origin and keeps it as the app named it", async () => {
     const resolution = await resolveDerivationOrigin({
       requestOrigin: "https://fgte5-ciaaa-aaaad-aaatq-cai.icp0.io",
@@ -21,6 +31,26 @@ describe("resolveDerivationOrigin", () => {
     const resolution = await resolveDerivationOrigin({
       requestOrigin: "https://fgte5-ciaaa-aaaad-aaatq-cai.icp0.io",
       derivationOrigin: "https://fgte5-ciaaa-aaaad-aaatq-cai.icp.net",
+    });
+
+    expect(resolution).toEqual({
+      result: "resolved",
+      origin: "https://fgte5-ciaaa-aaaad-aaatq-cai.ic0.app",
+      unmappedOrigin: "https://fgte5-ciaaa-aaaad-aaatq-cai.icp.net",
+    });
+  });
+  it("derives from the origin the app declares when it sends none", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response("https://fgte5-ciaaa-aaaad-aaatq-cai.icp.net\n", {
+          status: 200,
+        }),
+      ),
+    );
+
+    const resolution = await resolveDerivationOrigin({
+      requestOrigin: "https://fgte5-ciaaa-aaaad-aaatq-cai.icp0.io",
+      derivationOrigin: undefined,
     });
 
     expect(resolution).toEqual({
@@ -56,6 +86,9 @@ describe("parseDerivationOriginFile", () => {
     ["https://example.com#"],
     ["https://example.com#fragment"],
     ["https://user:password@example.com"],
+    ["https://@example.com"],
+    ["https://example.com/a/.."],
+    ["https://example.com//"],
     ["https://example.com\nhttps://other.example.com"],
     ["<!doctype html><html></html>"],
     ['{ "derivationOrigin": "https://example.com" }'],
