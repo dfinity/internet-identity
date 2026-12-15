@@ -17,8 +17,15 @@ vi.mock("$lib/state/featureFlags", async () => {
   const { writable } = await import("svelte/store");
   return { PUSH_NOTIFICATIONS: writable(true) };
 });
-vi.mock("$lib/utils/validateDerivationOrigin", () => ({
-  validateDerivationOrigin: vi.fn(() => Promise.resolve({ result: "valid" })),
+vi.mock("$lib/utils/resolveDerivationOrigin", () => ({
+  resolveDerivationOrigin: vi.fn(
+    ({ requestOrigin }: { requestOrigin: string }) =>
+      Promise.resolve({
+        result: "resolved",
+        origin: requestOrigin,
+        unmappedOrigin: requestOrigin,
+      }),
+  ),
 }));
 /// The probe reads a service worker and an IndexedDB store this suite has neither
 /// of. What it resolves to is this suite's subject: whether a question opens a
@@ -64,7 +71,7 @@ import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { INTERACTION_REQUIRED_ERROR_CODE } from "$lib/utils/transport/utils";
 import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
 import { waitForStore } from "$lib/utils/utils";
-import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
+import { resolveDerivationOrigin } from "$lib/utils/resolveDerivationOrigin";
 import {
   readBrowserPushState,
   readGranted,
@@ -133,7 +140,11 @@ const run = async ({
 beforeEach(async () => {
   vi.clearAllMocks();
   consentStatus.mockResolvedValue(true);
-  vi.mocked(validateDerivationOrigin).mockResolvedValue({ result: "valid" });
+  vi.mocked(resolveDerivationOrigin).mockResolvedValue({
+    result: "resolved",
+    origin: ORIGIN,
+    unmappedOrigin: ORIGIN,
+  });
   vi.mocked(resolveOptIn).mockResolvedValue({
     screen: "enable",
     state: {} as never,
@@ -460,7 +471,7 @@ describe("handleNotificationConsentRequest", () => {
   });
 
   it("releases the screen for a request it refuses", async () => {
-    vi.mocked(validateDerivationOrigin).mockResolvedValue({
+    vi.mocked(resolveDerivationOrigin).mockResolvedValue({
       result: "invalid",
       message: "not a related origin",
     });
@@ -580,7 +591,7 @@ describe("handleNotificationConsentRequest", () => {
   });
 
   it("refuses an unverified derivation origin without answering", async () => {
-    vi.mocked(validateDerivationOrigin).mockResolvedValue({
+    vi.mocked(resolveDerivationOrigin).mockResolvedValue({
       result: "invalid",
       message: "not a related origin",
     });

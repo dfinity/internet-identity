@@ -13,8 +13,15 @@ vi.mock("$lib/globals", async () => {
     frontendCanisterConfig: { related_origins: [], dev_csp: [] },
   };
 });
-vi.mock("$lib/utils/validateDerivationOrigin", () => ({
-  validateDerivationOrigin: vi.fn(() => Promise.resolve({ result: "valid" })),
+vi.mock("$lib/utils/resolveDerivationOrigin", () => ({
+  resolveDerivationOrigin: vi.fn(
+    ({ requestOrigin }: { requestOrigin: string }) =>
+      Promise.resolve({
+        result: "resolved",
+        origin: requestOrigin,
+        unmappedOrigin: requestOrigin,
+      }),
+  ),
 }));
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");

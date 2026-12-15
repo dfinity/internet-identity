@@ -286,7 +286,7 @@ Requirements:
 - Derivation Origin must expose the `/.well-known/ii-alternative-origins` file.
 - The `/.well-known/ii-alternative-origins` file must be hosted by an ICP canister that must implement the `http_request` query call.
 - The alternative origins must be present in the file `/.well-known/ii-alternative-origins` of the derivation origin requested.
-- The alternative origin's application must set the desired Derivation Origin when [logging in the user with AuthClient](https://github.com/dfinity/icp-js-core/blob/a6aa6e2eb58cf2cbae92156b957293e40f458323/packages/auth-client/src/index.ts#L132).
+- The alternative origin's application must set the desired Derivation Origin when [logging in the user with AuthClient](https://github.com/dfinity/icp-js-core/blob/a6aa6e2eb58cf2cbae92156b957293e40f458323/packages/auth-client/src/index.ts#L132), or declare it in its `/.well-known/ii-derivation-origin` file (see [Declaring the derivation origin](#declaring-the-derivation-origin)).
 
 ### JSON Schema {#alternative-frontend-origins-schema}
 
@@ -335,6 +335,24 @@ To prevent misuse of this feature, the number of alternative origins _must not_ 
 In order to allow Internet Identity to read the path `/.well-known/ii-alternative-origins`, the CORS response header [`Access-Control-Allow-Origin`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin) must be set and allow the Internet Identity origin being used, for example `https://id.ai`, `https://identity.internetcomputer.org`, or `https://identity.ic0.app`.
 :::
 
+### Declaring the derivation origin
+
+Instead of setting the `derivationOrigin` in every request, an application can declare it once, in a plain text file served at `/.well-known/ii-derivation-origin` on its own origin. The file holds exactly one origin on a single line, optionally followed by a `/`:
+
+```
+https://<canister_id>.icp0.io
+```
+
+When a request carries no `derivationOrigin`, Internet Identity reads this file from the origin the request came from and uses the declared origin as if the request had carried it, so the declared origin must list the application in its `/.well-known/ii-alternative-origins` file as described above. A `derivationOrigin` set in the request always takes precedence over the file.
+
+- A missing file (`404`) declares nothing: principals are derived for the origin the request came from.
+- A file that is not exactly one origin on one line, such as an HTML page an application serves at every path, declares nothing either.
+- Any other failure to read the file, such as a network error, a redirect or another HTTP status, fails the request rather than deriving principals for an origin the application did not declare.
+
+:::note
+In order for Internet Identity to read the path `/.well-known/ii-derivation-origin`, the CORS response header [`Access-Control-Allow-Origin`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin) must be set and allow the Internet Identity origin being used.
+:::
+
 ## App metadata
 
 Internet Identity displays the name and logo of the client application on its authorization screens (e.g. "Continue to _App_"), and links to the application's privacy policy and terms of service on the MCP connect screen. Any application can provide this metadata itself (permissionlessly, without being included in any curated list) by serving a JSON document at the path `/.well-known/ii-app-metadata` (on the origin identified below):
@@ -349,7 +367,7 @@ Internet Identity displays the name and logo of the client application on its au
 }
 ```
 
-Internet Identity fetches this document when the authorization flow starts, from the origin the application's identity is derived for: the `derivationOrigin` of the authorization request once it has been validated (see [Alternative frontend origins](#alternative-frontend-origins)), and the origin the request came from otherwise. An application therefore publishes the document once, on the origin its principals and its Internet Identity accounts are bound to, and all of its alternative frontend origins, which that origin has certified as its own, present the same name, description and logo, with nothing to keep in sync between them. When the document is missing or invalid, Internet Identity falls back to the curated metadata it ships for a small list of known applications (a transitional mechanism that this document supersedes), and otherwise to displaying the origin only.
+Internet Identity fetches this document when the authorization flow starts, from the origin the application's identity is derived for: the `derivationOrigin` of the authorization request, or the one the application declares (see [Declaring the derivation origin](#declaring-the-derivation-origin)), once it has been validated (see [Alternative frontend origins](#alternative-frontend-origins)), and the origin the request came from otherwise. An application therefore publishes the document once, on the origin its principals and its Internet Identity accounts are bound to, and all of its alternative frontend origins, which that origin has certified as its own, present the same name, description and logo, with nothing to keep in sync between them. When the document is missing or invalid, Internet Identity falls back to the curated metadata it ships for a small list of known applications (a transitional mechanism that this document supersedes), and otherwise to displaying the origin only.
 
 That origin is normalized onto `ic0.app` when it is a canister gateway origin, since principals are derived against that domain (see [Identity design and data model](#identity-design-and-data-model)), but a canister is not necessarily served on every gateway domain: one reachable at `https://<canister id>.icp0.io` can answer `400 client_domain_canister_mismatch` at `https://<canister id>.ic0.app`. So for an origin of the form `https://<canister id>.<gateway domain>`, Internet Identity asks that origin first and then the same canister on the remaining gateway domains, stopping at the first one that answers for the application: a `200` (whatever the document it carries turns out to be) or a `404` settles the question, while a `400`, a `5xx` or no response at all moves on to the next domain. All three resolve to the same canister, so this only widens where the document may be served, never whose document is used, and an application that publishes no document is still asked only once. An origin that is not a canister gateway origin (a custom domain, for example) is asked as given, and only it.
 

@@ -16,8 +16,15 @@ vi.mock("$lib/globals", async () => {
     frontendCanisterConfig: { related_origins: [], dev_csp: [] },
   };
 });
-vi.mock("$lib/utils/validateDerivationOrigin", () => ({
-  validateDerivationOrigin: vi.fn(() => Promise.resolve({ result: "valid" })),
+vi.mock("$lib/utils/resolveDerivationOrigin", () => ({
+  resolveDerivationOrigin: vi.fn(
+    ({ requestOrigin }: { requestOrigin: string }) =>
+      Promise.resolve({
+        result: "resolved",
+        origin: requestOrigin,
+        unmappedOrigin: requestOrigin,
+      }),
+  ),
 }));
 
 const checkSession = vi.fn(() => Promise.resolve(true));
@@ -550,9 +557,9 @@ describe("silent requests never paint", () => {
     (await import("$lib/stores/authorization.store")).authorizationPromptStore;
 
   it("answers rather than surfacing an unverified origin", async () => {
-    const { validateDerivationOrigin } =
-      await import("$lib/utils/validateDerivationOrigin");
-    vi.mocked(validateDerivationOrigin).mockResolvedValueOnce({
+    const { resolveDerivationOrigin } =
+      await import("$lib/utils/resolveDerivationOrigin");
+    vi.mocked(resolveDerivationOrigin).mockResolvedValueOnce({
       result: "invalid",
       message: "nope",
     });
