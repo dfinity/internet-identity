@@ -1,5 +1,5 @@
 import { resolveCanisterId as resolveCanisterIdFn } from "$lib/utils/canisterIdResolution";
-import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { MAX_ALTERNATIVE_ORIGINS } from "$lib/utils/urlUtils";
 import { wrapError } from "$lib/utils/utils";
 import { Principal } from "@icp-sdk/core/principal";
