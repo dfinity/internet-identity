@@ -22,6 +22,13 @@ export const DERIVATION_ORIGIN_PATH = "/.well-known/ii-derivation-origin";
  *  path) declares nothing. */
 const MAX_DERIVATION_ORIGIN_FILE_BYTES = 512;
 
+/** How long the read of the derivation origin file may take before it counts
+ *  as unreadable. Short, because a 1-click SSO sign-in resumes after its
+ *  redirect only once the origin is resolved, and gives up on it after 15
+ *  seconds (`waitForEffectiveOrigin` in the authorize page); the file read and
+ *  the alternative origins check that follows must both fit in that. */
+const DERIVATION_ORIGIN_FETCH_TIMEOUT_MILLIS = 3_000;
+
 /**
  * The read of each app's declaration on this page load, so the handlers of one
  * sign-in (the delegation, attributes, notification consent) share one fetch.
@@ -116,6 +123,7 @@ const fetchDeclaredDerivationOrigin = async (
       new URL(DERIVATION_ORIGIN_PATH, appOrigin),
       "text/plain",
       MAX_DERIVATION_ORIGIN_FILE_BYTES,
+      DERIVATION_ORIGIN_FETCH_TIMEOUT_MILLIS,
     );
     if (!response.ok) {
       return undefined;
