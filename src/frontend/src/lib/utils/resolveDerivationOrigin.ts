@@ -1,4 +1,4 @@
-import { remapToLegacyDomain } from "$lib/utils/iiConnection";
+import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 
 /**
