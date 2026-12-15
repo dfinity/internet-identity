@@ -23,6 +23,17 @@ export const DERIVATION_ORIGIN_PATH = "/.well-known/ii-derivation-origin";
 const MAX_DERIVATION_ORIGIN_FILE_BYTES = 512;
 
 /**
+ * The read of each app's declaration on this page load, so the handlers of one
+ * sign-in (the delegation, attributes, notification consent) share one fetch.
+ * A new authorize window reads the file afresh. Holds one entry per app origin
+ * that sends requests to this page, which is the one app that opened it.
+ */
+const declaredDerivationOrigins = new Map<
+  string,
+  Promise<string | undefined>
+>();
+
+/**
  * The origin a request derives its principals from, or why the requesting app
  * may not use it. `origin` is the canonical form of `remapToLegacyDomain`,
  * which principals are derived from; `unmappedOrigin` is the same origin
@@ -51,7 +62,7 @@ export const resolveDerivationOrigin = async ({
   derivationOrigin: string | undefined;
 }): Promise<DerivationOriginResolution> => {
   const requestedOrigin =
-    derivationOrigin ?? (await fetchDeclaredDerivationOrigin(requestOrigin));
+    derivationOrigin ?? (await readDeclaredDerivationOrigin(requestOrigin));
 
   const validation = await validateDerivationOrigin({
     requestOrigin,
@@ -67,6 +78,25 @@ export const resolveDerivationOrigin = async ({
     origin: remapToLegacyDomain(unmappedOrigin),
     unmappedOrigin,
   };
+};
+
+/**
+ * Reads the derivation origin `appOrigin` declares at
+ * {@link DERIVATION_ORIGIN_PATH}, fetching it on the first call for
+ * `appOrigin` on this page load and reusing that read afterwards.
+ *
+ * @param appOrigin Origin of the application whose declaration to read.
+ */
+const readDeclaredDerivationOrigin = (
+  appOrigin: string,
+): Promise<string | undefined> => {
+  const existingRead = declaredDerivationOrigins.get(appOrigin);
+  if (existingRead !== undefined) {
+    return existingRead;
+  }
+  const declaredOrigin = fetchDeclaredDerivationOrigin(appOrigin);
+  declaredDerivationOrigins.set(appOrigin, declaredOrigin);
+  return declaredOrigin;
 };
 
 /**
