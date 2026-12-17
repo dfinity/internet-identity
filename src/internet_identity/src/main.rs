@@ -119,110 +119,6 @@ async fn init_salt() {
 }
 
 #[update]
-fn enter_device_registration_mode(anchor_number: AnchorNumber) -> Timestamp {
-    check_authz_and_record_activity(anchor_number).unwrap_or_else(|err| trap(&format!("{err}")));
-    tentative_device_registration::enter_device_registration_mode(anchor_number, None)
-        // Legacy API traps instead of returning an error.
-        .unwrap_or_else(|err| match err {
-            AuthnMethodRegistrationModeEnterError::AlreadyInProgress => trap("Already in progress"),
-            AuthnMethodRegistrationModeEnterError::InternalCanisterError(message) => trap(&message),
-            AuthnMethodRegistrationModeEnterError::Unauthorized(_)
-            | AuthnMethodRegistrationModeEnterError::InvalidRegistrationId(_) => {
-                trap("Unreachable error")
-            }
-        })
-}
-
-#[update]
-fn exit_device_registration_mode(anchor_number: AnchorNumber) {
-    check_authz_and_record_activity(anchor_number).unwrap_or_else(|err| trap(&format!("{err}")));
-    tentative_device_registration::exit_device_registration_mode(anchor_number);
-}
-
-#[update]
-async fn add_tentative_device(
-    anchor_number: AnchorNumber,
-    device_data: DeviceData,
-) -> AddTentativeDeviceResponse {
-    let result =
-        tentative_device_registration::add_tentative_device(anchor_number, device_data).await;
-    match result {
-        Ok(AuthnMethodConfirmationCode {
-            confirmation_code,
-            expiration,
-        }) => AddTentativeDeviceResponse::AddedTentatively {
-            verification_code: confirmation_code,
-            device_registration_timeout: expiration,
-        },
-        Err(err) => match err {
-            AuthnMethodRegisterError::RegistrationModeOff => {
-                AddTentativeDeviceResponse::DeviceRegistrationModeOff
-            }
-            AuthnMethodRegisterError::RegistrationAlreadyInProgress => {
-                AddTentativeDeviceResponse::AnotherDeviceTentativelyAdded
-            }
-            AuthnMethodRegisterError::PasskeyWithThisPublicKeyIsAlreadyUsed => {
-                AddTentativeDeviceResponse::PasskeyWithThisPublicKeyIsAlreadyUsed
-            }
-            AuthnMethodRegisterError::InvalidMetadata(_) => {
-                trap("Unreachable error");
-            }
-            AuthnMethodRegisterError::NotSelfAuthenticating(_) => {
-                trap("Unreachable error");
-            }
-        },
-    }
-}
-
-#[update]
-fn verify_tentative_device(
-    anchor_number: AnchorNumber,
-    user_confirmation_code: DeviceConfirmationCode,
-) -> VerifyTentativeDeviceResponse {
-    let (mut anchor, authorization_key) = check_authorization(anchor_number)
-        .unwrap_or_else(|err| trap(&format!("{} could not be authenticated.", err.principal)));
-    match tentative_device_registration::confirm_tentative_device_or_session(
-        anchor_number,
-        user_confirmation_code,
-    ) {
-        Ok(maybe_confirmed_device) => {
-            if let Some(confirmed_device) = maybe_confirmed_device {
-                // Add device to anchor with bookkeeping if it has been confirmed.
-                // Adding a method does not invalidate a pinned prepare-time
-                // AuthorizationKey; finalize re-auth remains the gate. (Eager
-                // drop is reserved for remove/replace paths — same as
-                // authn_method_add / OpenID add.)
-                anchor_management::activity_bookkeeping(&mut anchor, &authorization_key);
-                let operation = anchor_management::add_device(&mut anchor, confirmed_device);
-                if let Err(err) = state::storage_borrow_mut(|storage| storage.write(anchor)) {
-                    trap(&format!("{err}"));
-                }
-                anchor_management::post_operation_bookkeeping(anchor_number, operation);
-            }
-            VerifyTentativeDeviceResponse::Verified
-        }
-        Err(err) => match err {
-            AuthnMethodConfirmationError::RegistrationModeOff => {
-                VerifyTentativeDeviceResponse::DeviceRegistrationModeOff
-            }
-            AuthnMethodConfirmationError::NoAuthnMethodToConfirm => {
-                VerifyTentativeDeviceResponse::NoDeviceToVerify
-            }
-            AuthnMethodConfirmationError::WrongCode { retries_left } => {
-                VerifyTentativeDeviceResponse::WrongCode { retries_left }
-            }
-            // Unreachable since these two errors already result in a trap in this legacy method.
-            AuthnMethodConfirmationError::Unauthorized(principal) => {
-                trap(&format!("{principal} could not be authenticated."))
-            }
-            AuthnMethodConfirmationError::InternalCanisterError(err) => {
-                trap(&err.to_string());
-            }
-        },
-    }
-}
-
-#[update]
 async fn create_challenge() -> Challenge {
     registration::create_challenge().await
 }
@@ -2705,14 +2601,18 @@ mod v2_api {
         check_authz_and_record_activity(identity_number)
             .map_err(AuthnMethodRegistrationModeEnterError::from)?;
 
-        let expiration = tentative_device_registration::enter_device_registration_mode(
-            identity_number,
-            id.map(|reg_id| {
-                ValidatedRegistrationId::try_new(reg_id)
-                    .map_err(AuthnMethodRegistrationModeEnterError::InvalidRegistrationId)
-            })
-            .transpose()?,
-        )?;
+        let Some(id) = id else {
+            return Err(
+                AuthnMethodRegistrationModeEnterError::InvalidRegistrationId(
+                    "RegistrationId is required".to_string(),
+                ),
+            );
+        };
+        let id = ValidatedRegistrationId::try_new(id)
+            .map_err(AuthnMethodRegistrationModeEnterError::InvalidRegistrationId)?;
+
+        let expiration =
+            tentative_device_registration::enter_device_registration_mode(identity_number, id)?;
         Ok(RegistrationModeInfo { expiration })
     }
 
@@ -2721,42 +2621,26 @@ mod v2_api {
         identity_number: IdentityNumber,
         authn_method: Option<AuthnMethodData>,
     ) -> Result<(), AuthnMethodRegistrationModeExitError> {
-        if let (Some(authn_method), Some(confirmed_session)) = (
-            authn_method,
-            tentative_device_registration::get_confirmed_session(identity_number),
-        ) {
-            // Verify that caller matches confirmed session
-            if confirmed_session != caller() {
-                return Err(AuthnMethodRegistrationModeExitError::Unauthorized(caller()));
+        let confirmed_session =
+            tentative_device_registration::get_confirmed_session(identity_number);
+        match (authn_method, confirmed_session) {
+            (Some(authn_method), Some(confirmed_session)) => {
+                add_authn_method_of_confirmed_session(
+                    identity_number,
+                    authn_method,
+                    confirmed_session,
+                )?;
             }
-            // Map authn method to device
-            let device_data = DeviceWithUsage::try_from(authn_method.clone())
-                .map(DeviceData::from)
-                .map_err(|err| {
-                    AuthnMethodRegistrationModeExitError::InvalidMetadata(err.to_string())
-                })?;
-
-            anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey).map_err(
-                |_| AuthnMethodRegistrationModeExitError::PasskeyWithThisPublicKeyIsAlreadyUsed,
-            )?;
-
-            // Add device to anchor with bookkeeping
-            let mut anchor = state::anchor(identity_number);
-            let operation = anchor_management::add_device(&mut anchor, device_data.clone());
-            state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
-                AuthnMethodRegistrationModeExitError::InternalCanisterError(err.to_string())
-            })?;
-            anchor_management::post_operation_bookkeeping(identity_number, operation);
-            // Add temp key for device as a workaround for WebAuthn needing two users interactions:
-            // one for "create" and one for "sign". So instead we only "create" and instead
-            // authenticate with a temporary key for their first visit from their new device.
-            state::with_temp_keys_mut(|temp_keys| {
-                temp_keys.add_temp_key(&device_data.pubkey, identity_number, confirmed_session);
-            });
-        } else {
-            // Else if there's no confirmed session, verify that caller is authenticated
-            check_authz_and_record_activity(identity_number)
-                .map_err(AuthnMethodRegistrationModeExitError::from)?;
+            // Without a confirmed session there is no registration to add the method to.
+            (Some(_), None) => {
+                check_authz_and_record_activity(identity_number)
+                    .map_err(AuthnMethodRegistrationModeExitError::from)?;
+                return Err(AuthnMethodRegistrationModeExitError::RegistrationModeOff);
+            }
+            (None, _) => {
+                check_authz_and_record_activity(identity_number)
+                    .map_err(AuthnMethodRegistrationModeExitError::from)?;
+            }
         }
 
         // Exit registration mode and return
@@ -2764,16 +2648,57 @@ mod v2_api {
         Ok(())
     }
 
+    /// Adds `authn_method` to `identity_number` on behalf of `confirmed_session`, the session
+    /// confirmed in the registration of `identity_number`, which must be the caller.
+    fn add_authn_method_of_confirmed_session(
+        identity_number: IdentityNumber,
+        authn_method: AuthnMethodData,
+        confirmed_session: Principal,
+    ) -> Result<(), AuthnMethodRegistrationModeExitError> {
+        // Verify that caller matches confirmed session
+        if confirmed_session != caller() {
+            return Err(AuthnMethodRegistrationModeExitError::Unauthorized(caller()));
+        }
+        // Map authn method to device
+        let device_data = DeviceWithUsage::try_from(authn_method)
+            .map(DeviceData::from)
+            .map_err(|err| {
+                AuthnMethodRegistrationModeExitError::InvalidMetadata(err.to_string())
+            })?;
+
+        anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey).map_err(|_| {
+            AuthnMethodRegistrationModeExitError::PasskeyWithThisPublicKeyIsAlreadyUsed
+        })?;
+
+        // Add device to anchor with bookkeeping
+        let mut anchor = state::anchor(identity_number);
+        let operation = anchor_management::add_device(&mut anchor, device_data.clone());
+        state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
+            AuthnMethodRegistrationModeExitError::InternalCanisterError(err.to_string())
+        })?;
+        anchor_management::post_operation_bookkeeping(identity_number, operation);
+        // Add temp key for device as a workaround for WebAuthn needing two users interactions:
+        // one for "create" and one for "sign". So instead we only "create" and instead
+        // authenticate with a temporary key for their first visit from their new device.
+        state::with_temp_keys_mut(|temp_keys| {
+            temp_keys.add_temp_key(&device_data.pubkey, identity_number, confirmed_session);
+        });
+        Ok(())
+    }
+
     #[update]
     async fn authn_method_register(
         identity_number: IdentityNumber,
         authn_method: AuthnMethodData,
+        registration_id: Option<RegistrationId>,
     ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
         let device = DeviceWithUsage::try_from(authn_method)
             .map_err(|err| AuthnMethodRegisterError::InvalidMetadata(err.to_string()))?;
+        let registration_id = validate_claimed_registration_id(registration_id)?;
 
         tentative_device_registration::add_tentative_device(
             identity_number,
+            registration_id,
             DeviceData::from(device),
         )
         .await
@@ -2782,14 +2707,33 @@ mod v2_api {
     #[update]
     async fn authn_method_session_register(
         identity_number: IdentityNumber,
+        registration_id: Option<RegistrationId>,
     ) -> Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError> {
         let caller = caller();
 
         if !is_self_authenticating(caller) {
             return Err(AuthnMethodRegisterError::NotSelfAuthenticating(caller));
         }
+        let registration_id = validate_claimed_registration_id(registration_id)?;
 
-        tentative_device_registration::add_tentative_session(identity_number, caller).await
+        tentative_device_registration::add_tentative_session(
+            identity_number,
+            registration_id,
+            caller,
+        )
+        .await
+    }
+
+    /// Validates the `registration_id` a device sends to claim a registration. No registration
+    /// exists without an id or under a malformed one, so both are refused as `RegistrationModeOff`.
+    fn validate_claimed_registration_id(
+        registration_id: Option<RegistrationId>,
+    ) -> Result<ValidatedRegistrationId, AuthnMethodRegisterError> {
+        let Some(registration_id) = registration_id else {
+            return Err(AuthnMethodRegisterError::RegistrationModeOff);
+        };
+        ValidatedRegistrationId::try_new(registration_id)
+            .map_err(|_| AuthnMethodRegisterError::RegistrationModeOff)
     }
 
     #[query]
@@ -2824,8 +2768,8 @@ mod v2_api {
 
         if let Some(confirmed_device) = maybe_confirmed_device {
             // Adding a method does not invalidate a pinned prepare-time
-            // AuthorizationKey (see verify_tentative_device). No pending
-            // email-challenge drop here — match authn_method_add / OpenID add.
+            // AuthorizationKey; finalize re-auth remains the gate. Like
+            // authn_method_add and OpenID add, this drops no pending email challenges.
             anchor_management::activity_bookkeeping(&mut anchor, &authorization_key);
             let operation = anchor_management::add_device(&mut anchor, confirmed_device);
             state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
