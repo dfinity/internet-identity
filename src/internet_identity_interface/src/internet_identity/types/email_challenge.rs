@@ -47,8 +47,10 @@ use serde::Serialize;
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EmailChallenge {
     /// Human-typeable token the user must include verbatim in the
-    /// `Subject:` of their challenge email. Format: `II-Recovery-`
-    /// followed by 16 lowercase hex characters (8 random bytes from
+    /// `Subject:` of their challenge email. Format: the flow's prefix
+    /// (`II-Register-` for recovery-email setup, `II-Recovery-` for
+    /// recovery, `II-Verify-` for verified emails) followed by 16
+    /// lowercase hex characters (8 random bytes from
     /// a canister-side ChaCha20Rng PRNG seeded once via `raw_rand`).
     pub nonce: String,
     /// Nanoseconds since the Unix epoch. 30 minutes after issue.
