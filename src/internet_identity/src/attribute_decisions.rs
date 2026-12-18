@@ -74,6 +74,10 @@ pub fn record_attribute_decisions(
     declined_attributes: &[AttributeKey],
     now: Timestamp,
 ) -> Result<(), StorageError> {
+    if shared_values.is_empty() && declined_attributes.is_empty() {
+        return Ok(());
+    }
+
     let anchor_number = anchor.anchor_number();
     state::storage_borrow_mut(|storage| {
         let mut config = storage

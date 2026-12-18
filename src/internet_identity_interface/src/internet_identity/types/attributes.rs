@@ -2340,6 +2340,57 @@ mod tests {
                 ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
             assert!(validated.unmapped_origin.is_none());
         }
+
+        fn make_request_with_declined_attributes(
+            declined_attributes: Vec<String>,
+        ) -> PrepareIcrc3AttributeRequest {
+            PrepareIcrc3AttributeRequest {
+                identity_number: 123,
+                origin: "example.com".to_string(),
+                unmapped_origin: None,
+                account_number: None,
+                attributes: vec![],
+                nonce: vec![0u8; 32],
+                declined_attributes: Some(declined_attributes),
+            }
+        }
+
+        #[test]
+        fn test_100_declined_attributes_are_accepted() {
+            let request = make_request_with_declined_attributes(vec!["email".to_string(); 100]);
+            let validated =
+                ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
+            pretty_assert_eq!(validated.declined_attributes.len(), 100);
+        }
+
+        #[test]
+        fn test_101_declined_attributes_are_rejected() {
+            let request = make_request_with_declined_attributes(vec!["email".to_string(); 101]);
+            let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                PrepareIcrc3AttributeError::ValidationError {
+                    problems: vec![
+                        "Number of declined attributes 101 exceeds limit of 100".to_string()
+                    ],
+                }
+            );
+        }
+
+        #[test]
+        fn test_invalid_declined_attribute_key_is_rejected() {
+            let request = make_request_with_declined_attributes(vec![
+                "email".to_string(),
+                "invalid_key".to_string(),
+            ]);
+            let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                PrepareIcrc3AttributeError::ValidationError {
+                    problems: vec!["Unknown attribute: invalid_key".to_string()],
+                }
+            );
+        }
     }
 
     mod remap_to_legacy_domain_tests {
@@ -2657,6 +2708,42 @@ mod tests {
                 }
                 other => panic!("Expected ValidationError, got {:?}", other),
             }
+        }
+
+        fn make_request_with_origin(origin: String) -> ListAvailableAttributesRequest {
+            ListAvailableAttributesRequest {
+                identity_number: 10000,
+                attributes: None,
+                include_private_relay_emails: None,
+                origin: Some(origin),
+                account_number: None,
+            }
+        }
+
+        #[test]
+        fn test_origin_of_255_bytes_is_accepted() {
+            let origin = "x".repeat(255);
+            let request = make_request_with_origin(origin.clone());
+            let validated = ValidatedListAvailableAttributesRequest::try_from(request)
+                .expect("should validate");
+            let decisions_account = validated
+                .decisions_account
+                .expect("a decisions account for the origin");
+            pretty_assert_eq!(decisions_account.origin, origin);
+        }
+
+        #[test]
+        fn test_origin_of_256_bytes_is_rejected() {
+            let request = make_request_with_origin("x".repeat(256));
+            let err = ValidatedListAvailableAttributesRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                ListAvailableAttributesError::ValidationError {
+                    problems: vec![
+                        "Frontend hostname length 256 exceeds limit of 255 bytes".to_string()
+                    ],
+                }
+            );
         }
     }
 }
