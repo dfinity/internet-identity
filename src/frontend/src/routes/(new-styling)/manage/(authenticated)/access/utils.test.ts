@@ -33,6 +33,7 @@ const makePasskey = (id: number, lastAuth?: bigint): AuthnMethodData => ({
     },
   },
   last_authentication: lastAuth !== undefined ? [lastAuth] : [],
+  created_at: [],
   security_settings: {
     protection: {
       Unprotected: null,
@@ -52,6 +53,7 @@ const makeOpenId = (
   iss,
   sub,
   last_usage_timestamp: lastUse !== undefined ? [lastUse] : [],
+  created_at: [],
   aud: "",
   metadata: [],
   sso_domain: [],
@@ -108,6 +110,7 @@ describe("toAccessMethods", () => {
     const recoveryMethod: AuthnMethodData = {
       authn_method: { PubKey: { pubkey: new Uint8Array() } },
       last_authentication: [BigInt(100)],
+      created_at: [],
       security_settings: {
         protection: {
           Unprotected: null,

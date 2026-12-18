@@ -574,19 +574,33 @@ impl Device {
     }
 }
 
-impl From<DeviceData> for Device {
-    fn from(device_data: DeviceData) -> Self {
+impl Device {
+    /// A device built from `device_data`, added to an anchor at `created_at_ns`.
+    pub fn new(device_data: DeviceData, created_at_ns: Timestamp) -> Self {
+        let DeviceData {
+            pubkey,
+            alias,
+            credential_id,
+            aaguid,
+            purpose,
+            key_type,
+            protection,
+            origin,
+            metadata,
+        } = device_data;
+
         Self {
-            pubkey: device_data.pubkey,
-            alias: device_data.alias,
-            credential_id: device_data.credential_id,
-            aaguid: device_data.aaguid,
-            purpose: device_data.purpose,
-            key_type: device_data.key_type,
-            protection: device_data.protection,
-            origin: device_data.origin,
+            pubkey,
+            alias,
+            credential_id,
+            aaguid,
+            purpose,
+            key_type,
+            protection,
+            origin,
             last_usage_timestamp: None,
-            metadata: device_data.metadata,
+            created_at_ns: Some(created_at_ns),
+            metadata,
         }
     }
 }
@@ -624,6 +638,16 @@ impl From<Device> for DeviceWithUsage {
     }
 }
 
+impl From<Device> for AuthnMethodData {
+    fn from(device: Device) -> Self {
+        let created_at = device.created_at_ns;
+        Self {
+            created_at,
+            ..AuthnMethodData::from(DeviceWithUsage::from(device))
+        }
+    }
+}
+
 impl From<Device> for DeviceDataWithoutAlias {
     fn from(device_data: Device) -> Self {
         Self {
@@ -648,6 +672,7 @@ impl From<OpenIdCredential> for OpenIdCredentialData {
             sub: openid_credential.sub,
             aud: openid_credential.aud,
             last_usage_timestamp: openid_credential.last_usage_timestamp,
+            created_at: openid_credential.created_at_ns,
             metadata: openid_credential.metadata,
             sso_domain: openid_credential.sso_domain.map(String::from),
             sso_name: openid_credential.sso_name,
@@ -662,6 +687,7 @@ impl From<OpenIdCredentialData> for OpenIdCredential {
             sub: openid_credential.sub,
             aud: openid_credential.aud,
             last_usage_timestamp: openid_credential.last_usage_timestamp,
+            created_at_ns: openid_credential.created_at,
             metadata: openid_credential.metadata,
             sso_domain: openid_credential.sso_domain.map(Domain::from_stored),
             sso_name: openid_credential.sso_name,
@@ -717,12 +743,14 @@ impl From<Anchor> for (StorableFixedAnchor, StorableAnchor) {
             protection,
             origin,
             last_usage_timestamp,
+            created_at_ns,
             metadata: _,
         } in &devices
         {
             // Marshall common fields into the new storage format.
             let pubkey = pubkey.clone().into_vec();
             let last_usage_timestamp_ns = *last_usage_timestamp;
+            let created_at_ns = *created_at_ns;
             let credential_id = credential_id.clone().map(ByteBuf::into_vec);
 
             // Usually, we take `credential_id` as is. But in some special cases, we need to
@@ -875,9 +903,7 @@ impl From<Anchor> for (StorableFixedAnchor, StorableAnchor) {
                     last_usage_timestamp_ns,
                     alias,
                     aaguid,
-
-                    // Not available yet
-                    created_at_ns: None,
+                    created_at_ns,
 
                     special_device_migration,
                 };
@@ -900,9 +926,7 @@ impl From<Anchor> for (StorableFixedAnchor, StorableAnchor) {
                     pubkey,
                     last_usage_timestamp_ns,
                     is_protected,
-
-                    // Not available yet
-                    created_at_ns: None,
+                    created_at_ns,
 
                     special_device_migration,
                 });
@@ -996,7 +1020,7 @@ impl From<(AnchorNumber, StorableAnchor)> for Anchor {
                      pubkey,
                      credential_id,
                      origin,
-                     created_at_ns: _,
+                     created_at_ns,
                      last_usage_timestamp_ns,
                      alias,
                      aaguid,
@@ -1030,6 +1054,7 @@ impl From<(AnchorNumber, StorableAnchor)> for Anchor {
                         protection: DeviceProtection::Unprotected, // Defaulting to Unprotected; we don't store protection in stable memory for passkeys
                         origin,
                         last_usage_timestamp: last_usage_timestamp_ns,
+                        created_at_ns,
                         metadata: None, // Not stored in stable memory
                     }
                 },
@@ -1039,7 +1064,7 @@ impl From<(AnchorNumber, StorableAnchor)> for Anchor {
         devices.extend(recovery_keys.unwrap_or_default().into_iter().map(
             |StorableRecoveryKey {
                  pubkey,
-                 created_at_ns: _,
+                 created_at_ns,
                  last_usage_timestamp_ns,
                  is_protected,
                  special_device_migration,
@@ -1067,6 +1092,7 @@ impl From<(AnchorNumber, StorableAnchor)> for Anchor {
                     },
                     origin,
                     last_usage_timestamp: last_usage_timestamp_ns,
+                    created_at_ns,
                     metadata: None, // Not stored in stable memory
                 }
             },
@@ -2128,6 +2154,7 @@ impl Anchor {
             //
             // This is in line with the behavior of last usage timestamp in devices.
             last_usage_timestamp: self.openid_credentials[index].last_usage_timestamp,
+            created_at_ns: self.openid_credentials[index].created_at_ns,
             ..openid_credential
         };
         Ok(())
@@ -2215,6 +2242,9 @@ pub struct Device {
     pub protection: DeviceProtection,
     pub origin: Option<String>,
     pub last_usage_timestamp: Option<Timestamp>,
+    /// When the device was added to the anchor. `None` for devices added before II
+    /// recorded it.
+    pub created_at_ns: Option<Timestamp>,
     pub metadata: Option<HashMap<String, MetadataEntry>>,
 }
 

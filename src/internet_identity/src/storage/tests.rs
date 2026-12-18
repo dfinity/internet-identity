@@ -826,6 +826,7 @@ fn sample_device() -> Device {
         protection: DeviceProtection::Unprotected,
         origin: Some("https://id.ai".to_string()),
         last_usage_timestamp: Some(1234),
+        created_at_ns: None,
         metadata: None,
     }
 }
@@ -891,6 +892,7 @@ fn openid_credential(n: u8) -> OpenIdCredential {
         sub: n.to_string(),
         aud: "example-aud".into(),
         last_usage_timestamp: Some(n.into()),
+        created_at_ns: None,
         metadata: HashMap::default(),
         sso_domain: None,
         sso_name: None,
@@ -1290,6 +1292,7 @@ mod sync_anchor_with_recovery_phrase_principal_index_tests {
             origin: None,
             metadata: None,
             last_usage_timestamp: None,
+            created_at_ns: None,
         }
     }
 
@@ -1304,6 +1307,7 @@ mod sync_anchor_with_recovery_phrase_principal_index_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://id.ai".to_string()),
             last_usage_timestamp: None,
+            created_at_ns: None,
             metadata: None,
         }
     }
@@ -1689,6 +1693,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1709,6 +1714,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1735,6 +1741,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1755,6 +1762,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1781,6 +1789,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1801,6 +1810,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1827,6 +1837,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1847,6 +1858,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1873,6 +1885,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1893,6 +1906,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1919,6 +1933,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1939,6 +1954,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -1965,6 +1981,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -1985,6 +2002,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2011,6 +2029,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2025,6 +2044,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now + 10),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2046,6 +2066,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     },
                     Device {
@@ -2058,6 +2079,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now + 10),
+                        created_at_ns: None,
                         metadata: None,
                     },
                 ],
@@ -2129,6 +2151,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2149,6 +2172,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2182,6 +2206,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: Some(device_metadata),
                     })
                     .unwrap();
@@ -2202,6 +2227,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None, // Metadata not preserved in stable memory
                 }],
                 openid_credentials: vec![],
@@ -2257,6 +2283,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Protected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2277,6 +2304,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Protected, // Protection is preserved
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2307,6 +2335,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Protected,
                     origin: Some("https://id.ai".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }];
                 anchor
@@ -2326,6 +2355,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected, // Protection is NOT preserved
                     origin: Some("https://id.ai".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2355,6 +2385,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }];
                 anchor
@@ -2374,6 +2405,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2400,6 +2432,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: None,
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2420,6 +2453,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: None,
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2446,6 +2480,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2466,6 +2501,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],
@@ -2492,6 +2528,7 @@ fn test_anchor_storage_migration_round_trip() {
                         protection: DeviceProtection::Unprotected,
                         origin: Some("https://identity.ic0.app".to_string()),
                         last_usage_timestamp: Some(now),
+                        created_at_ns: None,
                         metadata: None,
                     })
                     .unwrap();
@@ -2512,6 +2549,7 @@ fn test_anchor_storage_migration_round_trip() {
                     protection: DeviceProtection::Unprotected,
                     origin: Some("https://identity.ic0.app".to_string()),
                     last_usage_timestamp: Some(now),
+                    created_at_ns: None,
                     metadata: None,
                 }],
                 openid_credentials: vec![],

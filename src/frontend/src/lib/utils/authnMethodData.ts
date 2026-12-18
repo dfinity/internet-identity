@@ -52,6 +52,7 @@ export const passkeyAuthnMethodData = ({
     },
     security_settings: defaultSecuritySettings(),
     last_authentication: [],
+    created_at: [],
   };
 };
 
@@ -77,6 +78,7 @@ export const recoveryAuthnMethodData = async (
       purpose: { Recovery: null },
     },
     last_authentication: [],
+    created_at: [],
   };
 };
 

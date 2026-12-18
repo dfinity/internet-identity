@@ -74,7 +74,8 @@ pub fn register(
         }
     }
 
-    let device = Device::from(device_data);
+    let now = time();
+    let device = Device::new(device_data, now);
     let device_principal = Principal::self_authenticating(&device.pubkey);
 
     if let Some(ref temp_key) = temp_key {
@@ -92,7 +93,6 @@ pub fn register(
         return RegisterResponse::DeviceAlreadyUsed;
     }
 
-    let now = time();
     let allocation = state::storage_borrow_mut(|storage| storage.allocate_anchor(now));
     let Some(mut anchor) = allocation else {
         return RegisterResponse::CanisterFull;

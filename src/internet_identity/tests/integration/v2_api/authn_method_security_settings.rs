@@ -148,5 +148,6 @@ fn recovery_phrase_authn_method() -> AuthnMethodData {
             purpose: AuthnMethodPurpose::Recovery,
         },
         last_authentication: None,
+        created_at: None,
     }
 }

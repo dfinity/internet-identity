@@ -381,6 +381,7 @@ mod tests {
                     ii_client_id.to_string()
                 },
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: HashMap::new(),
                 sso_domain: Some(Domain::try_from(SSO_DOMAIN).unwrap()),
                 sso_name: None,

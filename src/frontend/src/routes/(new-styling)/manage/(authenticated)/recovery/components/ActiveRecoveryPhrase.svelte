@@ -109,6 +109,26 @@
         {/if}
       </div>
     </div>
+    {#if recoveryPhrase.created_at[0] !== undefined}
+      {@const date = new Date(nanosToMillis(recoveryPhrase.created_at[0]))}
+      <div class="flex flex-1 flex-col gap-1">
+        <div class="text-text-primary text-xs font-semibold">
+          {$t`Added`}
+        </div>
+        <div class="text-text-primary cursor-default text-xs">
+          <Tooltip
+            label={$formatDate(date, {
+              timeStyle: "short",
+              dateStyle: "medium",
+            })}
+            direction="up"
+            align="start"
+          >
+            <span>{$formatRelative(date, { style: "long" })}</span>
+          </Tooltip>
+        </div>
+      </div>
+    {/if}
   </div>
   <div class="text-text-primary text-xs">
     <Trans>A 24-word phrase you write down and keep offline.</Trans>

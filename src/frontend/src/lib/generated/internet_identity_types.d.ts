@@ -503,6 +503,11 @@ export interface AuthnMethodData {
    * must be of the `String` variant. This restriction may be lifted in the future.
    */
   'metadata' : MetadataMapV2,
+  /**
+   * When the method was added. Absent if it was added before II recorded it.
+   * Ignored in `authn_method_add` and `authn_method_replace`: the canister sets it.
+   */
+  'created_at' : [] | [Timestamp],
   'last_authentication' : [] | [Timestamp],
   'authn_method' : AuthnMethod,
 }
@@ -2153,6 +2158,10 @@ export interface OpenIdCredential {
   'iss' : Iss,
   'sub' : Sub,
   'metadata' : MetadataMapV2,
+  /**
+   * When the account was linked. Absent if it was linked before II recorded it.
+   */
+  'created_at' : [] | [Timestamp],
   /**
    * SSO discovery domain this credential was verified through. `None` for
    * direct-provider credentials (Google / Apple / Microsoft).

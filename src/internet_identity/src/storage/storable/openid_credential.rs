@@ -44,6 +44,10 @@ pub struct StorableOpenIdCredential {
     /// the candid `OpenIdCredentialData`.
     #[n(7)]
     pub stable_id: Option<String>,
+    /// When the credential was linked to the anchor. `None` for credentials linked
+    /// before II recorded it.
+    #[n(8)]
+    pub created_at_ns: Option<Timestamp>,
 }
 
 impl StorableOpenIdCredential {
@@ -85,6 +89,7 @@ impl From<StorableOpenIdCredential> for OpenIdCredential {
             sso_domain: value.sso_domain.map(Domain::from_stored),
             sso_name: value.sso_name,
             stable_id: value.stable_id,
+            created_at_ns: value.created_at_ns,
         }
     }
 }
@@ -104,6 +109,7 @@ impl From<OpenIdCredential> for StorableOpenIdCredential {
             sso_domain: value.sso_domain.map(String::from),
             sso_name: value.sso_name,
             stable_id: value.stable_id,
+            created_at_ns: value.created_at_ns,
         }
     }
 }
@@ -125,6 +131,7 @@ mod tests {
             sso_domain,
             sso_name,
             stable_id: None,
+            created_at_ns: None,
         }
     }
 
