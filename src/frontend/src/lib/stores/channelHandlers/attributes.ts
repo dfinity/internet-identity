@@ -894,6 +894,11 @@ export const handleIcrc3ConsentAttributes =
         });
         const emailRequested = requestedEmailKeys.length > 0;
 
+        // The authorization a share-as-before pass restarted from. The identity
+        // switch that caused the restart may not have replaced it in
+        // `authorizedStore` yet, so the next pass waits for a different one
+        // rather than pairing the new identity with the earlier account.
+        let restartedAuthorized: Authorized | undefined;
         for (;;) {
           // Held until this pass knows its answer, so authorizing does not take
           // the screen the user is on while the pipeline is still reading what
@@ -910,7 +915,14 @@ export const handleIcrc3ConsentAttributes =
           // the delegation while a consent context is pending, so it is minted
           // for the identity the user settles on here.
           const answerPromise = (async () => {
-            const authorized = await waitForStore(authorizedStore);
+            const authorized = await waitForStore(
+              authorizedStore,
+              (currentAuthorized) =>
+                currentAuthorized !== restartedAuthorized
+                  ? currentAuthorized
+                  : undefined,
+            );
+            restartedAuthorized = undefined;
             const knownRequestedKeys = requestedKeys.filter((key) =>
               KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)),
             );
@@ -928,6 +940,9 @@ export const handleIcrc3ConsentAttributes =
                 authorized,
                 releaseScreen: releasePassScreen,
               });
+              if (outcome === "restart") {
+                restartedAuthorized = authorized;
+              }
               if (outcome !== "ask") {
                 return outcome;
               }
