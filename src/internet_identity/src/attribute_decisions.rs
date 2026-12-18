@@ -65,7 +65,8 @@ pub fn declined_attribute_problems(
 
 /// Remembers, for the account whose principal is `account_principal` at `origin`, the
 /// values in `shared_values` (by the key as the app asked for it) as shared and the keys in
-/// `declined_attributes` as declined, at `now`. Choices for other keys stay.
+/// `declined_attributes` as declined, at `now`. A key both shared and declined is
+/// remembered as shared. Choices for other keys stay.
 pub fn record_attribute_decisions(
     anchor: &Anchor,
     origin: &FrontendHostname,
@@ -84,12 +85,12 @@ pub fn record_attribute_decisions(
             .read_anchor_application_config(anchor_number, origin)
             .unwrap_or_default();
         let mut decisions = config.attribute_decisions(account_principal);
-        for (key, value) in shared_values {
+        for (key, value) in &shared_values {
             let choice = AttributeChoice::Shared {
                 value_sha256: sha256(value.as_bytes()),
             };
             decisions.insert(
-                key,
+                key.clone(),
                 AttributeDecision {
                     choice,
                     decided_at_ns: now,
@@ -97,8 +98,12 @@ pub fn record_attribute_decisions(
             );
         }
         for key in declined_attributes {
+            let key = key.to_string();
+            if shared_values.contains_key(&key) {
+                continue;
+            }
             decisions.insert(
-                key.to_string(),
+                key,
                 AttributeDecision {
                     choice: AttributeChoice::Declined,
                     decided_at_ns: now,

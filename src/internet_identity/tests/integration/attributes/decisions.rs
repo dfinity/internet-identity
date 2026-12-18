@@ -123,6 +123,33 @@ fn should_report_what_the_account_shared_and_declined() {
 }
 
 #[test]
+fn should_keep_a_shared_key_that_is_also_declined() {
+    let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
+
+    share_email(
+        &env,
+        canister_id,
+        principal,
+        identity_number,
+        None,
+        vec!["email"],
+    )
+    .expect("sharing refused");
+
+    assert_eq!(
+        email_and_name_metadata(
+            &env,
+            canister_id,
+            principal,
+            identity_number,
+            Some(ORIGIN),
+            None
+        ),
+        Ok((shared_unscoped(), None))
+    );
+}
+
+#[test]
 fn should_report_nothing_for_another_account_at_the_same_app() {
     let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
     share_email(&env, canister_id, principal, identity_number, None, vec![])
