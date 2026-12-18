@@ -637,7 +637,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
       // granted every claim in the allowlist (e.g. missing verified_email).
       // TODO: pass `[requestedKeys]` once the canister silently drops unknown
       // keys; today it errors on unknown names, so fetch everything and
-      // filter via `availableKeys` below.
+      // filter via `availableValues` below.
       const available = await authenticated.actor
         .list_available_attributes({
           identity_number: authenticated.identityNumber,
