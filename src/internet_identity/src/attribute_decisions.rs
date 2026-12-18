@@ -301,6 +301,7 @@ mod tests {
                 sub: "user".to_string(),
                 aud: "client".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: Some(Domain::try_from(domain.as_str()).expect("a valid domain")),
                 sso_name: None,
