@@ -779,7 +779,10 @@ export const handleIcrc3ConsentAttributes =
             // Error (or invalid origin) already reported — resolve the consent
             // result so the UI transitions away from the loading state instead
             // of hanging.
-            attributeConsentStore.setConsent({ attributes: [] });
+            attributeConsentStore.setConsent({
+              attributes: [],
+              offeredAttributes: [],
+            });
             return;
           }
 
@@ -795,7 +798,10 @@ export const handleIcrc3ConsentAttributes =
             // certify an empty set so the UI skips the empty picker view.
             attributeSpecs = [];
             declinedAttributes = [];
-            attributeConsentStore.setConsent({ attributes: [] });
+            attributeConsentStore.setConsent({
+              attributes: [],
+              offeredAttributes: [],
+            });
           } else {
             const outcome = await Promise.race([
               waitForStore(attributeConsentResultStore).then((consent) => ({
@@ -820,11 +826,7 @@ export const handleIcrc3ConsentAttributes =
               outcome.consent.attributes.map(requestedKeyOf),
             );
             declinedAttributes = [
-              ...new Set(
-                pipeline.groups.flatMap((group) =>
-                  group.options.map(requestedKeyOf),
-                ),
-              ),
+              ...new Set(outcome.consent.offeredAttributes.map(requestedKeyOf)),
             ].filter((key) => !sharedKeys.has(key));
           }
 

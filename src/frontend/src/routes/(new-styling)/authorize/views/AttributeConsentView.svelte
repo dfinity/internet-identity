@@ -173,8 +173,14 @@
   const initialSelection = (
     group: MergedGroup,
   ): { checked: boolean; selectedIndex: number } => {
-    const sharedIndex = group.options.findIndex((option) =>
-      option.originals.some((original) => original.previouslyShared === true),
+    const sharedIndex = group.options.findIndex(
+      (option) =>
+        option.originals.some(
+          (original) => original.previouslyShared === true,
+        ) &&
+        option.originals.every(
+          (original) => original.previouslyShared !== false,
+        ),
     );
     if (sharedIndex >= 0) return { checked: true, selectedIndex: sharedIndex };
     const isDeclined = group.options.some((option) =>
@@ -260,9 +266,13 @@
         mergeGroups(resolveAttributeGroups(requestedKeys, available)),
       );
       await Promise.all(ssoDomainsIn(groups).map(discoverSsoName));
-      selections.clear();
-      for (const group of groups) {
-        const preferred =
+
+      const previousGroups = new Map(
+        displayGroups.map((group) => [groupId(group), group]),
+      );
+      const nextSelections = groups.map((group) => {
+        const id = groupId(group);
+        const preferredIndex =
           preferredAddress !== undefined &&
           (group.name === "email" || group.name === "verified_email")
             ? group.options.findIndex(
@@ -271,10 +281,36 @@
                   preferredAddress.toLowerCase(),
               )
             : -1;
-        selections.set(groupId(group), {
-          checked: true,
-          selectedIndex: preferred >= 0 ? preferred : 0,
-        });
+        if (preferredIndex >= 0) {
+          return {
+            id,
+            selection: { checked: true, selectedIndex: preferredIndex },
+          };
+        }
+        const previousSelection = selections.get(id);
+        const previousOption = previousGroups
+          .get(id)
+          ?.options.at(previousSelection?.selectedIndex ?? 0);
+        if (previousSelection === undefined || previousOption === undefined) {
+          return { id, selection: initialSelection(group) };
+        }
+        const selectedIndex = group.options.findIndex(
+          (o) =>
+            o.display.key === previousOption.display.key &&
+            o.display.displayValue === previousOption.display.displayValue,
+        );
+        return {
+          id,
+          selection: {
+            checked: previousSelection.checked,
+            selectedIndex: Math.max(selectedIndex, 0),
+          },
+        };
+      });
+
+      selections.clear();
+      for (const { id, selection } of nextSelections) {
+        selections.set(id, selection);
       }
       displayGroups = groups;
     } catch (error) {
@@ -317,7 +353,7 @@
   const handleSkip = () => {
     verifiedEmailConsentFunnel.trigger(VerifiedEmailConsentEvents.Skipped);
     verifiedEmailConsentFunnel.close();
-    onConsent({ attributes: [] });
+    onConsent({ attributes: [], offeredAttributes: [] });
   };
 
   const handleDenyAll = (groups: MergedGroup[]) => {
@@ -343,7 +379,12 @@
       });
     }
     verifiedEmailConsentFunnel.close();
-    onConsent({ attributes });
+    onConsent({
+      attributes,
+      offeredAttributes: groups.flatMap((group) =>
+        group.options.flatMap((option) => option.originals),
+      ),
+    });
   };
 
   /** Wrap a runtime value in Unicode bidi isolation marks so a Latin-script
