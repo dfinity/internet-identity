@@ -39,7 +39,7 @@ fn verified_dns_input(addr: &str) -> EmailChallengeDnsInput {
 /// the email with `II-Verify-{nonce}` in the Subject → smtp_request
 /// → resolve DKIM via DoH → poll status until terminal. Returns the
 /// terminal status.
-fn run_verified_doh_flow(
+pub(crate) fn run_verified_doh_flow(
     env: &pocket_ic::PocketIc,
     canister_id: candid::Principal,
     sender: candid::Principal,

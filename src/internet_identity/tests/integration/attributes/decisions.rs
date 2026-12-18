@@ -1,26 +1,27 @@
 //! Tests that II remembers what the user shared and declined per account at an app, and
 //! reports it as `AttributeMetadata` when listing attributes.
 
-use super::{
-    build_fake_google_jwt_and_jwks, setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid,
-    FakeJwtInput,
-};
+use super::{setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid};
+use crate::email_recovery::TEST_DOMAIN;
+use crate::verified_emails::run_verified_doh_flow;
 use candid::Principal;
 use canister_tests::api::internet_identity as api;
 use canister_tests::api::internet_identity::api_v2;
-use canister_tests::framework::{principal_2, time};
+use canister_tests::framework::{principal_2, upgrade_ii_canister_with_arg, II_WASM};
 use internet_identity_interface::internet_identity::types::attributes::{
     AttributeMetadata, AttributeSpec, ListAvailableAttributesError, ListAvailableAttributesRequest,
     PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest,
 };
-use internet_identity_interface::internet_identity::types::{AccountNumber, AnchorNumber};
+use internet_identity_interface::internet_identity::types::email_challenge::EmailChallengeStatus;
+use internet_identity_interface::internet_identity::types::{
+    AccountNumber, AnchorNumber, DohConfig, InternetIdentityInit,
+};
 use pocket_ic::PocketIc;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
 
 const ORIGIN: &str = "https://some-dapp.com";
 const OTHER_ORIGIN: &str = "https://other-dapp.com";
-const GOOGLE_ISSUER: &str = "https://accounts.google.com";
 const GOOGLE_EMAIL: &str = "openid:https://accounts.google.com:email";
 const GOOGLE_NAME: &str = "openid:https://accounts.google.com:name";
 
@@ -350,127 +351,92 @@ fn should_clear_choices_when_the_app_is_forgotten() {
 
 #[test]
 fn should_keep_scoped_and_unscoped_choices_apart() {
-    let (env, canister_id, principal, identity_number, personal_email, personal_name) =
+    let (env, canister_id, principal, identity_number, personal_email, _) =
         setup_icrc3_test_env_with_fake_openid();
-    let personal_sub = "1000000000000000001";
-    let work_email = "bob.work@icrc3-test.invalid";
-    let work_sub = "1000000000000000002";
-    let google_client_id =
-        "360587991668-63bpc1gngp1s5gbo1aldal4a50c1j0bb.apps.googleusercontent.com";
-    let salt = [42u8; 32];
-    let link_google_account = |sub: &str, email: &str, name: &str| {
-        let now_secs = time(&env) / 1_000_000_000;
-        let (jwt, _) = build_fake_google_jwt_and_jwks(FakeJwtInput {
-            salt: &salt,
-            principal: &principal,
-            issuer: GOOGLE_ISSUER,
-            aud: google_client_id,
-            sub,
-            email,
-            name,
-            email_verified: true,
-            iat_secs: now_secs - 60,
-            exp_secs: now_secs + 3_600,
-            extra_claims: &[],
-        });
-        api::openid_credential_add(&env, canister_id, principal, identity_number, &jwt, &salt)
-            .expect("openid_credential_add call failed")
-            .expect("linking the Google account refused");
-    };
-    let share_google_email = |value: &str, omit_scope: bool| {
-        let request = PrepareIcrc3AttributeRequest {
-            identity_number,
-            origin: ORIGIN.to_string(),
-            unmapped_origin: None,
-            account_number: None,
-            attributes: vec![AttributeSpec {
-                key: GOOGLE_EMAIL.to_string(),
-                value: Some(value.as_bytes().to_vec()),
-                omit_scope,
-            }],
-            nonce: vec![0u8; 32],
-            declined_attributes: None,
-        };
-        api::prepare_icrc3_attributes(&env, canister_id, principal, request)
-            .expect("prepare_icrc3_attributes call failed")
-            .expect("sharing refused");
-    };
-
-    share_google_email(&personal_email, false);
-
-    // A Google key certifies the identity's first Google account, so the work account
-    // goes first: link it, then unlink and relink the personal one behind it.
-    link_google_account(work_sub, work_email, "Bob Work");
-    api::openid_credential_remove(
+    let work_email = "bob.work@test.example.com";
+    upgrade_ii_canister_with_arg(
         &env,
         canister_id,
-        principal,
-        identity_number,
-        &(
-            GOOGLE_ISSUER.to_string(),
-            personal_sub.to_string(),
-            google_client_id.to_string(),
-        ),
+        II_WASM.clone(),
+        Some(InternetIdentityInit {
+            doh_config: Some(Some(DohConfig {
+                reserved_domains: Some(vec![TEST_DOMAIN.into()]),
+                max_cache_age_secs: Some(3600),
+            })),
+            related_origins: Some(vec!["https://id.ai".into()]),
+            ..Default::default()
+        }),
     )
-    .expect("openid_credential_remove call failed")
-    .expect("unlinking the personal account refused");
-    link_google_account(personal_sub, &personal_email, &personal_name);
-    share_google_email(work_email, true);
-
-    // A listing reports the identity's first Google account as the Google email row.
-    let google_email_row = || {
-        let request = ListAvailableAttributesRequest {
-            identity_number,
-            attributes: None,
-            include_private_relay_emails: None,
-            origin: Some(ORIGIN.to_string()),
-            account_number: None,
-        };
-        let rows = api::list_available_attributes(&env, canister_id, principal, request)
-            .expect("list_available_attributes call failed")
-            .expect("listing refused");
-        let (_, value, metadata) = rows
-            .into_iter()
-            .find(|(key, _, _)| key == GOOGLE_EMAIL)
-            .expect("no Google email row");
-        (
-            String::from_utf8(value).expect("email is not UTF-8"),
-            metadata,
-        )
-    };
-
+    .expect("upgrade enabling verified emails failed");
     assert_eq!(
-        google_email_row(),
-        (
-            work_email.to_string(),
-            Some(AttributeMetadata {
-                previously_shared: Some(false),
-                previously_shared_unscoped: Some(true),
-            }),
-        )
+        run_verified_doh_flow(&env, canister_id, principal, identity_number, work_email),
+        EmailChallengeStatus::RegistrationSucceeded
     );
 
-    api::openid_credential_remove(
-        &env,
-        canister_id,
-        principal,
+    let request = PrepareIcrc3AttributeRequest {
         identity_number,
-        &(
-            GOOGLE_ISSUER.to_string(),
-            work_sub.to_string(),
-            google_client_id.to_string(),
-        ),
-    )
-    .expect("openid_credential_remove call failed")
-    .expect("unlinking the work account refused");
+        origin: ORIGIN.to_string(),
+        unmapped_origin: None,
+        account_number: None,
+        attributes: vec![
+            AttributeSpec {
+                key: GOOGLE_EMAIL.to_string(),
+                value: Some(personal_email.as_bytes().to_vec()),
+                omit_scope: false,
+            },
+            AttributeSpec {
+                key: "email".to_string(),
+                value: Some(work_email.as_bytes().to_vec()),
+                omit_scope: true,
+            },
+        ],
+        nonce: vec![0u8; 32],
+        declined_attributes: None,
+    };
+    api::prepare_icrc3_attributes(&env, canister_id, principal, request)
+        .expect("prepare_icrc3_attributes call failed")
+        .expect("sharing refused");
+
+    let request = ListAvailableAttributesRequest {
+        identity_number,
+        attributes: None,
+        include_private_relay_emails: None,
+        origin: Some(ORIGIN.to_string()),
+        account_number: None,
+    };
+    let email_rows: Vec<(String, String, Option<AttributeMetadata>)> =
+        api::list_available_attributes(&env, canister_id, principal, request)
+            .expect("list_available_attributes call failed")
+            .expect("listing refused")
+            .into_iter()
+            .filter(|(key, _, _)| key.ends_with("email"))
+            .map(|(key, value, metadata)| {
+                let value = String::from_utf8(value).expect("email is not UTF-8");
+                (key, value, metadata)
+            })
+            .collect();
+
+    // A bare key is its own unscoped attribute name, so both flags read the same choice.
     assert_eq!(
-        google_email_row(),
-        (
-            personal_email,
-            Some(AttributeMetadata {
-                previously_shared: Some(true),
-                previously_shared_unscoped: Some(false),
-            }),
-        )
+        email_rows,
+        vec![
+            (
+                GOOGLE_EMAIL.to_string(),
+                personal_email,
+                Some(AttributeMetadata {
+                    previously_shared: Some(true),
+                    previously_shared_unscoped: Some(false),
+                }),
+            ),
+            (
+                "email".to_string(),
+                work_email.to_string(),
+                Some(AttributeMetadata {
+                    previously_shared: Some(true),
+                    previously_shared_unscoped: Some(true),
+                }),
+            ),
+            ("verified_email".to_string(), work_email.to_string(), None),
+        ]
     );
 }
