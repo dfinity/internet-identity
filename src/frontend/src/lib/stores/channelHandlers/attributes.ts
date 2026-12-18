@@ -550,11 +550,12 @@ const certifyAndSend = async (params: {
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
  * `"ask"` where the user has to be asked: no earlier choice, a new value
  * since, or keys the canister can't answer this way. Resolves `"restart"`
- * without answering when the authorized account is no longer `authorized` by
- * the time the answer is certified or has failed, so a switch of identity
- * mid-call never sends the earlier account's attributes or error. Resolves
- * `"done"` once the request is answered, or its failure reported through
- * `onError`. `releaseScreen` is called once the answer is certified.
+ * without answering when, by the time the answer is certified or has failed,
+ * the authorized account is no longer `authorized` or the signed-in identity
+ * number has changed, so a switch of identity mid-call never sends the
+ * earlier account's attributes or error. Resolves `"done"` once the request
+ * is answered, or its failure reported through `onError`. `releaseScreen` is
+ * called once the answer is certified.
  */
 const shareAsBefore = async (params: {
   channel: Channel;
@@ -576,8 +577,11 @@ const shareAsBefore = async (params: {
     authorized,
     releaseScreen,
   } = params;
+  const authenticated = await waitForStore(authenticationStore);
+  const hasIdentityChanged = () =>
+    get(authorizedStore) !== authorized ||
+    get(authenticationStore)?.identityNumber !== authenticated.identityNumber;
   try {
-    const authenticated = await waitForStore(authenticationStore);
     const validationResult = await validateDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin,
@@ -613,13 +617,13 @@ const shareAsBefore = async (params: {
       origin,
       message,
     });
-    if (get(authorizedStore) !== authorized) {
+    if (hasIdentityChanged()) {
       return "restart";
     }
     await channel.send({ jsonrpc: "2.0", id: requestId, result });
     return "done";
   } catch (error) {
-    if (get(authorizedStore) !== authorized) {
+    if (hasIdentityChanged()) {
       return "restart";
     }
     if (isCanisterError<PrepareIcrc3AttributeError>(error)) {
