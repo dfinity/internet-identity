@@ -132,6 +132,7 @@ fn should_enforce_cumulative_device_limit() {
         protection: DeviceProtection::Unprotected,
         origin: None,
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata: None,
     };
 
@@ -210,6 +211,7 @@ fn should_allow_protection_only_on_recovery_phrases() {
         protection: DeviceProtection::Protected,
         origin: None,
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata: None,
     });
 
@@ -625,6 +627,7 @@ fn sample_device() -> Device {
         protection: DeviceProtection::Unprotected,
         origin: Some("https://fooo.bar".to_string()),
         last_usage_timestamp: Some(465789),
+        created_at_ns: None,
         metadata: None,
     }
 }
@@ -640,6 +643,7 @@ fn device(n: u8) -> Device {
         protection: DeviceProtection::Unprotected,
         origin: Some(format!("https://foo{n}.bar")),
         last_usage_timestamp: Some(n as u64),
+        created_at_ns: None,
         metadata: None,
     }
 }
@@ -656,6 +660,7 @@ fn large_device(n: u8) -> Device {
         protection: DeviceProtection::Unprotected,
         origin: Some("https://rdmx6-jaaaa-aaaaa-aaadq-cai.foobar.icp0.io".to_string()),
         last_usage_timestamp: Some(12345679),
+        created_at_ns: None,
         metadata: Some(HashMap::from([(
             "key".to_string(),
             MetadataEntry::String("a".repeat(40)),
@@ -674,6 +679,7 @@ fn recovery_phrase(n: u8, protection: DeviceProtection) -> Device {
         protection,
         origin: None,
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata: None,
     }
 }
@@ -684,6 +690,7 @@ fn openid_credential(n: u8) -> OpenIdCredential {
         sub: n.to_string(),
         aud: "example-aud".into(),
         last_usage_timestamp: Some(n.into()),
+        created_at_ns: None,
         metadata: HashMap::default(),
         sso_domain: None,
         sso_name: None,
@@ -721,6 +728,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://id.ai".to_string()),
             last_usage_timestamp: Some(987654321),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(passkey_device.clone()).unwrap();
@@ -768,6 +776,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://identity.ic0.app".to_string()),
             last_usage_timestamp: Some(111111111),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(recovery_passkey.clone()).unwrap();
@@ -824,6 +833,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: None,
             last_usage_timestamp: Some(222222222),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(seed_phrase.clone()).unwrap();
@@ -857,6 +867,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Protected,
             origin: None,
             last_usage_timestamp: Some(333333333),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(protected_seed.clone()).unwrap();
@@ -883,6 +894,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://identity.ic0.app".to_string()),
             last_usage_timestamp: None,
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(device_empty_alias.clone()).unwrap();
@@ -909,6 +921,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: None, // No origin specified
             last_usage_timestamp: Some(444444444),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(device_no_origin.clone()).unwrap();
@@ -939,6 +952,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://identity.ic0.app".to_string()),
             last_usage_timestamp: Some(100),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(auth_passkey).unwrap();
@@ -954,6 +968,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://identity.ic0.app".to_string()),
             last_usage_timestamp: Some(200),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(recovery_passkey).unwrap();
@@ -969,6 +984,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Protected,
             origin: None,
             last_usage_timestamp: Some(300),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(seed_phrase).unwrap();
@@ -1053,6 +1069,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://id.ai".to_string()),
             last_usage_timestamp: Some(123456789),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(device.clone()).unwrap();
@@ -1095,6 +1112,7 @@ mod from_conversion_tests {
                 protection: DeviceProtection::Unprotected,
                 origin: Some("https://id.ai".to_string()),
                 last_usage_timestamp: Some(123456789),
+                created_at_ns: None,
                 metadata: None,
             };
             anchor.add_device(device.clone()).unwrap();
@@ -1158,6 +1176,7 @@ mod from_conversion_tests {
             protection: DeviceProtection::Unprotected,
             origin: Some("https://id.ai".to_string()),
             last_usage_timestamp: Some(123456789),
+            created_at_ns: None,
             metadata: None,
         };
         anchor.add_device(device.clone()).unwrap();

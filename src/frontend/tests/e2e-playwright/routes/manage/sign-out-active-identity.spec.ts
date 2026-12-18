@@ -51,6 +51,7 @@ test.describe("Sign-out confirmation targets the active identity", () => {
         purpose: { Recovery: null },
       },
       last_authentication: [],
+      created_at: [],
     });
 
     await page.goto(II_URL);

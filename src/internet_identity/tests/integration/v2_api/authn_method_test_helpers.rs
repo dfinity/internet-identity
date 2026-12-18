@@ -11,20 +11,22 @@ use pocket_ic::PocketIc;
 use serde_bytes::ByteBuf;
 use std::collections::HashMap;
 
-pub fn assert_eq_ignoring_last_authentication(a: &AuthnMethodData, b: &AuthnMethodData) {
+pub fn assert_eq_ignoring_timestamps(a: &AuthnMethodData, b: &AuthnMethodData) {
     assert_eq!(
         AuthnMethodData {
             last_authentication: None,
+            created_at: None,
             ..a.clone()
         },
         AuthnMethodData {
             last_authentication: None,
+            created_at: None,
             ..b.clone()
         }
     );
 }
 
-pub fn assert_eq_ignoring_last_authentication_multiple(
+pub fn assert_eq_ignoring_timestamps_multiple(
     authn_methods1: &[AuthnMethodData],
     authn_methods2: &[AuthnMethodData],
 ) {
@@ -32,7 +34,7 @@ pub fn assert_eq_ignoring_last_authentication_multiple(
         .iter()
         .zip(authn_methods2.iter())
         .for_each(|(a, b)| {
-            assert_eq_ignoring_last_authentication(a, b);
+            assert_eq_ignoring_timestamps(a, b);
         });
 }
 
@@ -152,6 +154,7 @@ pub fn sample_webauthn_authn_method(i: u8) -> AuthnMethodData {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     }
 }
 
@@ -175,6 +178,7 @@ pub fn sample_recovery_authn_method(i: u8) -> AuthnMethodData {
             purpose: AuthnMethodPurpose::Recovery,
         },
         last_authentication: None,
+        created_at: None,
     }
 }
 

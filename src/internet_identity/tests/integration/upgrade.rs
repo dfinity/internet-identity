@@ -162,3 +162,31 @@ fn should_report_no_browsers_for_an_anchor_from_the_previous_release() -> Result
 
     Ok(())
 }
+
+/// Verifies that access methods added under the previous release, which did not record
+/// when they were added, report no `created_at` after an upgrade.
+#[test]
+fn should_report_no_created_at_for_access_methods_from_the_previous_release(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = install_ii_canister(&env, II_WASM_PREVIOUS.clone());
+    let identity_number = flows::register_anchor(&env, canister_id);
+    api::add(
+        &env,
+        canister_id,
+        principal_1(),
+        identity_number,
+        &recovery_device_data_1(),
+    )?;
+
+    upgrade_ii_canister(&env, canister_id, II_WASM.clone());
+
+    let info =
+        api::api_v2::identity_info(&env, canister_id, principal_1(), identity_number)?.unwrap();
+    assert_eq!(info.authn_methods.len(), 2);
+    for authn_method in info.authn_methods {
+        assert_eq!(authn_method.created_at, None);
+    }
+
+    Ok(())
+}

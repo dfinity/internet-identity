@@ -1011,6 +1011,7 @@ export const swapToLegacyOnlyIdentity = async (
       purpose: { Authentication: null },
     },
     last_authentication: [],
+    created_at: [],
   });
 
   const modernIdentity = await CredentialIdentity.fromCredential(

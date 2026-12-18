@@ -81,6 +81,7 @@ export class AddAccessMethodFlow {
         sub,
         metadata,
         last_usage_timestamp: [],
+        created_at: [],
         // `sso_domain` / `sso_name` are populated by the canister when
         // the credential is later returned via `get_anchor_info`; the
         // FE-constructed echo of the just-added credential doesn't know

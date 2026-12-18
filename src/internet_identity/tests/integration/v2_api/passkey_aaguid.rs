@@ -50,6 +50,7 @@ fn should_set_and_get_aaguid_via_identity_registration_finish() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
@@ -88,6 +89,7 @@ fn should_set_and_get_aaguid_via_authn_method_add() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number =
@@ -106,6 +108,7 @@ fn should_set_and_get_aaguid_via_authn_method_add() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     authn_method_add(
@@ -170,6 +173,7 @@ fn should_set_and_get_aaguid_via_authn_method_replace() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number =
@@ -188,6 +192,7 @@ fn should_set_and_get_aaguid_via_authn_method_replace() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     authn_method_replace(
@@ -243,6 +248,7 @@ fn should_set_and_get_aaguid_via_authn_method_registration_mode_exit() -> Result
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number =
@@ -299,6 +305,7 @@ fn should_set_and_get_aaguid_via_authn_method_registration_mode_exit() -> Result
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     authn_method_registration_mode_exit(
@@ -361,6 +368,7 @@ fn should_get_aaguid_via_identity_info() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
@@ -397,6 +405,7 @@ fn should_handle_missing_aaguid_gracefully() {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
@@ -433,6 +442,7 @@ fn should_enforce_unique_passkey_pubkeys_and_free_them_on_change_and_remove(
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     // 1. Register an anchor with a passkey (anchor A0 with pubkey P0).
@@ -594,6 +604,7 @@ fn should_enforce_unique_passkey_pubkeys_in_registration_mode_flows() -> Result<
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     // Create first identity A0 with passkey P0.
