@@ -717,9 +717,9 @@ export const handleIcrc3ConsentAttributes =
           return;
         }
 
-        // Held until this request has a screen of its own or nothing to show, so
-        // authorizing does not take the screen the user is on while the pipeline
-        // is still reading what this app may ask for.
+        // Held until this request knows its answer, so authorizing does not take
+        // the screen the user is on while the pipeline is still reading what this
+        // app may ask for.
         releaseScreen = claimScreen();
 
         // Only unscoped email/verified_email; scoped keys are pinned to
@@ -795,6 +795,8 @@ export const handleIcrc3ConsentAttributes =
               omit_scope: attr.omitScope,
             }));
           }
+
+          releaseScreen?.();
 
           const accountNumber = await pipeline.accountNumberPromise;
           await certifyAndSend({
