@@ -91,7 +91,8 @@ describe("an attributes request around a switch of identity", () => {
     return context.groups.at(0)?.options.at(0)?.displayValue;
   };
 
-  const share = () => attributeConsentStore.setConsent({ attributes: [] });
+  const share = () =>
+    attributeConsentStore.setConsent({ attributes: [], offeredAttributes: [] });
 
   const answerSignedBy = (name: string) => ({
     jsonrpc: "2.0",
