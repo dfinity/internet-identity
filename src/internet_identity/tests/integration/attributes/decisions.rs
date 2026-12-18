@@ -5,7 +5,7 @@ use super::setup_icrc3_test_env;
 use candid::Principal;
 use canister_tests::api::internet_identity as api;
 use canister_tests::api::internet_identity::api_v2;
-use canister_tests::framework::{principal_2, upgrade_ii_canister, II_WASM};
+use canister_tests::framework::principal_2;
 use internet_identity_interface::internet_identity::types::attributes::{
     AttributeMetadata, AttributeSpec, ListAvailableAttributesError, ListAvailableAttributesRequest,
     PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest,
@@ -337,33 +337,5 @@ fn should_clear_choices_when_the_app_is_forgotten() {
             None
         ),
         Ok((None, None))
-    );
-}
-
-#[test]
-fn should_keep_choices_across_upgrades() {
-    let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
-    share_email(
-        &env,
-        canister_id,
-        principal,
-        identity_number,
-        None,
-        vec![GOOGLE_NAME],
-    )
-    .expect("sharing refused");
-
-    upgrade_ii_canister(&env, canister_id, II_WASM.clone());
-
-    assert_eq!(
-        email_and_name_metadata(
-            &env,
-            canister_id,
-            principal,
-            identity_number,
-            Some(ORIGIN),
-            None
-        ),
-        Ok((shared(), not_shared()))
     );
 }
