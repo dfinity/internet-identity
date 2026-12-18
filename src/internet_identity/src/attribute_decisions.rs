@@ -242,7 +242,7 @@ pub fn with_attribute_metadata(
     rows_with_metadata
 }
 
-/// What the account numbered `account_number` (the default account where `None`) of
+/// What the account numbered `account_number` (the unnumbered account where `None`) of
 /// `anchor_number` at `origin` chose within [`ATTRIBUTE_DECISION_RETENTION_NS`] before
 /// `now`. None where there is no such account.
 fn read_attribute_decisions(

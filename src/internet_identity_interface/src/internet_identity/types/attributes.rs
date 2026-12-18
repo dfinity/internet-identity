@@ -650,7 +650,10 @@ pub struct PrepareIcrc3AttributeRequest {
     pub account_number: Option<AccountNumber>,
     pub attributes: Vec<AttributeSpec>,
     pub nonce: Vec<u8>,
-    /// Keys the app asked for, as it asked for them, that the user chose not to share.
+    /// Keys the app asked for, as it asked for them, that the user chose not to share,
+    /// remembered as declined for the account. Every attribute certified by the same call
+    /// is remembered as shared for the account under the key as the app asked for it,
+    /// whoever the caller.
     pub declined_attributes: Option<Vec<String>>,
 }
 
