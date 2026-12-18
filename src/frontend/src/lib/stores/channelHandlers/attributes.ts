@@ -442,19 +442,17 @@ const resolveConsentPipeline = async (params: {
 
 /**
  * Fetch the signature of a `message` that `prepare_icrc3_attributes` returned
- * and hand both to the relying party. The signature is retried because
- * certification lags the prepare call by a few heartbeats.
+ * and resolve both, base64-encoded, as the result of the relying party's
+ * request. The signature is retried because certification lags the prepare
+ * call by a few heartbeats.
  */
-const sendCertifiedMessage = async (params: {
-  channel: Channel;
-  requestId: string | number;
+const certifyMessage = async (params: {
   authenticated: { identityNumber: bigint; actor: Authenticated["actor"] };
   accountNumber: bigint | undefined;
   origin: string;
   message: Uint8Array | number[];
-}): Promise<void> => {
-  const { channel, requestId, authenticated, accountNumber, origin, message } =
-    params;
+}): Promise<{ data: string; signature: string }> => {
+  const { authenticated, accountNumber, origin, message } = params;
   const { signature } = await retryFor(8, () =>
     authenticated.actor
       .get_icrc3_attributes({
@@ -466,20 +464,16 @@ const sendCertifiedMessage = async (params: {
       .then(throwCanisterError),
   );
 
-  await channel.send({
-    jsonrpc: "2.0",
-    id: requestId,
-    result: {
-      data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
-      signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
-    },
-  });
+  return {
+    data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
+    signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
+  };
 };
 
 /**
  * Drive the canister's two-phase ICRC-3 certification and hand the result
  * back to the relying party: `prepare_icrc3_attributes` returns a message
- * to certify, {@link sendCertifiedMessage} its signature. Shared by both
+ * to certify, {@link certifyMessage} its signature. Shared by both
  * ICRC-3 handlers.
  */
 const certifyAndSend = async (params: {
@@ -525,14 +519,13 @@ const certifyAndSend = async (params: {
       })
       .then(throwCanisterError);
 
-    await sendCertifiedMessage({
-      channel,
-      requestId,
+    const result = await certifyMessage({
       authenticated,
       accountNumber,
       origin,
       message,
     });
+    await channel.send({ jsonrpc: "2.0", id: requestId, result });
   } catch (error) {
     console.error(error);
     onError("attributes-failed");
@@ -545,9 +538,12 @@ const certifyAndSend = async (params: {
  * `prepare_icrc3_attributes` without a value (an unscoped key with
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
  * `"ask"` where the user has to be asked: no earlier choice, a new value
- * since, or keys the canister can't answer this way. Resolves `"done"` once
- * the request is answered, or its failure reported through `onError`.
- * `releaseScreen` is called once the answer is certified.
+ * since, or keys the canister can't answer this way. Resolves `"restart"`
+ * without answering when the authorized account is no longer `authorized` by
+ * the time the answer is certified or has failed, so a switch of identity
+ * mid-call never sends the earlier account's attributes or error. Resolves
+ * `"done"` once the request is answered, or its failure reported through
+ * `onError`. `releaseScreen` is called once the answer is certified.
  */
 const shareAsBefore = async (params: {
   channel: Channel;
@@ -558,7 +554,7 @@ const shareAsBefore = async (params: {
   requestedKeys: string[];
   authorized: Authorized;
   releaseScreen: () => void;
-}): Promise<"done" | "ask"> => {
+}): Promise<"done" | "ask" | "restart"> => {
   const {
     channel,
     onError,
@@ -600,16 +596,21 @@ const shareAsBefore = async (params: {
       .then(throwCanisterError);
     releaseScreen();
 
-    await sendCertifiedMessage({
-      channel,
-      requestId,
+    const result = await certifyMessage({
       authenticated,
       accountNumber,
       origin,
       message,
     });
+    if (get(authorizedStore) !== authorized) {
+      return "restart";
+    }
+    await channel.send({ jsonrpc: "2.0", id: requestId, result });
     return "done";
   } catch (error) {
+    if (get(authorizedStore) !== authorized) {
+      return "restart";
+    }
     if (isCanisterError<PrepareIcrc3AttributeError>(error)) {
       switch (error.type) {
         case "ConsentRequired":
@@ -880,11 +881,6 @@ export const handleIcrc3ConsentAttributes =
           return;
         }
 
-        // Held until this request knows its answer, so authorizing does not take
-        // the screen the user is on while the pipeline is still reading what this
-        // app may ask for.
-        releaseScreen = claimScreen();
-
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
         const requestedEmailKeys = requestedKeys.filter((key) => {
@@ -895,6 +891,16 @@ export const handleIcrc3ConsentAttributes =
         const emailRequested = requestedEmailKeys.length > 0;
 
         for (;;) {
+          // Held until this pass knows its answer, so authorizing does not take
+          // the screen the user is on while the pipeline is still reading what
+          // this app may ask for. Claimed on every pass, since a pass that shares
+          // as before releases it before it knows whether it has to restart, and
+          // before the previous pass's claim is released, so the screen is never
+          // let go between two passes.
+          const releasePassScreen = claimScreen();
+          releaseScreen?.();
+          releaseScreen = releasePassScreen;
+
           // Set the consent context synchronously from the (still-pending)
           // answer, before the user authorizes: the delegation handlers hold
           // the delegation while a consent context is pending, so it is minted
@@ -916,10 +922,10 @@ export const handleIcrc3ConsentAttributes =
                 derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
                 requestedKeys: knownRequestedKeys,
                 authorized,
-                releaseScreen,
+                releaseScreen: releasePassScreen,
               });
-              if (outcome === "done") {
-                return "done" as const;
+              if (outcome !== "ask") {
+                return outcome;
               }
             }
             return resolveConsentPipeline({
@@ -930,7 +936,7 @@ export const handleIcrc3ConsentAttributes =
             });
           })();
           const pipelinePromise = answerPromise.then((answer) =>
-            answer === "done" ? null : answer,
+            answer === "done" || answer === "restart" ? null : answer,
           );
 
           attributeConsentStore.setContext(
@@ -946,6 +952,9 @@ export const handleIcrc3ConsentAttributes =
           );
 
           const answer = await answerPromise;
+          if (answer === "restart") {
+            continue;
+          }
           if (answer === "done") {
             attributeConsentStore.setConsent({
               attributes: [],
