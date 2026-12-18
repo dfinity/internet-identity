@@ -565,10 +565,13 @@ mod tests {
     #[test]
     fn gated_read_selects_by_stable_id_when_anchor_has_several() {
         init_test_storage();
-        // One human links two OIDC accounts from the same provider+client
-        // through the same domain to a single anchor: two II-client credentials
-        // sharing (iss, ii_client_id, sso_domain) but differing in
-        // (sub, stable_id). Both stable-id index entries point at this anchor.
+        // An anchor holding two OIDC accounts from the same provider+client
+        // through the same domain: two II-client credentials sharing
+        // (iss, ii_client_id, sso_domain) but differing in (sub, stable_id).
+        // Both stable-id index entries point at this anchor.
+        // `add_openid_credential` refuses a second account on one domain, so
+        // the credentials are stored directly, in the shape an existing anchor
+        // may still hold.
         let cred_a =
             resolve_ii_client_identity(&sso_verification(false, "oid", "ii-sub-a", Some("oid-a")))
                 .unwrap()
@@ -577,18 +580,17 @@ mod tests {
             resolve_ii_client_identity(&sso_verification(false, "oid", "ii-sub-b", Some("oid-b")))
                 .unwrap()
                 .credential;
-        // Link the two accounts to one anchor as production does: two separate
-        // login writes, each reconciling the stable-id index on its own.
+        // Two separate writes, each reconciling the stable-id index on its own.
         let anchor_no = crate::state::storage_borrow_mut(|storage| {
             let mut anchor = storage.allocate_anchor(0).unwrap();
-            anchor.add_openid_credential(cred_a).unwrap();
+            anchor.openid_credentials.push(cred_a);
             let n = anchor.anchor_number();
             storage.write(anchor).unwrap();
             n
         });
         crate::state::storage_borrow_mut(|storage| {
             let mut anchor = storage.read(anchor_no).unwrap();
-            anchor.add_openid_credential(cred_b).unwrap();
+            anchor.openid_credentials.push(cred_b);
             storage.write(anchor).unwrap();
         });
 
