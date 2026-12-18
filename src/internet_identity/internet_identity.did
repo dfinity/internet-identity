@@ -1806,6 +1806,12 @@ type PrepareIcrc3AttributeRequest = record {
     // The value of the nonce will be included into the signed ICRC-3
     // message as a separate attribute with the key `implicit:nonce`.
     nonce : blob;
+
+    // Attribute keys the app asked for, as it asked for them, that the user chose not to
+    // share. II remembers the choice for this account, as it remembers the attributes
+    // certified here as shared. A key whose scope the identity holds no linked account
+    // for is a `ValidationError`.
+    declined_attributes : opt vec text;
 };
 
 type PrepareIcrc3AttributeResponse = record {
@@ -1868,9 +1874,22 @@ type ListAvailableAttributesRequest = record {
     // `verified_email` rows. They only take mail from senders registered with
     // II's Apple developer team. Absent or `false` leaves them out.
     include_private_relay_emails : opt bool;
+
+    // The app and the account at it to report earlier choices for, in each row's
+    // `AttributeMetadata`. Absent `origin` reports none. Absent `account_number` is the
+    // default account. An `account_number` needs an `origin`.
+    origin : opt FrontendHostname;
+    account_number : opt AccountNumber;
 };
 
-type ListAvailableAttributesResponse = vec record { text; blob };
+// What II knows about this attribute for the account given in the request.
+type AttributeMetadata = record {
+    // true: this value was shared with the account. false: the user declined this
+    // attribute, or shared another value for it. Absent: no earlier choice.
+    previously_shared : opt bool;
+};
+
+type ListAvailableAttributesResponse = vec record { text; blob; opt AttributeMetadata };
 
 type ListAvailableAttributesError = variant {
     ValidationError : record {

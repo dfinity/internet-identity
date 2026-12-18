@@ -428,6 +428,16 @@ export interface ArchiveInfo {
   'archive_canister' : [] | [Principal],
 }
 /**
+ * What II knows about this attribute for the account given in the request.
+ */
+export interface AttributeMetadata {
+  /**
+   * true: this value was shared with the account. false: the user declined this
+   * attribute, or shared another value for it. Absent: no earlier choice.
+   */
+  'previously_shared' : [] | [boolean],
+}
+/**
  * A specification of an attribute to be certified.
  */
 export interface AttributeSpec {
@@ -1826,6 +1836,13 @@ export type ListAvailableAttributesError = {
  */
 export interface ListAvailableAttributesRequest {
   /**
+   * The app and the account at it to report earlier choices for, in each row's
+   * `AttributeMetadata`. Absent `origin` reports none. Absent `account_number` is the
+   * default account. An `account_number` needs an `origin`.
+   */
+  'origin' : [] | [FrontendHostname],
+  'account_number' : [] | [AccountNumber],
+  /**
    * Optional list of attribute keys to filter by.
    * Each key is either a fully-scoped key (e.g.,
    * `"openid:https://accounts.google.com:email"` or
@@ -1846,7 +1863,7 @@ export interface ListAvailableAttributesRequest {
   'include_private_relay_emails' : [] | [boolean],
 }
 export type ListAvailableAttributesResponse = Array<
-  [string, Uint8Array | number[]]
+  [string, Uint8Array | number[], [] | [AttributeMetadata]]
 >;
 export type LookupByRegistrationIdError = { 'InvalidRegistrationId' : string };
 /**
@@ -2362,6 +2379,13 @@ export interface PrepareIcrc3AttributeRequest {
    * so an RP can't certify an arbitrary value here.
    */
   'unmapped_origin' : [] | [FrontendHostname],
+  /**
+   * Attribute keys the app asked for, as it asked for them, that the user chose not to
+   * share. II remembers the choice for this account, as it remembers the attributes
+   * certified here as shared. A key whose scope the identity holds no linked account
+   * for is a `ValidationError`.
+   */
+  'declined_attributes' : [] | [Array<string>],
   /**
    * Origin of the relying party in the attribute sharing flow. May have
    * been remapped from `<sub>.icp0.io` to `<sub>.ic0.app` for principal
