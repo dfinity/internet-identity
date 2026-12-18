@@ -2365,6 +2365,12 @@ export interface PrepareAttributeResponse {
   'issued_at_timestamp_ns' : Timestamp,
 }
 export type PrepareIcrc3AttributeError = { 'AuthorizationError' : Principal } |
+  {
+    /**
+     * II could not remember the choices of this call, so it certified nothing.
+     */
+    'InternalCanisterError' : string
+  } |
   { 'ValidationError' : { 'problems' : Array<string> } } |
   { 'GetAccountError' : GetAccountError } |
   { 'AttributeMismatch' : { 'problems' : Array<string> } };

@@ -118,7 +118,7 @@ fn bounded_decisions(
 ) -> BTreeMap<String, AttributeDecision> {
     let mut kept_decisions: Vec<(String, AttributeDecision)> = Vec::new();
     for (key, decision) in decisions {
-        if now.saturating_sub(decision.decided_at_ns) > ATTRIBUTE_DECISION_RETENTION_NS {
+        if is_expired(&decision, now) {
             continue;
         }
         let Ok(attribute_key) = AttributeKey::try_from(key.clone()) else {
@@ -199,18 +199,20 @@ fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32
 /// earlier at the account `decisions_account` names. A row is covered by the choices for
 /// its key and for its unscoped attribute name: `Some(true)` where one of them shared this
 /// value, `Some(false)` where one exists but none shared it, no metadata where none
-/// exists. No row has metadata where `decisions_account` is `None` or names no account of
+/// exists. Choices older than [`ATTRIBUTE_DECISION_RETENTION_NS`] at `now` count as none.
+/// No row has metadata where `decisions_account` is `None` or names no account of
 /// `anchor_number`.
 pub fn with_attribute_metadata(
     anchor_number: AnchorNumber,
     rows: Vec<(String, Vec<u8>)>,
     decisions_account: Option<AttributeDecisionsAccount>,
+    now: Timestamp,
 ) -> ListAvailableAttributesResponse {
     let decisions = match decisions_account {
         Some(AttributeDecisionsAccount {
             origin,
             account_number,
-        }) => read_attribute_decisions(anchor_number, origin, account_number),
+        }) => read_attribute_decisions(anchor_number, origin, account_number, now),
         None => BTreeMap::new(),
     };
 
@@ -238,11 +240,13 @@ pub fn with_attribute_metadata(
 }
 
 /// What the account numbered `account_number` (the default account where `None`) of
-/// `anchor_number` at `origin` chose earlier. None where there is no such account.
+/// `anchor_number` at `origin` chose within [`ATTRIBUTE_DECISION_RETENTION_NS`] before
+/// `now`. None where there is no such account.
 fn read_attribute_decisions(
     anchor_number: AnchorNumber,
     origin: FrontendHostname,
     account_number: Option<AccountNumber>,
+    now: Timestamp,
 ) -> BTreeMap<String, AttributeDecision> {
     let Ok(account) =
         account_management::get_account_for_origin(anchor_number, origin.clone(), account_number)
@@ -254,6 +258,14 @@ fn read_attribute_decisions(
     state::storage_borrow(|storage| storage.read_anchor_application_config(anchor_number, &origin))
         .map(|config| config.attribute_decisions(account_principal))
         .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, decision)| !is_expired(decision, now))
+        .collect()
+}
+
+/// Whether `decision` was made longer than [`ATTRIBUTE_DECISION_RETENTION_NS`] before `now`.
+fn is_expired(decision: &AttributeDecision, now: Timestamp) -> bool {
+    now.saturating_sub(decision.decided_at_ns) > ATTRIBUTE_DECISION_RETENTION_NS
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {

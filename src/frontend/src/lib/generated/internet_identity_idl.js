@@ -1204,6 +1204,7 @@ export const idlFactory = ({ IDL }) => {
   });
   const PrepareIcrc3AttributeError = IDL.Variant({
     'AuthorizationError' : IDL.Principal,
+    'InternalCanisterError' : IDL.Text,
     'ValidationError' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
     'GetAccountError' : GetAccountError,
     'AttributeMismatch' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
