@@ -426,7 +426,23 @@ test.describe("Authorize — explicit consent UI", () => {
       expect(entries.email).toBeUndefined();
     });
 
-    test("should start from what was shared before @slow", async ({
+    test("should share the same as before without asking @slow", async ({
+      identities,
+      signInWithIdentity,
+      authorizePage,
+    }) => {
+      await signInWithIdentity(
+        authorizePage.page,
+        identities[0].identityNumber,
+      );
+      const closedPromise = authorizePage.page.waitForEvent("close");
+      await authorizePage.page
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await closedPromise;
+    });
+
+    test("should start from what was shared before when asked again @slow", async ({
       identities,
       signInWithIdentity,
       attributeConsentView,
@@ -437,6 +453,7 @@ test.describe("Authorize — explicit consent UI", () => {
         authorizePage.page,
         identities[0].identityNumber,
       );
+      await authorizePage.uncheckShareAsBefore();
       await authorizePage.page
         .getByRole("button", { name: "Continue", exact: true })
         .click();
