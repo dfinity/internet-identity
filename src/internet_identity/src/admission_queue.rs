@@ -359,10 +359,10 @@ impl<Item: QueueItem> SenderQueue<Item> {
     }
 
     /// Advance lanes after their allotted turns, passing over lanes that hold nothing
-    /// but the entries keyed in `skipped_keys`.
+    /// after their position in `skipped_through_by_lane`.
     fn take_lane_turn(
         &mut self,
-        skipped_keys: &BTreeSet<Item::Key>,
+        skipped_through_by_lane: &BTreeMap<usize, (Timestamp, Item::Key)>,
     ) -> Option<(usize, Timestamp, Item::Key)> {
         let levels = self.entries_by_priority.len().max(1);
         // Include one extra pass when the current lane has no turns left.
@@ -371,7 +371,8 @@ impl<Item: QueueItem> SenderQueue<Item> {
                 self.serving_priority = (self.serving_priority + 1) % levels;
                 self.turns_left = turns_for_lane::<Item>(self.serving_priority);
             }
-            match self.first_in_lane_except(self.serving_priority, skipped_keys) {
+            let skipped_through = skipped_through_by_lane.get(&self.serving_priority);
+            match self.first_in_lane_after(self.serving_priority, skipped_through) {
                 Some((expires_at_ns, key)) => {
                     self.turns_left = self.turns_left.saturating_sub(1);
                     return Some((self.serving_priority, expires_at_ns, key));
@@ -389,16 +390,21 @@ impl<Item: QueueItem> SenderQueue<Item> {
             .map(|((expires_at_ns, key), _)| (*expires_at_ns, key.clone()))
     }
 
-    fn first_in_lane_except(
+    /// The first entry of lane `priority` positioned after `skipped_through`, or the
+    /// lane's first entry when `skipped_through` is `None`.
+    fn first_in_lane_after(
         &self,
         priority: usize,
-        skipped_keys: &BTreeSet<Item::Key>,
+        skipped_through: Option<&(Timestamp, Item::Key)>,
     ) -> Option<(Timestamp, Item::Key)> {
+        let Some(skipped_through) = skipped_through else {
+            return self.first_in_lane(priority);
+        };
         self.entries_by_priority
             .get(priority)?
-            .keys()
-            .find(|(_, key)| !skipped_keys.contains(key))
-            .cloned()
+            .range((Excluded(skipped_through.clone()), Unbounded))
+            .next()
+            .map(|((expires_at_ns, key), _)| (*expires_at_ns, key.clone()))
     }
 
     fn earliest_expiry_ns(&self) -> Option<Timestamp> {
@@ -587,7 +593,13 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
         // Discard expired entries before taking, so they don't consume turns.
         self.discard_all_expired(now_ns);
 
-        let mut skipped_keys_by_sender: BTreeMap<Sender, BTreeSet<Item::Key>> = BTreeMap::new();
+        // The position of the last entry skipped in each lane of each sender. A lane is
+        // offered in order and nothing joins it during a pass, so every entry up to that
+        // position was skipped or taken, and the next lookup starts after it.
+        let mut skipped_through_by_sender: BTreeMap<
+            Sender,
+            BTreeMap<usize, (Timestamp, Item::Key)>,
+        > = BTreeMap::new();
         let mut passed_over_senders: BTreeSet<Sender> = BTreeSet::new();
         let mut num_offered = 0;
         let mut is_any_taken = false;
@@ -603,8 +615,10 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
             if passed_over_senders.contains(&sender) {
                 continue;
             }
-            let skipped_keys = skipped_keys_by_sender.entry(sender.clone()).or_default();
-            let Some((priority, entry)) = self.next_live_entry(&sender, skipped_keys, now_ns)
+            let skipped_through_by_lane =
+                skipped_through_by_sender.entry(sender.clone()).or_default();
+            let Some((priority, entry)) =
+                self.next_live_entry(&sender, skipped_through_by_lane, now_ns)
             else {
                 if self.senders.contains_key(&sender) {
                     passed_over_senders.insert(sender);
@@ -612,7 +626,7 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
                 continue;
             };
             num_offered += 1;
-            let key = entry.item.key();
+            let position = (entry.expires_at_ns, entry.item.key());
             let taken = Taken { sender, entry };
             match decide(&taken) {
                 Take => {
@@ -625,7 +639,7 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
                     break;
                 }
                 Skip => {
-                    skipped_keys.insert(key);
+                    skipped_through_by_lane.insert(priority, position);
                 }
                 Stop => break,
             }
@@ -824,16 +838,17 @@ impl<Sender: Clone + Ord, Item: QueueItem> AdmissionQueue<Sender, Item> {
     }
 
     /// The entry the sender's next lane turn goes to, passing over expired entries,
-    /// which are discarded, and those keyed in `skipped_keys`, with the lane it is in.
+    /// which are discarded, and those up to each lane's position in
+    /// `skipped_through_by_lane`, with the lane it is in.
     fn next_live_entry(
         &mut self,
         sender: &Sender,
-        skipped_keys: &BTreeSet<Item::Key>,
+        skipped_through_by_lane: &BTreeMap<usize, (Timestamp, Item::Key)>,
         now_ns: Timestamp,
     ) -> Option<(usize, Entry<Item>)> {
         self.discard_sender_expired(sender, now_ns);
         let queue = self.senders.get_mut(sender)?;
-        let (priority, expires_at_ns, key) = queue.take_lane_turn(skipped_keys)?;
+        let (priority, expires_at_ns, key) = queue.take_lane_turn(skipped_through_by_lane)?;
         let entry = queue
             .entries_by_priority
             .get(priority)?
