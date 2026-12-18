@@ -276,6 +276,19 @@ fn should_forget_choices_older_than_30_days() {
     );
 
     env.advance_time(Duration::from_secs(2 * 24 * 60 * 60));
+    env.tick();
+    assert_eq!(
+        email_and_name_metadata(
+            &env,
+            canister_id,
+            principal,
+            identity_number,
+            Some(ORIGIN),
+            None
+        ),
+        Ok((shared(), None))
+    );
+
     share_email(&env, canister_id, principal, identity_number, None, vec![])
         .expect("sharing refused");
     assert_eq!(

@@ -795,6 +795,7 @@ pub enum PrepareIcrc3AttributeError {
     AuthorizationError(Principal),
     GetAccountError(GetAccountError),
     AttributeMismatch { problems: Vec<String> },
+    InternalCanisterError(String),
 }
 
 #[derive(CandidType, Debug, Deserialize)]

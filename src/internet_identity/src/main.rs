@@ -3960,6 +3960,7 @@ mod attribute_sharing {
             anchor.anchor_number(),
             rows,
             decisions_account,
+            ic_cdk::api::time(),
         ))
     }
 }

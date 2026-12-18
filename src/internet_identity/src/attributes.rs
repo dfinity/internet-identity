@@ -430,7 +430,8 @@ impl Anchor {
     /// Before signing, remembers for `account` at `origin` the certified values as shared
     /// and `declined_attributes`, keys the app asked for that the user did not share, as
     /// declined, at `issued_at_timestamp_ns`. A declined key with a scope the identity holds
-    /// no linked account for is a `ValidationError`.
+    /// no linked account for is a `ValidationError`; failing to remember is an
+    /// `InternalCanisterError`, and nothing is signed then.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_icrc3_attributes(
         &self,
@@ -636,9 +637,12 @@ impl Anchor {
             issued_at_timestamp_ns,
         ) {
             ic_cdk::println!(
-                "ERROR: failed to remember the attribute choices of identity {}: {err:?}",
+                "ERROR: failed to remember the attribute choices of identity {}: {err}",
                 self.anchor_number()
             );
+            return Err(PrepareIcrc3AttributeError::InternalCanisterError(
+                err.to_string(),
+            ));
         }
 
         state::signature_map_mut(|sigs| {

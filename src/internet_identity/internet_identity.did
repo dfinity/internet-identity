@@ -1829,6 +1829,8 @@ type PrepareIcrc3AttributeError = variant {
     AttributeMismatch : record {
         problems : vec text;
     };
+    // II could not remember the choices of this call, so it certified nothing.
+    InternalCanisterError : text;
 };
 
 type GetIcrc3AttributeRequest = record {
