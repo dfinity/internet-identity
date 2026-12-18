@@ -2,7 +2,10 @@
 //! leaves the ones behind it to go out.
 
 use super::*;
-use canister_tests::api::internet_identity::notifications::subscribe_webpush;
+use canister_tests::api::internet_identity::notifications::{
+    enable_notification_app, subscribe_webpush,
+};
+use internet_identity_interface::internet_identity::types::EnableNotificationAppRequest;
 
 /// An endpoint at a relay these tests never answer, so its probe stays on the wire.
 const UNANSWERED_ENDPOINT: &str = "https://unanswered.push.example/device";
@@ -128,6 +131,85 @@ fn should_post_for_other_recipients_while_one_waits_on_its_relay() -> Result<(),
     assert_eq!(pushed_urls, vec![BROWSER_ENDPOINT.to_string()]);
 
     // The waiting notification is still in the backlog: once its relay answers, it goes out.
+    assert_eq!(
+        answer_outcalls(&env, 201),
+        vec![UNANSWERED_ENDPOINT.to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn should_wake_other_identities_while_one_waits_on_its_relay() -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, first_anchor, second_anchor) = install_with_two_anchors(&env);
+    let (first_app, _) = link_app(&env, canister_id, first_anchor, FIRST_BROWSER_SEED, 100);
+    let (second_app, _) = link_app(&env, canister_id, second_anchor, SECOND_BROWSER_SEED, 110);
+    for (app, anchor_number, endpoint, seed) in [
+        (first_app, first_anchor, UNANSWERED_ENDPOINT, 8),
+        (second_app, second_anchor, BROWSER_ENDPOINT, 9),
+    ] {
+        subscribe_webpush(
+            &env,
+            canister_id,
+            app,
+            SetWebPushSubscriptionRequest {
+                anchor_number,
+                endpoint: endpoint.to_string(),
+                p256dh: p256dh(seed),
+                transport_key: p256dh(seed),
+                sealed_auth: ByteBuf::from(vec![0u8; 32]),
+            },
+        )?
+        .expect("subscribe refused");
+    }
+
+    // The wake-up waiting on its relay is the first identity's, so it is offered first.
+    for (browser_seed, anchor_number) in [
+        (FIRST_BROWSER_SEED, first_anchor),
+        (SECOND_BROWSER_SEED, second_anchor),
+    ] {
+        enable_notification_app(
+            &env,
+            canister_id,
+            BrowserKey::new(browser_seed).successor().principal(),
+            EnableNotificationAppRequest { anchor_number },
+        )?
+        .expect("enable refused");
+    }
+
+    let mut pushed_urls = Vec::new();
+    let mut is_unanswered_relay_asked = false;
+    for _ in 0..PASS_ROUNDS {
+        env.advance_time(Duration::from_millis(ROUND_MILLIS));
+        env.tick();
+        for request in env.get_canister_http() {
+            if request.url.starts_with(UNANSWERED_RELAY) {
+                is_unanswered_relay_asked = true;
+                continue;
+            }
+            if request.http_method == CanisterHttpMethod::POST {
+                pushed_urls.push(request.url.clone());
+            }
+            env.mock_canister_http_response(MockCanisterHttpResponse {
+                subnet_id: request.subnet_id,
+                request_id: request.request_id,
+                response: CanisterHttpResponse::CanisterHttpReply(CanisterHttpReply {
+                    status: 200,
+                    headers: vec![],
+                    body: vec![],
+                }),
+                additional_responses: vec![],
+            });
+        }
+    }
+
+    assert!(
+        is_unanswered_relay_asked,
+        "the first identity's relay was never asked"
+    );
+    assert_eq!(pushed_urls, vec![BROWSER_ENDPOINT.to_string()]);
+
+    // The waiting wake-up is still in the backlog: once its relay answers, it goes out.
     assert_eq!(
         answer_outcalls(&env, 201),
         vec![UNANSWERED_ENDPOINT.to_string()]
