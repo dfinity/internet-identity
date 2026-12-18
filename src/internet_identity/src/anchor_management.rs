@@ -12,7 +12,7 @@ use internet_identity_interface::internet_identity::types::openid::OpenIdCredent
 use internet_identity_interface::internet_identity::types::{
     AnchorNumber, AuthorizationKey, CredentialId, DeviceData, DeviceKey, DeviceKeyWithAnchor,
     DeviceWithUsage, IdentityAnchorInfo, IdentityNumber, IdentityPropertiesReplace, MetadataEntry,
-    PublicKey,
+    PublicKey, Timestamp,
 };
 use state::storage_borrow;
 use std::collections::HashMap;
@@ -104,10 +104,10 @@ pub fn post_operation_bookkeeping(anchor_number: AnchorNumber, operation: Operat
     });
 }
 
-/// Adds a device to the given anchor and returns the operation to be archived.
+/// Adds a device, added at `now`, to the given anchor and returns the operation to be archived.
 /// Panics if this operation violates anchor constraints (see [Anchor]).
-pub fn add_device(anchor: &mut Anchor, device_data: DeviceData) -> Operation {
-    let new_device = Device::from(device_data);
+pub fn add_device(anchor: &mut Anchor, device_data: DeviceData, now: Timestamp) -> Operation {
+    let new_device = Device::new(device_data, now);
     anchor
         .add_device(new_device.clone())
         .unwrap_or_else(|err| trap(&format!("failed to add device: {err}")));
@@ -144,7 +144,8 @@ pub fn update_device(
     }
 }
 
-/// Replaces a device of the given anchor with another and returns the operation to be archived.
+/// Replaces a device of the given anchor with another, added at `now`, and returns the operation
+/// to be archived.
 /// Panics if
 /// * the device to be replaced does not exist
 /// * the operation violates anchor constraints (see [Anchor])
@@ -153,6 +154,7 @@ pub fn replace_device(
     anchor: &mut Anchor,
     old_device: DeviceKey,
     new_device: DeviceData,
+    now: Timestamp,
 ) -> Operation {
     // Drop pending email challenges before mutating the auth set so a
     // prepare started under the replaced device cannot finalize.
@@ -161,7 +163,7 @@ pub fn replace_device(
     anchor
         .remove_device(&old_device)
         .unwrap_or_else(|err| trap(&format!("failed to replace device: {err}")));
-    let new_device = Device::from(new_device);
+    let new_device = Device::new(new_device, now);
     anchor
         .add_device(new_device.clone())
         .unwrap_or_else(|err| trap(&format!("failed to replace device: {err}")));
@@ -230,6 +232,10 @@ pub fn add_openid_credential_skip_checks(
     openid_credential: OpenIdCredential,
     now_ns: u64,
 ) -> Result<Operation, AnchorError> {
+    let openid_credential = OpenIdCredential {
+        created_at_ns: Some(now_ns),
+        ..openid_credential
+    };
     let mirrored_address = openid_credential.get_verified_email();
     let is_private_relay = openid_credential.has_private_relay_email();
     anchor.add_openid_credential(openid_credential.clone())?;
@@ -352,6 +358,7 @@ fn should_register_openid_credential_only_for_a_single_anchor() {
         sub: "example-sub".into(),
         aud: "example-aud".into(),
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata: HashMap::default(),
         sso_domain: None,
         sso_name: None,
@@ -488,6 +495,7 @@ fn oidc_link_at_verified_emails_cap_skips_mirror_but_succeeds() {
         sub: "google-sub".into(),
         aud: "test-aud".into(),
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata,
         sso_domain: None,
         sso_name: None,

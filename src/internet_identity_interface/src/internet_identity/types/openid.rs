@@ -18,6 +18,8 @@ pub struct OpenIdCredentialData {
     // it's not possible to keep track of registrations in bookkeeping
     // authn method stats if this value is already set to any value.
     pub last_usage_timestamp: Option<Timestamp>,
+    /// When the credential was linked. `None` if it was linked before II recorded it.
+    pub created_at: Option<Timestamp>,
     pub metadata: HashMap<String, MetadataEntryV2>,
     /// SSO discovery domain this credential was verified through. `None` for
     /// direct-provider credentials (Google / Apple / Microsoft).

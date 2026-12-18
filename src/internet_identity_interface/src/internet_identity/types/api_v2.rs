@@ -64,6 +64,9 @@ pub struct AuthnMethodData {
     pub metadata: HashMap<String, MetadataEntryV2>,
     // last usage timestamp cannot be written and will always be ignored on write
     pub last_authentication: Option<Timestamp>,
+    /// When the method was added. `None` if it was added before II recorded it. Ignored on
+    /// write: the canister sets it when the method is added.
+    pub created_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]

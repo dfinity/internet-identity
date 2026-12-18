@@ -147,6 +147,7 @@ fn test_conversion_pairs() -> Vec<(DeviceWithUsage, AuthnMethodData)> {
             purpose: AuthnMethodPurpose::Recovery,
         },
         last_authentication: Some(123456789),
+        created_at: None,
     };
     let device2 = DeviceWithUsage {
         pubkey: pubkey.clone(),
@@ -185,6 +186,7 @@ fn test_conversion_pairs() -> Vec<(DeviceWithUsage, AuthnMethodData)> {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let device3 = DeviceWithUsage {
@@ -216,6 +218,7 @@ fn test_conversion_pairs() -> Vec<(DeviceWithUsage, AuthnMethodData)> {
             protection: AuthnMethodProtection::Unprotected,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     let device4 = DeviceWithUsage {

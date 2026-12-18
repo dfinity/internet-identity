@@ -12,6 +12,7 @@ const baseAuthnMethod: AuthnMethodData = {
   },
   metadata: [],
   last_authentication: [],
+  created_at: [],
   authn_method: { PubKey: { pubkey: new Uint8Array() } },
 };
 

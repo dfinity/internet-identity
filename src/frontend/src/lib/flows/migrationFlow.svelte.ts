@@ -133,6 +133,7 @@ export class MigrationFlow {
           security_settings: securitySettings,
           metadata,
           last_authentication: [],
+          created_at: [],
           authn_method: {
             WebAuthn: {
               pubkey: Array.from(

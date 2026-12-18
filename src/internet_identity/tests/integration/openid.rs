@@ -57,6 +57,65 @@ fn can_link_google_account() -> Result<(), RejectResponse> {
     Ok(())
 }
 
+/// The `created_at` the identity reports for its only linked account.
+fn linked_account_created_at(
+    env: &PocketIc,
+    canister_id: Principal,
+    sender: Principal,
+    identity_number: u64,
+) -> Result<Option<u64>, RejectResponse> {
+    let openid_credentials = api::api_v2::identity_info(env, canister_id, sender, identity_number)?
+        .expect("identity info failed")
+        .openid_credentials
+        .expect("Could not fetch credentials!");
+    assert_eq!(openid_credentials.len(), 1);
+    Ok(openid_credentials[0].created_at)
+}
+
+/// Verifies that a linked account reports when it was linked, and that refreshing the
+/// stored credential on sign-in keeps that time.
+#[test]
+fn linked_account_keeps_the_time_it_was_linked() -> Result<(), RejectResponse> {
+    let env = env();
+    let canister_id = setup_canister(&env);
+    let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
+        openid_google_test_data();
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
+    sync_time(&env, test_time);
+
+    let linked_at_ns = time(&env);
+    api::openid_credential_add(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &jwt,
+        &salt,
+    )?
+    .expect("openid_credential_add failed");
+    assert_eq!(
+        linked_account_created_at(&env, canister_id, test_principal, identity_number)?,
+        Some(linked_at_ns)
+    );
+
+    env.advance_time(Duration::from_secs(60));
+    api::openid_prepare_delegation(
+        &env,
+        canister_id,
+        test_principal,
+        &jwt,
+        &salt,
+        &ByteBuf::from("session public key"),
+    )?
+    .expect("openid_prepare_delegation failed");
+
+    assert_eq!(
+        linked_account_created_at(&env, canister_id, test_principal, identity_number)?,
+        Some(linked_at_ns)
+    );
+    Ok(())
+}
+
 /// Verifies that a JWT can be verified purely from the JWK cache seeded via
 /// `OpenIdConfig.seed_jwks`, without ever fetching the provider's `jwks_uri`.
 /// No certs HTTP response is mocked here, so a successful add proves the seed
@@ -1187,6 +1246,7 @@ pub fn openid_google_test_data() -> (String, [u8; 32], Claims, u64, Principal, A
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     (
@@ -1232,6 +1292,7 @@ fn second_openid_google_test_data() -> (String, [u8; 32], Claims, u64, Principal
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     (
@@ -1278,6 +1339,7 @@ pub fn one_openid_microsoft_test_data(
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     (
@@ -1328,6 +1390,7 @@ fn openid_microsoft_same_as_one_but_different_principal_test_data(
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     (
@@ -1376,6 +1439,7 @@ fn second_openid_microsoft_test_data() -> (String, [u8; 32], Claims, u64, Princi
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     (
@@ -1598,6 +1662,7 @@ mod sso_gating {
                 purpose: AuthnMethodPurpose::Authentication,
             },
             last_authentication: None,
+            created_at: None,
         }
     }
 
@@ -1630,6 +1695,7 @@ mod sso_gating {
                 purpose: AuthnMethodPurpose::Authentication,
             },
             last_authentication: None,
+            created_at: None,
         }
     }
 
