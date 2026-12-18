@@ -903,10 +903,14 @@ pub type ListAvailableAttributesResponse = Vec<(String, Vec<u8>, Option<Attribut
 /// What II knows about one listed attribute for the account a listing names.
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
 pub struct AttributeMetadata {
-    /// `Some(true)` where this value was shared with the account, `Some(false)` where the
-    /// user declined the attribute or shared another value for it, `None` where the user
-    /// made no choice for it.
+    /// The choice for this row's key: `Some(true)` where this value was shared with the
+    /// account, `Some(false)` where the user declined the key or shared another value for
+    /// it, `None` where the user made no choice for it.
     pub previously_shared: Option<bool>,
+    /// The choice for this row's unscoped attribute name (`email` for
+    /// `openid:https://accounts.google.com:email`), which the app asks for to get the row
+    /// without its scope, with the same meaning as `previously_shared`.
+    pub previously_shared_unscoped: Option<bool>,
 }
 
 impl TryFrom<ListAvailableAttributesRequest> for ValidatedListAvailableAttributesRequest {

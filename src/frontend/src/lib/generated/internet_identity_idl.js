@@ -1051,6 +1051,7 @@ export const idlFactory = ({ IDL }) => {
     'include_private_relay_emails' : IDL.Opt(IDL.Bool),
   });
   const AttributeMetadata = IDL.Record({
+    'previously_shared_unscoped' : IDL.Opt(IDL.Bool),
     'previously_shared' : IDL.Opt(IDL.Bool),
   });
   const ListAvailableAttributesResponse = IDL.Vec(
