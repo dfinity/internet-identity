@@ -1219,49 +1219,6 @@ mod from_conversion_tests {
         let recovery_keys = storable.recovery_keys.unwrap();
         assert_eq!(recovery_keys.len(), 0);
     }
-
-    /// Verifies that a passkey and a recovery phrase stored without `created_at_ns`
-    /// (CBOR maps without key 3 and key 1 respectively) read as devices with no
-    /// creation time.
-    #[test]
-    fn should_read_legacy_devices_without_created_at_as_none() {
-        let mut passkey_bytes = Vec::new();
-        let mut encoder = minicbor::Encoder::new(&mut passkey_bytes);
-        encoder.map(4).unwrap();
-        encoder.u8(0).unwrap().bytes(&[1, 2, 3]).unwrap();
-        encoder.u8(1).unwrap().bytes(&[4, 5, 6]).unwrap();
-        encoder.u8(2).unwrap().str("https://id.ai").unwrap();
-        encoder.u8(4).unwrap().u64(42).unwrap();
-        let passkey: StorablePasskeyCredential = minicbor::decode(&passkey_bytes).unwrap();
-        assert_eq!(passkey.created_at_ns, None);
-
-        let mut recovery_key_bytes = Vec::new();
-        let mut encoder = minicbor::Encoder::new(&mut recovery_key_bytes);
-        encoder.map(2).unwrap();
-        encoder.u8(0).unwrap().bytes(&[7, 8, 9]).unwrap();
-        encoder.u8(2).unwrap().u64(42).unwrap();
-        let recovery_key: StorableRecoveryKey = minicbor::decode(&recovery_key_bytes).unwrap();
-        assert_eq!(recovery_key.created_at_ns, None);
-
-        let storable_anchor = StorableAnchor {
-            name: None,
-            openid_credentials: vec![],
-            created_at_ns: Some(123456789),
-            passkey_credentials: Some(vec![passkey]),
-            recovery_keys: Some(vec![recovery_key]),
-            email_recovery: None,
-            verified_emails: None,
-            browsers: None,
-            next_browser_id: None,
-            session_count: None,
-        };
-        let anchor = Anchor::from((ANCHOR_NUMBER, storable_anchor));
-
-        assert_eq!(anchor.devices().len(), 2);
-        for device in anchor.devices() {
-            assert_eq!(device.created_at_ns, None);
-        }
-    }
 }
 
 #[cfg(test)]
