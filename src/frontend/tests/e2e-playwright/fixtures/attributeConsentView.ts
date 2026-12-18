@@ -73,6 +73,29 @@ export class AttributeConsentView {
     await this.#page.getByRole("button", { name: "Continue" }).click();
   }
 
+  /** Clicks Continue and asserts that the next screen is the redirect
+   *  animation ("Signing in securely"), not the account picker ("Continue
+   *  to ...") the user came from. Records which of the two appears first,
+   *  so a picker that shows only briefly before the redirect still fails. */
+  async continueToRedirect(): Promise<void> {
+    const watchForScreen = (
+      screen: Locator,
+      screenName: "redirect" | "account picker",
+    ): Promise<"redirect" | "account picker"> =>
+      screen.waitFor({ state: "visible" }).then(() => screenName);
+    const firstScreen = Promise.race([
+      watchForScreen(this.#page.getByText("Signing in securely"), "redirect"),
+      watchForScreen(
+        this.#page.getByRole("heading", { name: /^Continue to / }),
+        "account picker",
+      ),
+    ]);
+
+    await this.continue();
+
+    expect(await firstScreen).toBe("redirect");
+  }
+
   /** Convenience: wait for the screen and click Continue. */
   async accept(): Promise<void> {
     await this.waitForVisible();
