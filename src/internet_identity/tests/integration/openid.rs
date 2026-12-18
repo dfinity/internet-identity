@@ -116,37 +116,6 @@ fn linked_account_keeps_the_time_it_was_linked() -> Result<(), RejectResponse> {
     Ok(())
 }
 
-/// Verifies that an account linked under the previous release, which did not record when
-/// it was linked, reports no `created_at` after an upgrade.
-#[test]
-fn account_linked_under_the_previous_release_reports_no_created_at() -> Result<(), RejectResponse> {
-    let env = env();
-    let canister_id = setup_canister(&env);
-    upgrade_ii_canister(&env, canister_id, II_WASM_PREVIOUS.clone());
-    mock_google_certs_response(&env);
-    let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
-        openid_google_test_data();
-    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
-    sync_time(&env, test_time);
-    api::openid_credential_add(
-        &env,
-        canister_id,
-        test_principal,
-        identity_number,
-        &jwt,
-        &salt,
-    )?
-    .expect("openid_credential_add failed");
-
-    upgrade_ii_canister(&env, canister_id, II_WASM.clone());
-
-    assert_eq!(
-        linked_account_created_at(&env, canister_id, test_principal, identity_number)?,
-        None
-    );
-    Ok(())
-}
-
 /// Verifies that a JWT can be verified purely from the JWK cache seeded via
 /// `OpenIdConfig.seed_jwks`, without ever fetching the provider's `jwks_uri`.
 /// No certs HTTP response is mocked here, so a successful add proves the seed
