@@ -148,18 +148,19 @@ enum EarlierAnswer {
     Shared(ValidatedAttributeSpec),
     /// The key as the app asked for it, left out.
     Declined(AttributeKey),
-    /// The identity holds no value for the key, so it is left out.
+    /// The identity holds no value for the key that this sign-in can certify, so it is
+    /// left out.
     NoOption,
 }
 
 /// What `decisions`, choices by the key as the app asked for it, answer for `spec`, which
-/// has no value. A key `anchor` holds no value for needs no choice and is left out, except
-/// an unscoped email key (see [`answer_without_options`]). A declined choice
-/// declines the key. A shared choice becomes a spec for
-/// the value `anchor` holds with that SHA-256, from where this sign-in can certify it (see
-/// [`is_certifiable`] for `sso_session_domain`), keeping the attribute's scope out of the
-/// message where the app asked without one. Fails where there is no choice, a value for
-/// the attribute was added after it, or a shared value is gone.
+/// has no value. Only the values `anchor` holds that this sign-in can certify count (see
+/// [`is_certifiable`] for `sso_session_domain`). A key with no such value needs no choice
+/// and is left out, except an unscoped email key (see [`answer_without_options`]). A
+/// declined choice declines the key. A shared choice becomes a spec for the value with
+/// that SHA-256, keeping the attribute's scope out of the message where the app asked
+/// without one. Fails where there is no choice, a value for the attribute was added after
+/// it, or a shared value is gone.
 fn answer_from_earlier_choice(
     anchor: &Anchor,
     spec: &ValidatedAttributeSpec,
@@ -168,7 +169,10 @@ fn answer_from_earlier_choice(
 ) -> Result<EarlierAnswer, EarlierChoiceError> {
     let requested_key = requested_key(spec);
     let decision = decisions.get(&requested_key.to_string());
-    let options = attribute_options(anchor, &spec.key);
+    let options: Vec<AttributeOption> = attribute_options(anchor, &spec.key)
+        .into_iter()
+        .filter(|option| is_certifiable(option, sso_session_domain))
+        .collect();
     if options.is_empty() {
         return answer_without_options(&spec.key, requested_key, decision);
     }
@@ -189,10 +193,10 @@ fn answer_from_earlier_choice(
         AttributeChoice::Declined => return Ok(EarlierAnswer::Declined(requested_key)),
         AttributeChoice::Shared { value_sha256 } => value_sha256,
     };
-    let Some(option) = options.into_iter().find(|option| {
-        is_certifiable(option, sso_session_domain)
-            && sha256(option.value.as_bytes()) == value_sha256
-    }) else {
+    let Some(option) = options
+        .into_iter()
+        .find(|option| sha256(option.value.as_bytes()) == value_sha256)
+    else {
         return Err(EarlierChoiceError::ValueGone);
     };
     Ok(EarlierAnswer::Shared(ValidatedAttributeSpec {
@@ -202,10 +206,10 @@ fn answer_from_earlier_choice(
     }))
 }
 
-/// What a spec for `key` answers when the identity holds no value for it: any key but an
-/// unscoped email key is left out. An unscoped email key, `requested_key` as the app asked
-/// for it, is declined again where `decision` declined it, and otherwise asks the user,
-/// who can verify an email.
+/// What a spec for `key` answers when the identity holds no value for it that this sign-in
+/// can certify: any key but an unscoped email key is left out. An unscoped email key,
+/// `requested_key` as the app asked for it, is declined again where `decision` declined
+/// it, and otherwise asks the user, who can verify an email.
 fn answer_without_options(
     key: &AttributeKey,
     requested_key: AttributeKey,

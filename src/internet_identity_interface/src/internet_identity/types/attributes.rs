@@ -623,8 +623,8 @@ pub struct AttributeSpec {
     pub key: String,
     /// If set, only certify if the current value matches. If not set, certify the value the
     /// account agreed to for this key within the past 30 days, or leave the key out where
-    /// the identity holds no value for it (unless it is an unscoped email key the account
-    /// did not decline).
+    /// the identity holds no value for it that this sign-in can certify (unless it is an
+    /// unscoped email key the account did not decline).
     pub value: Option<Vec<u8>>,
     /// Whether to omit the scope prefix in the certified attribute key.
     pub omit_scope: bool,
