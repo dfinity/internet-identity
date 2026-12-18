@@ -572,14 +572,22 @@ export const handleIcrc3OneClickOpenIdAttributes =
           account_number: [],
         })
         .then(throwCanisterError);
-      const availableKeys = new Set(available.map(([key]) => key));
-      const attributeSpecs = requestedKeys
-        .filter((key) => availableKeys.has(key))
-        .map((key) => ({
-          key,
-          value: [] as [],
-          omit_scope: false,
-        }));
+      const availableValues = new Map(
+        available.map(([key, value]) => [key, value] as const),
+      );
+      const attributeSpecs = requestedKeys.flatMap((key) => {
+        const value = availableValues.get(key);
+        if (value === undefined) {
+          return [];
+        }
+        return [
+          {
+            key,
+            value: [new Uint8Array(value)] satisfies [Uint8Array],
+            omit_scope: false,
+          },
+        ];
+      });
 
       const accountNumber = await accountNumberPromise;
       await certifyAndSend({
@@ -664,14 +672,22 @@ export const handleIcrc3OneClickSsoAttributes =
           account_number: [],
         })
         .then(throwCanisterError);
-      const availableKeys = new Set(available.map(([key]) => key));
-      const attributeSpecs = requestedKeys
-        .filter((key) => availableKeys.has(key))
-        .map((key) => ({
-          key,
-          value: [] as [],
-          omit_scope: false,
-        }));
+      const availableValues = new Map(
+        available.map(([key, value]) => [key, value] as const),
+      );
+      const attributeSpecs = requestedKeys.flatMap((key) => {
+        const value = availableValues.get(key);
+        if (value === undefined) {
+          return [];
+        }
+        return [
+          {
+            key,
+            value: [new Uint8Array(value)] satisfies [Uint8Array],
+            omit_scope: false,
+          },
+        ];
+      });
 
       const accountNumber = await accountNumberPromise;
       await certifyAndSend({
