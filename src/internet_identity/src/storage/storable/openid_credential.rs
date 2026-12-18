@@ -153,9 +153,9 @@ mod tests {
         assert_eq!(decoded.stable_id, Some("acme-oid-0001".to_string()));
     }
 
-    /// Credentials written before the `sso_domain` / `sso_name` / `stable_id`
-    /// fields existed are CBOR maps without keys 5, 6 and 7 — they must decode
-    /// with all three `None`.
+    /// Credentials written before the `sso_domain` / `sso_name` / `stable_id` /
+    /// `created_at_ns` fields existed are CBOR maps without keys 5 to 8. They must
+    /// decode with all four `None`, and read as a credential with no creation time.
     #[test]
     fn should_decode_credential_without_sso_fields() {
         // Encode the pre-`sso_domain` shape: a CBOR map with keys 0..=4 only.
@@ -176,6 +176,8 @@ mod tests {
         assert_eq!(decoded.sso_domain, None);
         assert_eq!(decoded.sso_name, None);
         assert_eq!(decoded.stable_id, None);
+        assert_eq!(decoded.created_at_ns, None);
+        assert_eq!(OpenIdCredential::from(decoded).created_at_ns, None);
     }
 
     /// Rollback safety: bytes written by the new encoder (with keys 5 and 6
