@@ -621,7 +621,10 @@ pub const ICRC3_MESSAGE_MAX_BYTES: usize = ICRC3_MESSAGE_CANDID_OVERHEAD_BYTES
 pub struct AttributeSpec {
     /// `attribute_scope:attribute_name`, e.g. `openid:https://accounts.google.com:email`
     pub key: String,
-    /// If set, only certify if the current value matches.
+    /// If set, only certify if the current value matches. If not set, certify the value the
+    /// account agreed to for this key within the past 30 days, or leave the key out where
+    /// the identity holds no value for it that this sign-in can certify (unless it is an
+    /// unscoped email key the account did not decline).
     pub value: Option<Vec<u8>>,
     /// Whether to omit the scope prefix in the certified attribute key.
     pub omit_scope: bool,
@@ -799,6 +802,7 @@ pub enum PrepareIcrc3AttributeError {
     GetAccountError(GetAccountError),
     AttributeMismatch { problems: Vec<String> },
     InternalCanisterError(String),
+    ConsentRequired,
 }
 
 #[derive(CandidType, Debug, Deserialize)]

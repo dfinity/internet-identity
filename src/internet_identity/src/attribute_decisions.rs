@@ -1,5 +1,6 @@
 //! Remembers what the user chose on the attribute consent screen, per account at an app, so
-//! the screen can start from those choices on any device.
+//! the screen can start from those choices on any device, and so an app that asks again
+//! can get the same answer without the screen while nothing changed.
 //!
 //! A choice is kept under the key as the app asked for it (`email`,
 //! `openid:https://accounts.google.com:email`), and a shared value only as its SHA-256.
@@ -11,19 +12,20 @@
 use crate::account_management;
 use crate::delegation;
 use crate::state;
+use crate::storage::account::Account;
 use crate::storage::anchor::Anchor;
 use crate::storage::StorageError;
 use crate::DAY_NS;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::attributes::{
     AttributeDecisionsAccount, AttributeKey, AttributeMetadata, AttributeName, AttributeScope,
-    ListAvailableAttributesResponse,
+    ListAvailableAttributesResponse, ValidatedAttributeSpec,
 };
 use internet_identity_interface::internet_identity::types::{
     AccountNumber, AnchorNumber, FrontendHostname, Timestamp,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// How long a choice is kept: one made longer ago is dropped the next time the account's
 /// choices are written.
@@ -48,6 +50,193 @@ pub enum AttributeChoice {
 pub struct AttributeDecision {
     pub choice: AttributeChoice,
     pub decided_at_ns: Timestamp,
+}
+
+/// A value an identity holds for an attribute.
+struct AttributeOption {
+    /// Where the value is certified from: the attribute under the linked account's scope,
+    /// or under no scope for a verified email.
+    key: AttributeKey,
+    value: String,
+    /// When the linked account was added or the email verified; `None` where II did not
+    /// record it.
+    added_at_ns: Option<Timestamp>,
+}
+
+/// Why an attribute spec without a value can't be answered from the account's earlier
+/// choices, so the user has to be asked.
+#[derive(Debug)]
+pub enum EarlierChoiceError {
+    /// No choice for the key within [`ATTRIBUTE_DECISION_RETENTION_NS`].
+    NoChoice,
+    /// No email for an unscoped email key the account did not decline, so the user can
+    /// verify one.
+    NoEmail,
+    /// A value for the attribute was added after the choice.
+    NewOption,
+    /// The identity no longer holds the shared value where this sign-in can certify it.
+    ValueGone,
+}
+
+/// Attribute specs whose values are all set, with the keys the account declined earlier.
+pub struct ResolvedAttributeSpecs {
+    pub attribute_specs: Vec<ValidatedAttributeSpec>,
+    /// Keys, as the app asked for them, left out because the account declined them.
+    pub declined_attributes: Vec<AttributeKey>,
+}
+
+/// The key as the app asked for it that `spec` answers: the attribute name where
+/// `spec.omit_scope` is set, the spec's own key otherwise.
+pub fn requested_key(spec: &ValidatedAttributeSpec) -> AttributeKey {
+    if spec.omit_scope {
+        AttributeKey {
+            scope: None,
+            attribute_name: spec.key.attribute_name,
+        }
+    } else {
+        spec.key.clone()
+    }
+}
+
+/// `attribute_specs` with every spec that has no value answered from the choices of
+/// `account` at `origin` made within [`ATTRIBUTE_DECISION_RETENTION_NS`] before `now`
+/// (see [`answer_from_earlier_choice`]). Specs with a value stay as they are. Fails where
+/// any spec without a value can't be answered that way.
+pub fn resolve_earlier_choices(
+    anchor: &Anchor,
+    origin: &FrontendHostname,
+    account: &Account,
+    attribute_specs: Vec<ValidatedAttributeSpec>,
+    sso_session_domain: Option<&str>,
+    now: Timestamp,
+) -> Result<ResolvedAttributeSpecs, EarlierChoiceError> {
+    if attribute_specs.iter().all(|spec| spec.value.is_some()) {
+        return Ok(ResolvedAttributeSpecs {
+            attribute_specs,
+            declined_attributes: Vec::new(),
+        });
+    }
+
+    let account_principal =
+        delegation::canister_sig_principal(ic_cdk::id(), account.calculate_seed().to_vec());
+    let decisions = read_account_decisions(anchor.anchor_number(), origin, account_principal, now);
+    let mut resolved_specs = ResolvedAttributeSpecs {
+        attribute_specs: Vec::with_capacity(attribute_specs.len()),
+        declined_attributes: Vec::new(),
+    };
+    for spec in attribute_specs {
+        if spec.value.is_some() {
+            resolved_specs.attribute_specs.push(spec);
+            continue;
+        }
+        let earlier_answer =
+            answer_from_earlier_choice(anchor, &spec, &decisions, sso_session_domain)?;
+        match earlier_answer {
+            EarlierAnswer::Shared(shared_spec) => resolved_specs.attribute_specs.push(shared_spec),
+            EarlierAnswer::Declined(requested_key) => {
+                resolved_specs.declined_attributes.push(requested_key)
+            }
+            EarlierAnswer::NoOption => {}
+        }
+    }
+    Ok(resolved_specs)
+}
+
+/// What an earlier choice answers for an attribute spec without a value.
+enum EarlierAnswer {
+    /// The spec to certify in its place.
+    Shared(ValidatedAttributeSpec),
+    /// The key as the app asked for it, left out.
+    Declined(AttributeKey),
+    /// The identity holds no value for the key that this sign-in can certify, so it is
+    /// left out.
+    NoOption,
+}
+
+/// What `decisions`, choices by the key as the app asked for it, answer for `spec`, which
+/// has no value. Only the values `anchor` holds that this sign-in can certify count (see
+/// [`is_certifiable`] for `sso_session_domain`). A key with no such value needs no choice
+/// and is left out, except an unscoped email key (see [`answer_without_options`]). A
+/// declined choice declines the key. A shared choice becomes a spec for the value with
+/// that SHA-256, keeping the attribute's scope out of the message where the app asked
+/// without one. Fails where there is no choice, a value for the attribute was added after
+/// it, or a shared value is gone.
+fn answer_from_earlier_choice(
+    anchor: &Anchor,
+    spec: &ValidatedAttributeSpec,
+    decisions: &BTreeMap<String, AttributeDecision>,
+    sso_session_domain: Option<&str>,
+) -> Result<EarlierAnswer, EarlierChoiceError> {
+    let requested_key = requested_key(spec);
+    let decision = decisions.get(&requested_key.to_string());
+    let options: Vec<AttributeOption> = attribute_options(anchor, &spec.key)
+        .into_iter()
+        .filter(|option| is_certifiable(option, sso_session_domain))
+        .collect();
+    if options.is_empty() {
+        return answer_without_options(&spec.key, requested_key, decision);
+    }
+
+    let Some(decision) = decision else {
+        return Err(EarlierChoiceError::NoChoice);
+    };
+    let is_newer_option_added = options.iter().any(|option| {
+        option
+            .added_at_ns
+            .is_some_and(|added_at_ns| added_at_ns > decision.decided_at_ns)
+    });
+    if is_newer_option_added {
+        return Err(EarlierChoiceError::NewOption);
+    }
+
+    let value_sha256 = match decision.choice {
+        AttributeChoice::Declined => return Ok(EarlierAnswer::Declined(requested_key)),
+        AttributeChoice::Shared { value_sha256 } => value_sha256,
+    };
+    let Some(option) = options
+        .into_iter()
+        .find(|option| sha256(option.value.as_bytes()) == value_sha256)
+    else {
+        return Err(EarlierChoiceError::ValueGone);
+    };
+    Ok(EarlierAnswer::Shared(ValidatedAttributeSpec {
+        key: option.key,
+        value: Some(option.value.into_bytes()),
+        omit_scope: spec.omit_scope || spec.key.scope.is_none(),
+    }))
+}
+
+/// What a spec for `key` answers when the identity holds no value for it that this sign-in
+/// can certify: any key but an unscoped email key is left out. An unscoped email key,
+/// `requested_key` as the app asked for it, is declined again where `decision` declined
+/// it, and otherwise asks the user, who can verify an email.
+fn answer_without_options(
+    key: &AttributeKey,
+    requested_key: AttributeKey,
+    decision: Option<&AttributeDecision>,
+) -> Result<EarlierAnswer, EarlierChoiceError> {
+    use AttributeName::*;
+    if key.scope.is_some() {
+        return Ok(EarlierAnswer::NoOption);
+    }
+    match key.attribute_name {
+        Email | VerifiedEmail => match decision.map(|decision| &decision.choice) {
+            Some(AttributeChoice::Declined) => Ok(EarlierAnswer::Declined(requested_key)),
+            Some(AttributeChoice::Shared { .. }) | None => Err(EarlierChoiceError::NoEmail),
+        },
+        Name => Ok(EarlierAnswer::NoOption),
+    }
+}
+
+/// Whether a sign-in through the SSO domain `sso_session_domain` (`None` for any other
+/// sign-in) can certify `option`: an `sso:` value only through its own domain, and never
+/// as `verified_email`.
+fn is_certifiable(option: &AttributeOption, sso_session_domain: Option<&str>) -> bool {
+    let Some(AttributeScope::Sso { domain }) = &option.key.scope else {
+        return true;
+    };
+    sso_session_domain == Some(domain.as_str())
+        && option.key.attribute_name != AttributeName::VerifiedEmail
 }
 
 /// The problems with `declined_attributes`, keys an app asked for that the user did not
@@ -137,9 +326,9 @@ fn bounded_decisions(
             continue;
         }
         let is_value_held = match &decision.choice {
-            AttributeChoice::Shared { value_sha256 } => {
-                current_value_hashes(anchor, &attribute_key).contains(value_sha256)
-            }
+            AttributeChoice::Shared { value_sha256 } => attribute_options(anchor, &attribute_key)
+                .iter()
+                .any(|option| sha256(option.value.as_bytes()) == *value_sha256),
             AttributeChoice::Declined => true,
         };
         if is_value_held {
@@ -166,11 +355,11 @@ fn holds_scope(anchor: &Anchor, scope: Option<&AttributeScope>) -> bool {
         .any(|credential| credential.matched_attribute_scope().as_ref() == Some(scope))
 }
 
-/// The SHA-256 of every value `anchor` holds for `key`: an unscoped key covers every
-/// linked account and the verified emails, a scoped one its own linked account.
-fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32]> {
+/// Every value `anchor` holds for `key`: an unscoped key covers every linked account and
+/// the verified emails, a scoped one its own linked account.
+fn attribute_options(anchor: &Anchor, key: &AttributeKey) -> Vec<AttributeOption> {
     use AttributeName::*;
-    let mut value_hashes = BTreeSet::new();
+    let mut options = Vec::new();
     for credential in &anchor.openid_credentials {
         let Some(scope) = credential.matched_attribute_scope() else {
             continue;
@@ -188,7 +377,14 @@ fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32
             VerifiedEmail => credential.get_verified_email(),
         };
         if let Some(value) = value {
-            value_hashes.insert(sha256(value.as_bytes()));
+            options.push(AttributeOption {
+                key: AttributeKey {
+                    scope: Some(scope),
+                    attribute_name: key.attribute_name,
+                },
+                value,
+                added_at_ns: credential.created_at_ns,
+            });
         }
     }
 
@@ -198,10 +394,17 @@ fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32
     };
     if key.scope.is_none() && is_email {
         for verified_email in &anchor.verified_emails {
-            value_hashes.insert(sha256(verified_email.address.as_bytes()));
+            options.push(AttributeOption {
+                key: AttributeKey {
+                    scope: None,
+                    attribute_name: key.attribute_name,
+                },
+                value: verified_email.address.clone(),
+                added_at_ns: Some(verified_email.verified_at),
+            });
         }
     }
-    value_hashes
+    options
 }
 
 /// `rows` of available attributes, `(key, value)`, each with what the user chose for it
@@ -263,7 +466,18 @@ fn read_attribute_decisions(
     };
     let account_principal =
         delegation::canister_sig_principal(ic_cdk::id(), account.calculate_seed().to_vec());
-    state::storage_borrow(|storage| storage.read_anchor_application_config(anchor_number, &origin))
+    read_account_decisions(anchor_number, &origin, account_principal, now)
+}
+
+/// What the account whose principal is `account_principal` of `anchor_number` at `origin`
+/// chose within [`ATTRIBUTE_DECISION_RETENTION_NS`] before `now`.
+fn read_account_decisions(
+    anchor_number: AnchorNumber,
+    origin: &FrontendHostname,
+    account_principal: Principal,
+    now: Timestamp,
+) -> BTreeMap<String, AttributeDecision> {
+    state::storage_borrow(|storage| storage.read_anchor_application_config(anchor_number, origin))
         .map(|config| config.attribute_decisions(account_principal))
         .unwrap_or_default()
         .into_iter()

@@ -1595,6 +1595,7 @@ fn sso_delegation_through_other_domain_reports_registered_domain() -> Result<(),
 mod sso_gating {
     use super::*;
     use crate::attributes::{build_fake_google_jwt_and_jwks, FakeJwtInput};
+    use candid::Decode;
     use canister_tests::api::internet_identity::api_v2::{
         check_captcha, identity_registration_start, openid_identity_registration_finish,
         prepare_account_delegation, AccountDelegationParams,
@@ -1603,6 +1604,7 @@ mod sso_gating {
         AttributeSpec, ListAvailableAttributesRequest, PrepareIcrc3AttributeError,
         PrepareIcrc3AttributeRequest,
     };
+    use internet_identity_interface::internet_identity::types::icrc3::Icrc3Value;
     use internet_identity_interface::internet_identity::types::{
         AuthnMethod, AuthnMethodData, AuthnMethodProtection, AuthnMethodPurpose,
         AuthnMethodSecuritySettings, IdRegFinishError, OpenIDRegFinishArg, PublicKeyAuthn,
@@ -2118,7 +2120,7 @@ mod sso_gating {
             account_number: None,
             attributes: vec![AttributeSpec {
                 key: sso_attr.clone(),
-                value: None,
+                value: Some(b"user@gate.example.org".to_vec()),
                 omit_scope: false,
             }],
             nonce: vec![7u8; 32],
@@ -2186,6 +2188,49 @@ mod sso_gating {
             ),
             "a bundle-less openid session must not obtain sso:<domain> attributes, got {no_bundle:?}"
         );
+        Ok(())
+    }
+
+    /// A passkey session asking for `name` without a value, where the identity's only name
+    /// comes from its SSO account, gets the key left out rather than being sent back to
+    /// consent: that session can't certify the SSO name, so the user can't choose it.
+    #[test]
+    fn passkey_session_leaves_out_a_name_only_sso_holds() -> Result<(), RejectResponse> {
+        let env = env();
+        let canister_id = install(&env);
+        let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(r#"{{"{GATED_ORIGIN}":"{PER_APP_CLIENT}"}}"#);
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        let identity_number =
+            register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+        let request = PrepareIcrc3AttributeRequest {
+            identity_number,
+            origin: GATED_ORIGIN.to_string(),
+            unmapped_origin: None,
+            account_number: None,
+            attributes: vec![AttributeSpec {
+                key: "name".to_string(),
+                value: None,
+                omit_scope: true,
+            }],
+            nonce: vec![7u8; 32],
+            declined_attributes: None,
+        };
+
+        let response = api::prepare_icrc3_attributes(&env, canister_id, test_principal(), request)?
+            .expect("a name this session can't certify must not require consent");
+
+        let Icrc3Value::Map(entries) =
+            Decode!(&response.message, Icrc3Value).expect("failed to decode the ICRC-3 value")
+        else {
+            panic!("expected an ICRC-3 map");
+        };
+        let certified_keys: Vec<String> = entries
+            .into_iter()
+            .map(|(key, _)| key)
+            .filter(|key| !key.starts_with("implicit:"))
+            .collect();
+        assert_eq!(certified_keys, Vec::<String>::new());
         Ok(())
     }
 
@@ -2873,7 +2918,7 @@ mod sso_gating {
             account_number: None,
             attributes: vec![AttributeSpec {
                 key: format!("sso:{GATE_DOMAIN}:email"),
-                value: None,
+                value: Some(b"user@gate.example.org".to_vec()),
                 omit_scope: false,
             }],
             nonce: vec![9u8; 32],

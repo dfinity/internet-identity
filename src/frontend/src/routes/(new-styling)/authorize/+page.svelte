@@ -221,12 +221,18 @@
     accountNumber: Promise<bigint | undefined>,
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
+    shouldShareAsBefore?: boolean,
   ) => {
     // Read before authorizing, because authorizing is what would otherwise replace
     // this screen: a request that already owed us one gets to keep it, and one that
     // arrives after this point has nothing of the user's to keep.
     heldAtAuthorize = get(pendingScreenStore);
-    authorizationStore.authorize(accountNumber, accessLevel, maxTimeToLive);
+    authorizationStore.authorize(
+      accountNumber,
+      accessLevel,
+      maxTimeToLive,
+      shouldShareAsBefore,
+    );
   };
 
   const handleAttributeConsent = (consent: AttributeConsent) => {

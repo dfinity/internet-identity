@@ -18,6 +18,7 @@
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
   import Toggle from "$lib/components/ui/Toggle.svelte";
+  import Checkbox from "$lib/components/ui/Checkbox.svelte";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
   import {
     authenticationStore,
@@ -65,11 +66,14 @@
      *  session delegation to query calls, so the app can read on the user's
      *  behalf but cannot change state (the Internet Computer rejects update
      *  calls authenticated through it). `maxTimeToLive` is the session duration
-     *  the user picked (nanoseconds), at most the app's requested value. */
+     *  the user picked (nanoseconds), at most the app's requested value.
+     *  `shouldShareAsBefore` is whether the app may get what this account
+     *  shared with it before without the consent screen. */
     onAuthorize: (
       accountNumber: Promise<bigint | undefined>,
       accessLevel: AccessLevel,
       maxTimeToLive: bigint,
+      shouldShareAsBefore: boolean,
     ) => void;
     /** The session duration the app requested (`maxTimeToLive`, nanoseconds), or
      *  `undefined` when it didn't specify one. It's the ceiling the user picks
@@ -106,6 +110,7 @@
   const selectedMaxTimeToLive = $derived(
     sessionDurationToNanos(selectedTtlSeconds),
   );
+  let shouldShareAsBefore = $state(true);
 
   // Browser-local, per-anchor persistence for the multi-accounts toggle.
   // Per-anchor (not per-dapp) because the toggle is a mental-mode switch:
@@ -291,6 +296,7 @@
     accessLevel = accessLevelStore.getPreference("continue", identityNumber);
     defaultAccountNumber = null;
     selectedAccountNumber = null;
+    shouldShareAsBefore = true;
     accounts = undefined;
     storedSessionActor = undefined;
     const controller = new AbortController();
@@ -329,6 +335,7 @@
         accountNumberPromise,
         effectiveAccessLevel,
         sessionDurationToNanos(ceilingSeconds),
+        true,
       );
     } catch (error) {
       // Left busy on the way out: this view stays up while a request that still owes
@@ -359,6 +366,7 @@
         Promise.resolve(accountNumber),
         effectiveAccessLevel,
         selectedMaxTimeToLive,
+        shouldShareAsBefore,
       );
     } catch (error) {
       // See `handleContinueDefault`: the busy state outlives a successful authorize.
@@ -721,6 +729,24 @@
           bind:value={selectedTtlSeconds}
           disabled={isAuthenticatingDefault}
           variant="tertiary"
+        />
+      </div>
+      <span class="text-text-tertiary mt-5 mb-2 text-sm font-medium">
+        {$t`Details`}
+      </span>
+      <div
+        class="border-border-secondary bg-bg-primary flex h-13 flex-row items-center gap-3 rounded-xl border ps-4 pe-4"
+      >
+        <label
+          for="{id}-share-as-before"
+          class="text-text-secondary flex-1 cursor-pointer text-sm"
+        >
+          {$t`Share same as before`}
+        </label>
+        <Checkbox
+          id="{id}-share-as-before"
+          bind:checked={shouldShareAsBefore}
+          disabled={isAuthenticatingDefault}
         />
       </div>
     </div>
