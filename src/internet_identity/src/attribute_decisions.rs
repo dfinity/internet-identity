@@ -25,7 +25,7 @@ use internet_identity_interface::internet_identity::types::{
     AccountNumber, AnchorNumber, FrontendHostname, Timestamp,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// How long a choice is kept: one made longer ago is dropped the next time the account's
 /// choices are written.
