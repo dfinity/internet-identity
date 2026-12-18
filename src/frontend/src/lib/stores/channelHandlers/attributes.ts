@@ -56,6 +56,10 @@ export const extractScope = (key: string): string | undefined => {
   return lastColon >= 0 ? key.slice(0, lastColon) : undefined;
 };
 
+/** The attribute names the canister knows, mirroring `AttributeName` in
+ *  `src/internet_identity_interface/src/internet_identity/types/attributes.rs`. */
+const KNOWN_ATTRIBUTE_NAMES = ["email", "name", "verified_email"];
+
 /** Serialize ICRC-3 consent requests so the user only ever sees one
  *  consent screen at a time — if a (possibly malicious) dapp sends several
  *  in parallel, each `setContext` would otherwise overwrite the previous
@@ -909,14 +913,20 @@ export const handleIcrc3ConsentAttributes =
           // for the identity the user settles on here.
           const answerPromise = (async () => {
             const authorized = await waitForStore(authorizedStore);
-            if (authorized.shouldShareAsBefore) {
+            const knownRequestedKeys = requestedKeys.filter((key) =>
+              KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)),
+            );
+            if (
+              authorized.shouldShareAsBefore &&
+              knownRequestedKeys.length > 0
+            ) {
               const outcome = await shareAsBefore({
                 channel,
                 onError,
                 requestId,
                 nonce: paramsResult.data.nonce,
                 derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-                requestedKeys,
+                requestedKeys: knownRequestedKeys,
                 authorized,
                 releaseScreen,
               });
