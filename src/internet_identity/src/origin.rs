@@ -68,22 +68,16 @@ impl TryFrom<&str> for ApplicationOrigin {
         // One comparison against the browser's own serialization, so credentials, path,
         // query, fragment, trailing slash, an explicit default port and uppercase host
         // all fail here. The scheme is not restricted: an origin this canister already
-        // signs in at is one it can be asked about. The url crate gives a Chrome
-        // extension an opaque origin, so its serialization is built from the extension
-        // id the way Chrome writes it: lowercase, with no port.
-        let browser_serialization = if url.scheme() == CHROME_EXTENSION_SCHEME {
-            url.host_str()
-                .filter(|extension_id| {
-                    !extension_id.is_empty()
-                        && extension_id.chars().all(|character| {
-                            character.is_ascii_lowercase() || character.is_ascii_digit()
-                        })
-                })
-                .map(|extension_id| format!("{CHROME_EXTENSION_SCHEME}://{extension_id}"))
-        } else {
-            Some(url.origin().ascii_serialization())
+        // signs in at is one it can be asked about. Rebuilt from the parsed parts
+        // rather than `Url::origin`, which serializes a non-special scheme as "null".
+        let Some(host) = url.host_str() else {
+            return Err("origin must be a bare scheme://host[:port]".to_string());
         };
-        if browser_serialization.as_deref() != Some(origin) {
+        let port = url
+            .port()
+            .map(|port| format!(":{port}"))
+            .unwrap_or_default();
+        if format!("{}://{host}{port}", url.scheme()) != origin {
             return Err("origin must be a bare scheme://host[:port]".to_string());
         }
         Ok(Self(remap_to_legacy_domain(origin)))
@@ -108,10 +102,6 @@ impl OriginSha256 {
         &self.0
     }
 }
-
-/// The scheme of a Chrome extension's origin, `chrome-extension://<extension id>`, which
-/// II signs in at like any web origin.
-const CHROME_EXTENSION_SCHEME: &str = "chrome-extension";
 
 /// The canister gateway domains an origin may name.
 const GATEWAY_DOMAINS: &[&str] = &["ic0.app", "icp0.io", "icp.net"];
@@ -293,29 +283,13 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_chrome_extension_origin() {
-        assert_eq!(
-            parsed("chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
-            Ok("chrome-extension://abcdefghijklmnopabcdefghijklmnop".into())
-        );
-    }
-
-    #[test]
-    fn rejects_a_chrome_extension_origin_chrome_never_serializes() {
-        for spelling in [
-            "chrome-extension://",
-            "chrome-extension://abcdefghijklmnop/",
-            "chrome-extension://abcdefghijklmnop/index.html",
-            "chrome-extension://abcdefghijklmnop?q=1",
-            "chrome-extension://abcdefghijklmnop#f",
-            "chrome-extension://abcdefghijklmnop:8080",
-            "chrome-extension://user@abcdefghijklmnop",
-            "chrome-extension://ABCDEFGHIJKLMNOP",
-            "chrome-extension://abc%64efghijklmnop",
-            "chrome-extension:abcdefghijklmnop",
-            "moz-extension://abcdefghijklmnop",
+    fn accepts_an_origin_of_any_scheme_unchanged() {
+        for origin in [
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "moz-extension://0b3a8c5e-6f1d-4c2a-9e7b-1d2c3b4a5f6e",
+            "safari-web-extension://0B3A8C5E-6F1D-4C2A-9E7B-1D2C3B4A5F6E",
         ] {
-            assert!(parsed(spelling).is_err(), "{spelling} should be refused");
+            assert_eq!(parsed(origin), Ok(origin.into()), "{origin}");
         }
     }
 
