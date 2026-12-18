@@ -891,33 +891,37 @@ export const handleIcrc3ConsentAttributes =
         const emailRequested = requestedEmailKeys.length > 0;
 
         for (;;) {
-          const authorized = await waitForStore(authorizedStore);
-          if (authorized.shouldShareAsBefore) {
-            const outcome = await shareAsBefore({
+          // Set the consent context synchronously from the (still-pending)
+          // answer, before the user authorizes: the delegation handlers hold
+          // the delegation while a consent context is pending, so it is minted
+          // for the identity the user settles on here.
+          const answerPromise = (async () => {
+            const authorized = await waitForStore(authorizedStore);
+            if (authorized.shouldShareAsBefore) {
+              const outcome = await shareAsBefore({
+                channel,
+                onError,
+                requestId,
+                nonce: paramsResult.data.nonce,
+                derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+                requestedKeys,
+                authorized,
+                releaseScreen,
+              });
+              if (outcome === "done") {
+                return "done" as const;
+              }
+            }
+            return resolveConsentPipeline({
               channel,
               onError,
-              requestId,
-              nonce: paramsResult.data.nonce,
               derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
               requestedKeys,
-              authorized,
-              releaseScreen,
             });
-            if (outcome === "done") {
-              return;
-            }
-          }
-
-          // Kick off the pipeline but don't await it yet — we want to set the
-          // consent context synchronously from the (still-pending) promise so
-          // the consent view can paint its loading skeleton while auth
-          // resolves and `list_available_attributes` runs in the background.
-          const pipelinePromise = resolveConsentPipeline({
-            channel,
-            onError,
-            derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-            requestedKeys,
-          });
+          })();
+          const pipelinePromise = answerPromise.then((answer) =>
+            answer === "done" ? null : answer,
+          );
 
           attributeConsentStore.setContext(
             pipelinePromise.then((pipeline) => ({
@@ -931,7 +935,15 @@ export const handleIcrc3ConsentAttributes =
             })),
           );
 
-          const pipeline = await pipelinePromise;
+          const answer = await answerPromise;
+          if (answer === "done") {
+            attributeConsentStore.setConsent({
+              attributes: [],
+              offeredAttributes: [],
+            });
+            return;
+          }
+          const pipeline = answer;
           if (pipeline === null) {
             // Error (or invalid origin) already reported — resolve the consent
             // result so the UI transitions away from the loading state instead
