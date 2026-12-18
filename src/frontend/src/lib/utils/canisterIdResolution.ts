@@ -78,6 +78,8 @@ const lookupCanister = async ({
   try {
     const response = await fetch(origin, {
       method: "HEAD",
+      // the canister id must come from the origin itself, not a redirect target
+      redirect: "error",
       // do not send cookies or other credentials
       credentials: "omit",
     });

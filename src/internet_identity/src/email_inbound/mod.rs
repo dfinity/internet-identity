@@ -9,7 +9,7 @@
 //!   policy).
 //! - The nonce PRNG and formatter in [`rng`].
 //! - The inbound SMTP gateway dispatcher and `(Subject) → PendingKind →
-//!   anchor-write` path in [`smtp`]. Walks both nonce prefixes and
+//!   anchor-write` path in [`smtp`]. Walks every nonce prefix and
 //!   dispatches by `PendingKind`.
 //! - The DKIM-leaf submission path in [`submit_leaf`].
 //! - The shared `prepare_common` core in [`prepare`] — input
@@ -99,12 +99,15 @@ pub const NONCE_PREFIX: &str = "II-Recovery-";
 pub const DOH_NOT_CONFIGURED_ERROR: &str = "DoH is not configured";
 
 /// Like [`NONCE_PREFIX`] but for the **verified-email** wizard.
-/// Differs from `NONCE_PREFIX` by a single token so an inbound
-/// challenge email can never be cross-applied between the recovery
-/// flow and the verified-email flow: `find_nonce_in` walks both
-/// prefixes when scanning a Subject and the pending entry's
-/// `PendingKind` ensures the match resolves to the right flow.
+/// Each flow issues tokens under its own prefix ([`SETUP_NONCE_PREFIX`],
+/// [`NONCE_PREFIX`], this one), so the token the user sends names the
+/// operation it completes: `find_nonce_in` walks every prefix when
+/// scanning a Subject and the pending entry's `PendingKind` ensures the
+/// match resolves to the right flow.
 pub const VERIFIED_EMAIL_NONCE_PREFIX: &str = "II-Verify-";
+
+/// Like [`NONCE_PREFIX`] but for the recovery-email **setup** wizard.
+pub const SETUP_NONCE_PREFIX: &str = "II-Register-";
 
 /// Hard cap on the number of verified emails one anchor can hold.
 /// Surfaced to the FE wizard so the panel can show a "limit
