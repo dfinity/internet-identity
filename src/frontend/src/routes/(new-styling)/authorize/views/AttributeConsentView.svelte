@@ -12,7 +12,6 @@
   } from "$lib/stores/channelHandlers/attributes";
   import { authenticatedStore } from "$lib/stores/authentication.store";
   import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
-  import { lastSharedEmailsStore } from "$lib/stores/last-shared-emails.store";
   import { anonymousActor, backendCanisterConfig } from "$lib/globals";
   import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
   import { throwCanisterError } from "$lib/utils/utils";
@@ -168,18 +167,26 @@
     ...groups.filter((g) => !isUnscopedGroup(g)),
   ];
 
-  // For email-shaped groups, prefer the option whose displayed address
-  // case-matches the saved last-shared email; fall back to index 0.
-  const indexForSavedEmail = (
+  // Starts from what the user chose for this account before: the option they
+  // shared, unticked where they declined it, and ticked on the first option
+  // where they never chose.
+  const initialSelection = (
     group: MergedGroup,
-    savedEmail: string | undefined,
-  ): number => {
-    if (savedEmail === undefined) return 0;
-    if (group.name !== "email" && group.name !== "verified_email") return 0;
-    const idx = group.options.findIndex(
-      (o) => o.display.displayValue.toLowerCase() === savedEmail.toLowerCase(),
+  ): { checked: boolean; selectedIndex: number } => {
+    const sharedIndex = group.options.findIndex(
+      (option) =>
+        option.originals.some(
+          (original) => original.previouslyShared === true,
+        ) &&
+        option.originals.every(
+          (original) => original.previouslyShared !== false,
+        ),
     );
-    return idx >= 0 ? idx : 0;
+    if (sharedIndex >= 0) return { checked: true, selectedIndex: sharedIndex };
+    const isDeclined = group.options.some((option) =>
+      option.originals.some((original) => original.previouslyShared === false),
+    );
+    return { checked: !isDeclined, selectedIndex: 0 };
   };
 
   const prepared = (async () => {
@@ -188,16 +195,9 @@
     for (const [domain, name] of Object.entries(ctx.ssoNames)) {
       ssoNamesByDomain.set(domain, name);
     }
-    const savedEmail = lastSharedEmailsStore.get(
-      $authenticatedStore.identityNumber,
-      ctx.effectiveOrigin,
-    );
     selections.clear();
     for (const group of groups) {
-      selections.set(groupId(group), {
-        checked: true,
-        selectedIndex: indexForSavedEmail(group, savedEmail),
-      });
+      selections.set(groupId(group), initialSelection(group));
     }
     displayGroups = groups;
     const emailRequested = ctx.requestedKeys.some(isEmailKey);
@@ -258,15 +258,21 @@
           identity_number: $authenticatedStore.identityNumber,
           attributes: [],
           include_private_relay_emails: [$SHARE_PRIVATE_RELAY_EMAILS],
+          origin: [],
+          account_number: [],
         })
         .then(throwCanisterError);
       const groups = sortGroupsUnscopedFirst(
         mergeGroups(resolveAttributeGroups(requestedKeys, available)),
       );
       await Promise.all(ssoDomainsIn(groups).map(discoverSsoName));
-      selections.clear();
-      for (const group of groups) {
-        const preferred =
+
+      const previousGroups = new Map(
+        displayGroups.map((group) => [groupId(group), group]),
+      );
+      const nextSelections = groups.map((group) => {
+        const id = groupId(group);
+        const preferredIndex =
           preferredAddress !== undefined &&
           (group.name === "email" || group.name === "verified_email")
             ? group.options.findIndex(
@@ -275,10 +281,36 @@
                   preferredAddress.toLowerCase(),
               )
             : -1;
-        selections.set(groupId(group), {
-          checked: true,
-          selectedIndex: preferred >= 0 ? preferred : 0,
-        });
+        if (preferredIndex >= 0) {
+          return {
+            id,
+            selection: { checked: true, selectedIndex: preferredIndex },
+          };
+        }
+        const previousSelection = selections.get(id);
+        const previousOption = previousGroups
+          .get(id)
+          ?.options.at(previousSelection?.selectedIndex ?? 0);
+        if (previousSelection === undefined || previousOption === undefined) {
+          return { id, selection: initialSelection(group) };
+        }
+        const selectedIndex = group.options.findIndex(
+          (o) =>
+            o.display.key === previousOption.display.key &&
+            o.display.displayValue === previousOption.display.displayValue,
+        );
+        return {
+          id,
+          selection: {
+            checked: previousSelection.checked,
+            selectedIndex: Math.max(selectedIndex, 0),
+          },
+        };
+      });
+
+      selections.clear();
+      for (const { id, selection } of nextSelections) {
+        selections.set(id, selection);
       }
       displayGroups = groups;
     } catch (error) {
@@ -321,7 +353,7 @@
   const handleSkip = () => {
     verifiedEmailConsentFunnel.trigger(VerifiedEmailConsentEvents.Skipped);
     verifiedEmailConsentFunnel.close();
-    onConsent({ attributes: [] });
+    onConsent({ attributes: [], offeredAttributes: [] });
   };
 
   const handleDenyAll = (groups: MergedGroup[]) => {
@@ -331,7 +363,7 @@
     }
   };
 
-  const handleContinue = async (groups: MergedGroup[]) => {
+  const handleContinue = (groups: MergedGroup[]) => {
     const attributes = groups.flatMap((group) => {
       const selection = selections.get(groupId(group));
       if (selection === undefined || !selection.checked) return [];
@@ -345,15 +377,14 @@
       verifiedEmailConsentFunnel.trigger(VerifiedEmailConsentEvents.Shared, {
         source: sourceForKey(sharedEmailAttr.key),
       });
-      const { effectiveOrigin } = await prepared;
-      lastSharedEmailsStore.set(
-        $authenticatedStore.identityNumber,
-        effectiveOrigin,
-        sharedEmailAttr.displayValue,
-      );
     }
     verifiedEmailConsentFunnel.close();
-    onConsent({ attributes });
+    onConsent({
+      attributes,
+      offeredAttributes: groups.flatMap((group) =>
+        group.options.flatMap((option) => option.originals),
+      ),
+    });
   };
 
   /** Wrap a runtime value in Unicode bidi isolation marks so a Latin-script

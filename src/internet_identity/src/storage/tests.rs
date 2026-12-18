@@ -8221,3 +8221,46 @@ fn an_identity_notification_is_queued_without_an_application() {
         ))
     );
 }
+
+#[test]
+fn should_keep_attribute_decisions_only_for_accounts_the_app_lists() {
+    use crate::attribute_decisions::{AttributeChoice, AttributeDecision};
+
+    let mut storage = Storage::new((10, 20), VectorMemory::default());
+    storage.update_salt([17u8; 32]);
+    let anchor = storage.allocate_anchor(0).expect("allocating an anchor");
+    let anchor_number = anchor.anchor_number();
+    storage.write(anchor).expect("writing the anchor");
+    let origin = "https://app.example".to_string();
+    storage.sign_in_for_testing(anchor_number, &origin);
+    let listed_principal = storage.default_account_principal_for_testing(anchor_number, &origin);
+    let unlisted_principal = Principal::from_slice(&[9; 29]);
+    let decisions = BTreeMap::from([(
+        "email".to_string(),
+        AttributeDecision {
+            choice: AttributeChoice::Declined,
+            decided_at_ns: 1,
+        },
+    )]);
+    let mut config = storage
+        .read_anchor_application_config(anchor_number, &origin)
+        .unwrap_or_default();
+    config.set_attribute_decisions(listed_principal, decisions.clone());
+    config.set_attribute_decisions(unlisted_principal, decisions.clone());
+
+    storage
+        .write_anchor_application_config(anchor_number, &origin, config, TEST_NOW)
+        .expect("writing the config");
+
+    let stored_config = storage
+        .read_anchor_application_config(anchor_number, &origin)
+        .expect("a stored config");
+    assert_eq!(
+        stored_config.attribute_decisions(listed_principal),
+        decisions
+    );
+    assert_eq!(
+        stored_config.attribute_decisions(unlisted_principal),
+        BTreeMap::new()
+    );
+}

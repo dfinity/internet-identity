@@ -2819,6 +2819,26 @@ impl<M: Memory + Clone> Storage<M> {
             application.stored_tombstones,
         )?;
 
+        // A write that leaves the config alone but adds or drops an account still keeps
+        // the stored choices to the accounts it leaves behind.
+        let config = match config {
+            None if accounts_changed => self
+                .anchor_application_config(anchor_number, application_number)
+                .filter(|stored_config| stored_config.attribute_decisions.is_some()),
+            config => config,
+        };
+        let config = config
+            .map(|config| {
+                self.with_attribute_decisions_of_listed_accounts(
+                    anchor_number,
+                    &origin,
+                    &references,
+                    &records,
+                    config,
+                )
+            })
+            .transpose()?;
+
         Ok(ValidatedAccountReferenceListWrite {
             written: Some((writes, config.clone())),
             origin,
@@ -2847,6 +2867,55 @@ impl<M: Memory + Clone> Storage<M> {
             previous_references,
             current_references: references,
         })
+    }
+
+    /// `config`, which `anchor_number` stores at `origin`, holding attribute choices only
+    /// for the accounts the account reference list `references` holds, so a choice never
+    /// outlives its account. `records` are the account records the same write stores: an
+    /// account named by it derives its principal from its record before that is stored.
+    fn with_attribute_decisions_of_listed_accounts(
+        &self,
+        anchor_number: AnchorNumber,
+        origin: &FrontendHostname,
+        references: &[AccountReference],
+        records: &[(AccountNumber, StorableAccount)],
+        mut config: AnchorApplicationConfig,
+    ) -> Result<AnchorApplicationConfig, StorageError> {
+        if config.attribute_decisions.is_none() {
+            return Ok(config);
+        }
+
+        let salt = self.salt().ok_or(StorageError::SaltNotSet)?;
+        let mut account_principals = BTreeSet::new();
+        for reference in references {
+            let account = match reference.account_number {
+                None => Account::new(anchor_number, origin.clone(), None, None),
+                Some(account_number) => {
+                    let Some(record) = records
+                        .iter()
+                        .find(|(record_number, _)| *record_number == account_number)
+                        .map(|(_, record)| record.clone())
+                        .or_else(|| self.stable_account_memory.get(&account_number))
+                    else {
+                        continue;
+                    };
+                    Account::new_full(
+                        anchor_number,
+                        origin.clone(),
+                        Some(record.name),
+                        Some(account_number),
+                        reference.last_used,
+                        record.seed_from_anchor,
+                    )
+                }
+            };
+            account_principals.insert(delegation::canister_sig_principal(
+                canister_id(),
+                account.calculate_seed_with_salt(salt).to_vec(),
+            ));
+        }
+        config.retain_attribute_decisions_of(&account_principals);
+        Ok(config)
     }
 
     /// Retiring an application is the same decision wherever the counters land: nothing

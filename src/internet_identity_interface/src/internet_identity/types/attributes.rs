@@ -650,6 +650,11 @@ pub struct PrepareIcrc3AttributeRequest {
     pub account_number: Option<AccountNumber>,
     pub attributes: Vec<AttributeSpec>,
     pub nonce: Vec<u8>,
+    /// Keys the app asked for, as it asked for them, that the user chose not to share,
+    /// remembered as declined for the account. Every attribute certified by the same call
+    /// is remembered as shared for the account under the key as the app asked for it,
+    /// whoever the caller.
+    pub declined_attributes: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -660,6 +665,7 @@ pub struct ValidatedPrepareIcrc3AttributeRequest {
     pub account_number: Option<AccountNumber>,
     pub attributes: Vec<ValidatedAttributeSpec>,
     pub nonce: Vec<u8>,
+    pub declined_attributes: Vec<AttributeKey>,
 }
 
 impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeRequest {
@@ -673,6 +679,7 @@ impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeReq
             account_number,
             attributes: unparsed_attributes,
             nonce,
+            declined_attributes: unparsed_declined_attributes,
         } = value;
 
         let mut problems = Vec::new();
@@ -745,6 +752,25 @@ impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeReq
             });
         }
 
+        let unparsed_declined_attributes = unparsed_declined_attributes.unwrap_or_default();
+        if unparsed_declined_attributes.len() > MAX_ATTRIBUTES_PER_REQUEST {
+            problems.push(format!(
+                "Number of declined attributes {} exceeds limit of {}",
+                unparsed_declined_attributes.len(),
+                MAX_ATTRIBUTES_PER_REQUEST
+            ));
+        }
+        let mut declined_attributes = Vec::new();
+        for key in unparsed_declined_attributes
+            .into_iter()
+            .take(MAX_ATTRIBUTES_PER_REQUEST)
+        {
+            match AttributeKey::try_from(key) {
+                Ok(key) => declined_attributes.push(key),
+                Err(err) => problems.push(err),
+            }
+        }
+
         if !problems.is_empty() {
             return Err(PrepareIcrc3AttributeError::ValidationError { problems });
         }
@@ -756,6 +782,7 @@ impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeReq
             account_number,
             attributes,
             nonce,
+            declined_attributes,
         })
     }
 }
@@ -771,6 +798,7 @@ pub enum PrepareIcrc3AttributeError {
     AuthorizationError(Principal),
     GetAccountError(GetAccountError),
     AttributeMismatch { problems: Vec<String> },
+    InternalCanisterError(String),
 }
 
 #[derive(CandidType, Debug, Deserialize)]
@@ -851,6 +879,15 @@ pub struct ListAvailableAttributesRequest {
     pub identity_number: AnchorNumber,
     pub attributes: Option<Vec<String>>,
     pub include_private_relay_emails: Option<bool>,
+    pub origin: Option<FrontendHostname>,
+    pub account_number: Option<AccountNumber>,
+}
+
+/// The account at an app whose earlier attribute choices a listing reports.
+#[derive(Debug)]
+pub struct AttributeDecisionsAccount {
+    pub origin: FrontendHostname,
+    pub account_number: Option<AccountNumber>,
 }
 
 #[derive(Debug)]
@@ -859,15 +896,60 @@ pub struct ValidatedListAvailableAttributesRequest {
     pub attributes: Option<Vec<AttributeKey>>,
     /// Whether Apple private relay addresses are listed.
     pub include_private_relay_emails: bool,
+    /// `None` where the request names no origin, which lists no earlier choices.
+    pub decisions_account: Option<AttributeDecisionsAccount>,
+}
+
+/// The available attributes as `(key, value, metadata)` rows.
+pub type ListAvailableAttributesResponse = Vec<(String, Vec<u8>, Option<AttributeMetadata>)>;
+
+/// What II knows about one listed attribute for the account a listing names.
+#[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub struct AttributeMetadata {
+    /// The choice for this row's key: `Some(true)` where this value was shared with the
+    /// account, `Some(false)` where the user declined the key or shared another value for
+    /// it, `None` where the user made no choice for it.
+    pub previously_shared: Option<bool>,
+    /// The choice for this row's unscoped attribute name (`email` for
+    /// `openid:https://accounts.google.com:email`), which the app asks for to get the row
+    /// without its scope, with the same meaning as `previously_shared`.
+    pub previously_shared_unscoped: Option<bool>,
 }
 
 impl TryFrom<ListAvailableAttributesRequest> for ValidatedListAvailableAttributesRequest {
     type Error = ListAvailableAttributesError;
 
     fn try_from(request: ListAvailableAttributesRequest) -> Result<Self, Self::Error> {
+        let ListAvailableAttributesRequest {
+            identity_number,
+            attributes,
+            include_private_relay_emails,
+            origin,
+            account_number,
+        } = request;
         let mut problems = Vec::new();
 
-        let attributes = match request.attributes {
+        let decisions_account = match (origin, account_number) {
+            (Some(origin), _) if origin.len() > FRONTEND_HOSTNAME_MAX_BYTES => {
+                problems.push(format!(
+                    "Frontend hostname length {} exceeds limit of {} bytes",
+                    origin.len(),
+                    FRONTEND_HOSTNAME_MAX_BYTES
+                ));
+                None
+            }
+            (Some(origin), account_number) => Some(AttributeDecisionsAccount {
+                origin,
+                account_number,
+            }),
+            (None, Some(_)) => {
+                problems.push("An account number needs the origin it is at".to_string());
+                None
+            }
+            (None, None) => None,
+        };
+
+        let attributes = match attributes {
             None => None,
             Some(keys) => {
                 if keys.len() > MAX_ATTRIBUTES_PER_REQUEST {
@@ -899,9 +981,10 @@ impl TryFrom<ListAvailableAttributesRequest> for ValidatedListAvailableAttribute
         }
 
         Ok(ValidatedListAvailableAttributesRequest {
-            identity_number: request.identity_number,
+            identity_number,
             attributes,
-            include_private_relay_emails: request.include_private_relay_emails == Some(true),
+            include_private_relay_emails: include_private_relay_emails == Some(true),
+            decisions_account,
         })
     }
 }
@@ -1919,6 +2002,7 @@ mod tests {
                             false,
                         )],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     1,
                 ),
@@ -1931,6 +2015,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![make_spec("openid:https://google.com:email", None, false)],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     1,
                 ),
@@ -1943,6 +2028,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![make_spec("openid:https://google.com:email", None, true)],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     1,
                 ),
@@ -1962,6 +2048,7 @@ mod tests {
                             make_spec("openid:https://google.com:name", None, false),
                         ],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     2,
                 ),
@@ -1974,6 +2061,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     0,
                 ),
@@ -2003,6 +2091,7 @@ mod tests {
                     make_spec("openid:https://google.com:name", None, false),
                 ],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let validated = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap();
             assert!(validated.attributes[0].omit_scope);
@@ -2025,6 +2114,7 @@ mod tests {
                     make_spec("openid:https://google.com:name", None, false),
                 ],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let validated = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap();
             pretty_assert_eq!(
@@ -2049,6 +2139,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     vec![format!(
                         "Frontend hostname length {} exceeds limit of {} bytes",
@@ -2067,6 +2158,7 @@ mod tests {
                             .map(|_| make_spec("openid:https://google.com:email", None, false))
                             .collect(),
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     vec![format!(
                         "Number of attributes {} exceeds limit of {}",
@@ -2083,6 +2175,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![make_spec("invalid_key", None, false)],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     vec!["Unknown attribute: invalid_key".to_string()],
                 ),
@@ -2099,6 +2192,7 @@ mod tests {
                             omit_scope: false,
                         }],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     vec![format!(
                         "Attribute value length {} exceeds limit of {} bytes",
@@ -2115,6 +2209,7 @@ mod tests {
                         unmapped_origin: None,
                         attributes: vec![make_spec("bad_key", None, false)],
                         nonce: vec![0u8; 32],
+                        declined_attributes: None,
                     },
                     vec![
                         format!(
@@ -2160,6 +2255,7 @@ mod tests {
                 account_number: None,
                 attributes: vec![],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let validated =
                 ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
@@ -2180,6 +2276,7 @@ mod tests {
                 account_number: None,
                 attributes: vec![],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
         }
@@ -2193,6 +2290,7 @@ mod tests {
                 account_number: None,
                 attributes: vec![],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
             match err {
@@ -2217,6 +2315,7 @@ mod tests {
                 account_number: None,
                 attributes: vec![],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
             match err {
@@ -2242,10 +2341,62 @@ mod tests {
                 account_number: None,
                 attributes: vec![],
                 nonce: vec![0u8; 32],
+                declined_attributes: None,
             };
             let validated =
                 ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
             assert!(validated.unmapped_origin.is_none());
+        }
+
+        fn make_request_with_declined_attributes(
+            declined_attributes: Vec<String>,
+        ) -> PrepareIcrc3AttributeRequest {
+            PrepareIcrc3AttributeRequest {
+                identity_number: 123,
+                origin: "example.com".to_string(),
+                unmapped_origin: None,
+                account_number: None,
+                attributes: vec![],
+                nonce: vec![0u8; 32],
+                declined_attributes: Some(declined_attributes),
+            }
+        }
+
+        #[test]
+        fn test_100_declined_attributes_are_accepted() {
+            let request = make_request_with_declined_attributes(vec!["email".to_string(); 100]);
+            let validated =
+                ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
+            pretty_assert_eq!(validated.declined_attributes.len(), 100);
+        }
+
+        #[test]
+        fn test_101_declined_attributes_are_rejected() {
+            let request = make_request_with_declined_attributes(vec!["email".to_string(); 101]);
+            let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                PrepareIcrc3AttributeError::ValidationError {
+                    problems: vec![
+                        "Number of declined attributes 101 exceeds limit of 100".to_string()
+                    ],
+                }
+            );
+        }
+
+        #[test]
+        fn test_invalid_declined_attribute_key_is_rejected() {
+            let request = make_request_with_declined_attributes(vec![
+                "email".to_string(),
+                "invalid_key".to_string(),
+            ]);
+            let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                PrepareIcrc3AttributeError::ValidationError {
+                    problems: vec!["Unknown attribute: invalid_key".to_string()],
+                }
+            );
         }
     }
 
@@ -2466,6 +2617,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: None,
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let validated = ValidatedListAvailableAttributesRequest::try_from(req).unwrap();
             assert!(validated.attributes.is_none());
@@ -2475,6 +2628,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: Some(vec![]),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let validated = ValidatedListAvailableAttributesRequest::try_from(req).unwrap();
             pretty_assert_eq!(validated.attributes.unwrap().len(), 0);
@@ -2484,6 +2639,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: Some(vec!["openid:https://accounts.google.com:email".to_string()]),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let validated = ValidatedListAvailableAttributesRequest::try_from(req).unwrap();
             let attrs = validated.attributes.unwrap();
@@ -2495,6 +2652,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: Some(vec!["email".to_string()]),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let validated = ValidatedListAvailableAttributesRequest::try_from(req).unwrap();
             let attrs = validated.attributes.unwrap();
@@ -2514,6 +2673,8 @@ mod tests {
                         .collect(),
                 ),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let err = ValidatedListAvailableAttributesRequest::try_from(req).unwrap_err();
             match err {
@@ -2528,6 +2689,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: Some(vec!["unknown_attribute".to_string()]),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let err = ValidatedListAvailableAttributesRequest::try_from(req).unwrap_err();
             match err {
@@ -2542,6 +2705,8 @@ mod tests {
                 identity_number: 10000,
                 attributes: Some(vec!["sso:dfinity.org:email".to_string()]),
                 include_private_relay_emails: None,
+                origin: None,
+                account_number: None,
             };
             let err = ValidatedListAvailableAttributesRequest::try_from(req).unwrap_err();
             match err {
@@ -2550,6 +2715,42 @@ mod tests {
                 }
                 other => panic!("Expected ValidationError, got {:?}", other),
             }
+        }
+
+        fn make_request_with_origin(origin: String) -> ListAvailableAttributesRequest {
+            ListAvailableAttributesRequest {
+                identity_number: 10000,
+                attributes: None,
+                include_private_relay_emails: None,
+                origin: Some(origin),
+                account_number: None,
+            }
+        }
+
+        #[test]
+        fn test_origin_of_255_bytes_is_accepted() {
+            let origin = "x".repeat(255);
+            let request = make_request_with_origin(origin.clone());
+            let validated = ValidatedListAvailableAttributesRequest::try_from(request)
+                .expect("should validate");
+            let decisions_account = validated
+                .decisions_account
+                .expect("a decisions account for the origin");
+            pretty_assert_eq!(decisions_account.origin, origin);
+        }
+
+        #[test]
+        fn test_origin_of_256_bytes_is_rejected() {
+            let request = make_request_with_origin("x".repeat(256));
+            let err = ValidatedListAvailableAttributesRequest::try_from(request).unwrap_err();
+            pretty_assert_eq!(
+                err,
+                ListAvailableAttributesError::ValidationError {
+                    problems: vec![
+                        "Frontend hostname length 256 exceeds limit of 255 bytes".to_string()
+                    ],
+                }
+            );
         }
     }
 }

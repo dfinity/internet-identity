@@ -22,6 +22,7 @@ const option = (
   displayValue: value,
   rawValue: bytes(value),
   omitScope,
+  previouslyShared: undefined,
 });
 
 /**
@@ -49,9 +50,9 @@ describe("mergeGroups — request bucketing", () => {
     const groups = resolveAttributeGroups(
       ["email", "name", `sso:${SSO}:name`],
       [
-        [`openid:${GOOGLE}:name`, bytes("Google Name")],
-        [`openid:${GOOGLE}:email`, bytes("user@google.com")],
-        [`sso:${SSO}:name`, bytes("SSO Name")],
+        [`openid:${GOOGLE}:name`, bytes("Google Name"), []],
+        [`openid:${GOOGLE}:email`, bytes("user@google.com"), []],
+        [`sso:${SSO}:name`, bytes("SSO Name"), []],
       ],
     );
     expect(mergeGroups(groups).map((g) => `${g.name}:${g.omitScope}`)).toEqual([
@@ -69,9 +70,9 @@ describe("mergeGroups — request bucketing", () => {
         `openid:${MICROSOFT}:name`,
       ],
       [
-        [`openid:${GOOGLE}:name`, bytes("Google Name")],
-        [`openid:${APPLE}:name`, bytes("Apple Name")],
-        [`openid:${MICROSOFT}:name`, bytes("Microsoft Name")],
+        [`openid:${GOOGLE}:name`, bytes("Google Name"), []],
+        [`openid:${APPLE}:name`, bytes("Apple Name"), []],
+        [`openid:${MICROSOFT}:name`, bytes("Microsoft Name"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -129,8 +130,8 @@ describe("mergeGroups — request bucketing", () => {
     const groups = resolveAttributeGroups(
       ["email", "email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org")],
-        [`sso:${SSO}:email`, bytes("a@dfinity.org")],
+        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org"), []],
+        [`sso:${SSO}:email`, bytes("a@dfinity.org"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -157,8 +158,8 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       [`openid:${GOOGLE}:email`, `openid:${GOOGLE}:verified_email`],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -183,7 +184,7 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     // → Email: a@gmail.com (certifies only email)
     const groups = resolveAttributeGroups(
       [`openid:${GOOGLE}:email`, `openid:${GOOGLE}:verified_email`],
-      [[`openid:${GOOGLE}:email`, bytes("a@gmail.com")]],
+      [[`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []]],
     );
     expect(shape(mergeGroups(groups))).toEqual([
       {
@@ -207,9 +208,9 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       ["email", "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")],
-        [`openid:${APPLE}:email`, bytes("b@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []],
+        [`openid:${APPLE}:email`, bytes("b@gmail.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -235,12 +236,12 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       ["email", "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")],
-        [`openid:${APPLE}:email`, bytes("b@gmail.com")],
-        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com")],
-        [`openid:${MICROSOFT}:email`, bytes("c@outlook.com")],
-        [`openid:${MICROSOFT}:verified_email`, bytes("c@outlook.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []],
+        [`openid:${APPLE}:email`, bytes("b@gmail.com"), []],
+        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com"), []],
+        [`openid:${MICROSOFT}:email`, bytes("c@outlook.com"), []],
+        [`openid:${MICROSOFT}:verified_email`, bytes("c@outlook.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -280,8 +281,8 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       ["email", "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${APPLE}:email`, bytes("b@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${APPLE}:email`, bytes("b@gmail.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -310,9 +311,9 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       ["email", "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")],
-        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []],
+        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -348,8 +349,8 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       ["email", "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${APPLE}:verified_email`, bytes("b@gmail.com"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -380,8 +381,8 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
     const groups = resolveAttributeGroups(
       [`openid:${GOOGLE}:email`, "verified_email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@gmail.com")],
-        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")],
+        [`openid:${GOOGLE}:email`, bytes("a@gmail.com"), []],
+        [`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []],
       ],
     );
     expect(mergeGroups(groups).map((g) => `${g.name}:${g.omitScope}`)).toEqual([
@@ -393,7 +394,7 @@ describe("mergeGroups — email + verified_email per (form, scope)", () => {
   it("sole verified_email request stays as its own row", () => {
     const groups = resolveAttributeGroups(
       ["verified_email"],
-      [[`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com")]],
+      [[`openid:${GOOGLE}:verified_email`, bytes("a@gmail.com"), []]],
     );
     expect(shape(mergeGroups(groups))).toEqual([
       {
@@ -422,9 +423,9 @@ describe("mergeGroups — identical-value collapse for unscoped fan-outs", () =>
     const groups = resolveAttributeGroups(
       ["email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org")],
-        [`openid:${APPLE}:email`, bytes("a@dfinity.org")],
-        [`sso:${SSO}:email`, bytes("a@dfinity.org")],
+        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org"), []],
+        [`openid:${APPLE}:email`, bytes("a@dfinity.org"), []],
+        [`sso:${SSO}:email`, bytes("a@dfinity.org"), []],
       ],
     );
     expect(shape(mergeGroups(groups))).toEqual([
@@ -445,9 +446,9 @@ describe("mergeGroups — identical-value collapse for unscoped fan-outs", () =>
     const groups = resolveAttributeGroups(
       ["email"],
       [
-        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org")],
-        [`openid:${APPLE}:email`, bytes("a@dfinity.org")],
-        [`sso:${SSO}:email`, bytes("different@dfinity.org")],
+        [`openid:${GOOGLE}:email`, bytes("a@dfinity.org"), []],
+        [`openid:${APPLE}:email`, bytes("a@dfinity.org"), []],
+        [`sso:${SSO}:email`, bytes("different@dfinity.org"), []],
       ],
     );
     expect(
@@ -459,8 +460,8 @@ describe("mergeGroups — identical-value collapse for unscoped fan-outs", () =>
     const groups = resolveAttributeGroups(
       [`openid:${GOOGLE}:email`, `openid:${APPLE}:email`],
       [
-        [`openid:${GOOGLE}:email`, bytes("same@dfinity.org")],
-        [`openid:${APPLE}:email`, bytes("same@dfinity.org")],
+        [`openid:${GOOGLE}:email`, bytes("same@dfinity.org"), []],
+        [`openid:${APPLE}:email`, bytes("same@dfinity.org"), []],
       ],
     );
     // Two distinct scoped requests stay as two distinct rows even though

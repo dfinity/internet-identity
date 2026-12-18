@@ -6,6 +6,11 @@ export interface AvailableAttribute {
   displayValue: string;
   rawValue: Uint8Array;
   omitScope: boolean;
+  /** What the user chose before for the key the app asked for (the attribute name where
+   *  `omitScope`, else `key`): `true` where this value was shared with the account,
+   *  `false` where the user declined that key or shared another value for it,
+   *  `undefined` where they never chose. */
+  previouslyShared: boolean | undefined;
 }
 
 /** Groups available attributes by their unscoped name for UI rendering.
@@ -29,6 +34,9 @@ export interface AttributeConsentContext {
 
 export interface AttributeConsent {
   attributes: AvailableAttribute[];
+  /** Every attribute the consent screen showed when the user answered, shared or
+   *  not, so the ones left out of `attributes` are the ones the user declined. */
+  offeredAttributes: AvailableAttribute[];
 }
 
 const contextInternal = writable<
