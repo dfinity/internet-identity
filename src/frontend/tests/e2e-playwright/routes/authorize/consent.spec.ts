@@ -518,6 +518,24 @@ test.describe("Authorize — explicit consent UI", () => {
       await expect(consent.row(`${providerName} name:`)).toBeVisible();
       await consent.continue();
     });
+
+    test("should go from consent straight to the redirect without showing the account picker again", async ({
+      attributeConsentView,
+      authorizePage,
+      identities,
+      signInWithIdentity,
+    }) => {
+      const consent = attributeConsentView(authorizePage.page);
+      await signInWithIdentity(
+        authorizePage.page,
+        identities[0].identityNumber,
+      );
+      await authorizePage.page
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await consent.waitForVisible();
+      await consent.continueToRedirect();
+    });
   });
 
   test.describe("with linked SSO credential", () => {
