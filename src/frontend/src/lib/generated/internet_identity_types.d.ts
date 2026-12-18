@@ -428,12 +428,22 @@ export interface ArchiveInfo {
   'archive_canister' : [] | [Principal],
 }
 /**
- * What II knows about this attribute for the account given in the request.
+ * What II knows about this attribute for the account given in the request. Absent
+ * where the account made no earlier choice for the row's key or its unscoped attribute
+ * name.
  */
 export interface AttributeMetadata {
   /**
-   * true: this value was shared with the account. false: the user declined this
-   * attribute, or shared another value for it. Absent: no earlier choice.
+   * The earlier choice for the row's unscoped attribute name (`email` for
+   * `openid:https://accounts.google.com:email`), which the app asks for to get the
+   * row without its scope. true, false and absent as for `previously_shared`, which
+   * it equals for an unscoped key.
+   */
+  'previously_shared_unscoped' : [] | [boolean],
+  /**
+   * The earlier choice for the row's key. true: this value was shared with the
+   * account. false: the user declined the key, or shared another value for it.
+   * Absent: no earlier choice.
    */
   'previously_shared' : [] | [boolean],
 }

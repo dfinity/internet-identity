@@ -200,12 +200,13 @@ fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32
 }
 
 /// `rows` of available attributes, `(key, value)`, each with what the user chose for it
-/// earlier at the account `decisions_account` names. A row is covered by the choices for
-/// its key and for its unscoped attribute name: `Some(true)` where one of them shared this
-/// value, `Some(false)` where one exists but none shared it, no metadata where none
-/// exists. Choices older than [`ATTRIBUTE_DECISION_RETENTION_NS`] at `now` count as none.
-/// No row has metadata where `decisions_account` is `None` or names no account of
-/// `anchor_number`.
+/// earlier at the account `decisions_account` names: `previously_shared` from the choice
+/// for its key, `previously_shared_unscoped` from the choice for its unscoped attribute
+/// name. Each is `Some(true)` where that choice shared this value, `Some(false)` where it
+/// declined or shared another value, `None` where there is no such choice. A row with
+/// neither choice has no metadata. Choices older than [`ATTRIBUTE_DECISION_RETENTION_NS`]
+/// at `now` count as none. No row has metadata where `decisions_account` is `None` or names
+/// no account of `anchor_number`.
 pub fn with_attribute_metadata(
     anchor_number: AnchorNumber,
     rows: Vec<(String, Vec<u8>)>,
@@ -222,22 +223,20 @@ pub fn with_attribute_metadata(
 
     let mut rows_with_metadata = Vec::with_capacity(rows.len());
     for (key, value) in rows {
-        let mut covering_keys: BTreeSet<String> = BTreeSet::from([key.clone()]);
-        if let Ok(attribute_key) = AttributeKey::try_from(key.clone()) {
-            covering_keys.insert(attribute_key.attribute_name.to_string());
-        }
-        let covering_decisions: Vec<&AttributeDecision> = covering_keys
-            .iter()
-            .filter_map(|covering_key| decisions.get(covering_key))
-            .collect();
         let value_sha256 = sha256(&value);
-        let metadata = (!covering_decisions.is_empty()).then(|| AttributeMetadata {
-            previously_shared: Some(
-                covering_decisions
-                    .iter()
-                    .any(|decision| decision.choice == AttributeChoice::Shared { value_sha256 }),
-            ),
-        });
+        let shared_this_value = |decision: &AttributeDecision| {
+            decision.choice == AttributeChoice::Shared { value_sha256 }
+        };
+        let previously_shared = decisions.get(&key).map(shared_this_value);
+        let previously_shared_unscoped = AttributeKey::try_from(key.clone())
+            .ok()
+            .and_then(|attribute_key| decisions.get(&attribute_key.attribute_name.to_string()))
+            .map(shared_this_value);
+        let metadata = (previously_shared.is_some() || previously_shared_unscoped.is_some())
+            .then_some(AttributeMetadata {
+                previously_shared,
+                previously_shared_unscoped,
+            });
         rows_with_metadata.push((key, value, metadata));
     }
     rows_with_metadata
