@@ -1,9 +1,7 @@
 //! Tests that II remembers what the user shared and declined per account at an app, and
 //! reports it as `AttributeMetadata` when listing attributes.
 
-use super::{
-    setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid, GOOGLE_EMAIL_VALUE,
-};
+use super::{setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid, GOOGLE_EMAIL_VALUE};
 use crate::email_recovery::TEST_DOMAIN;
 use crate::verified_emails::run_verified_doh_flow;
 use candid::Principal;
