@@ -1212,6 +1212,7 @@ export const idlFactory = ({ IDL }) => {
     'InternalCanisterError' : IDL.Text,
     'ValidationError' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
     'GetAccountError' : GetAccountError,
+    'ConsentRequired' : IDL.Null,
     'AttributeMismatch' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
   });
   const PrepareIdAliasRequest = IDL.Record({

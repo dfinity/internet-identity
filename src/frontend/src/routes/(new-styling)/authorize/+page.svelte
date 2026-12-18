@@ -225,8 +225,14 @@
     accountNumber: Promise<bigint | undefined>,
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
+    shouldShareAsBefore?: boolean,
   ) => {
-    authorizationStore.authorize(accountNumber, accessLevel, maxTimeToLive);
+    authorizationStore.authorize(
+      accountNumber,
+      accessLevel,
+      maxTimeToLive,
+      shouldShareAsBefore,
+    );
   };
 
   const handleAttributeConsent = (consent: AttributeConsent) => {

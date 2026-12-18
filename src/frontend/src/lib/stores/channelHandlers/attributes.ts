@@ -23,7 +23,12 @@ import {
 } from "$lib/stores/authorization.store";
 import { getMetadataString } from "$lib/utils/openID";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
-import { retryFor, throwCanisterError, waitForStore } from "$lib/utils/utils";
+import {
+  isCanisterError,
+  retryFor,
+  throwCanisterError,
+  waitForStore,
+} from "$lib/utils/utils";
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import {
@@ -33,7 +38,10 @@ import {
   attributeConsentStore,
 } from "$lib/stores/attributeConsent.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
-import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import type {
+  ListAvailableAttributesResponse,
+  PrepareIcrc3AttributeError,
+} from "$lib/generated/internet_identity_types";
 
 /** Extract the attribute name from a fully scoped key.
  *  e.g., "openid:https://accounts.google.com:email" → "email" */
@@ -501,11 +509,46 @@ const resolveConsentPipeline = async (params: {
 };
 
 /**
+ * Fetch the signature of a `message` that `prepare_icrc3_attributes` returned
+ * and hand both to the relying party. The signature is retried because
+ * certification lags the prepare call by a few heartbeats.
+ */
+const sendCertifiedMessage = async (params: {
+  channel: Channel;
+  requestId: string | number;
+  authenticated: { identityNumber: bigint; actor: Authenticated["actor"] };
+  accountNumber: bigint | undefined;
+  origin: string;
+  message: Uint8Array | number[];
+}): Promise<void> => {
+  const { channel, requestId, authenticated, accountNumber, origin, message } =
+    params;
+  const { signature } = await retryFor(8, () =>
+    authenticated.actor
+      .get_icrc3_attributes({
+        origin,
+        account_number: accountNumber !== undefined ? [accountNumber] : [],
+        identity_number: authenticated.identityNumber,
+        message,
+      })
+      .then(throwCanisterError),
+  );
+
+  await channel.send({
+    jsonrpc: "2.0",
+    id: requestId,
+    result: {
+      data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
+      signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
+    },
+  });
+};
+
+/**
  * Drive the canister's two-phase ICRC-3 certification and hand the result
  * back to the relying party: `prepare_icrc3_attributes` returns a message
- * to certify, `get_icrc3_attributes` returns the signature once the
- * message has been certified (retried because certification lags the
- * prepare call by a few heartbeats). Shared by both ICRC-3 handlers.
+ * to certify, {@link sendCertifiedMessage} its signature. Shared by both
+ * ICRC-3 handlers.
  */
 const certifyAndSend = async (params: {
   channel: Channel;
@@ -550,28 +593,106 @@ const certifyAndSend = async (params: {
       })
       .then(throwCanisterError);
 
-    const { signature } = await retryFor(8, () =>
-      authenticated.actor
-        .get_icrc3_attributes({
-          origin,
-          account_number: accountNumber !== undefined ? [accountNumber] : [],
-          identity_number: authenticated.identityNumber,
-          message,
-        })
-        .then(throwCanisterError),
-    );
-
-    await channel.send({
-      jsonrpc: "2.0",
-      id: requestId,
-      result: {
-        data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
-        signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
-      },
+    await sendCertifiedMessage({
+      channel,
+      requestId,
+      authenticated,
+      accountNumber,
+      origin,
+      message,
     });
   } catch (error) {
     console.error(error);
     onError("attributes-failed");
+  }
+};
+
+/**
+ * Answer the request with what the account `authorized` names shared with
+ * this app before, without the consent screen: every requested key goes to
+ * `prepare_icrc3_attributes` without a value (an unscoped key with
+ * `omit_scope`), and the canister certifies the earlier choices. Resolves
+ * `"ask"` where the user has to be asked: no earlier choice, a new value
+ * since, or keys the canister can't answer this way. Resolves `"done"` once
+ * the request is answered, or its failure reported through `onError`.
+ * `releaseScreen` is called once the answer is certified.
+ */
+const shareAsBefore = async (params: {
+  channel: Channel;
+  onError: (error: ChannelError) => void;
+  requestId: string | number;
+  nonce: string;
+  derivationOrigin: string | undefined;
+  requestedKeys: string[];
+  authorized: Authorized;
+  releaseScreen: () => void;
+}): Promise<"done" | "ask"> => {
+  const {
+    channel,
+    onError,
+    requestId,
+    nonce,
+    derivationOrigin,
+    requestedKeys,
+    authorized,
+    releaseScreen,
+  } = params;
+  try {
+    const authenticated = await waitForStore(authenticationStore);
+    const validationResult = await validateDerivationOrigin({
+      requestOrigin: channel.origin,
+      derivationOrigin,
+    });
+    if (validationResult.result === "invalid") {
+      onError("unverified-origin");
+      return "done";
+    }
+    const unmappedOrigin = derivationOrigin ?? channel.origin;
+    const origin = remapToLegacyDomain(unmappedOrigin);
+    const accountNumber = await authorized.accountNumberPromise;
+
+    const { message } = await authenticated.actor
+      .prepare_icrc3_attributes({
+        origin,
+        unmapped_origin: [unmappedOrigin],
+        account_number: accountNumber !== undefined ? [accountNumber] : [],
+        identity_number: authenticated.identityNumber,
+        attributes: requestedKeys.map((key) => ({
+          key,
+          value: [],
+          omit_scope: extractScope(key) === undefined,
+        })),
+        nonce: z.util.base64ToUint8Array(nonce),
+        declined_attributes: [],
+      })
+      .then(throwCanisterError);
+    releaseScreen();
+
+    await sendCertifiedMessage({
+      channel,
+      requestId,
+      authenticated,
+      accountNumber,
+      origin,
+      message,
+    });
+    return "done";
+  } catch (error) {
+    if (isCanisterError<PrepareIcrc3AttributeError>(error)) {
+      switch (error.type) {
+        case "ConsentRequired":
+        case "ValidationError":
+        case "AttributeMismatch":
+          return "ask";
+        case "AuthorizationError":
+        case "GetAccountError":
+        case "InternalCanisterError":
+          break;
+      }
+    }
+    console.error(error);
+    onError("attributes-failed");
+    return "done";
   }
 };
 
@@ -835,16 +956,34 @@ export const handleIcrc3ConsentAttributes =
       try {
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
-        const emailRequested = requestedKeys.some((key) => {
+        const requestedEmailKeys = requestedKeys.filter((key) => {
           if (extractScope(key) !== undefined) return false;
           const name = extractAttributeName(key);
           return name === "email" || name === "verified_email";
         });
+        const emailRequested = requestedEmailKeys.length > 0;
 
         // The authorization the previous pass asked with. Switching back to its
         // identity authorizes again, and this is not that authorization.
         let previousAuthorized: Authorized | undefined;
         for (;;) {
+          const authorized = await waitForStore(authorizedStore);
+          if (authorized.shouldShareAsBefore) {
+            const outcome = await shareAsBefore({
+              channel,
+              onError,
+              requestId,
+              nonce: paramsResult.data.nonce,
+              derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+              requestedKeys,
+              authorized,
+              releaseScreen,
+            });
+            if (outcome === "done") {
+              return;
+            }
+          }
+
           // Kick off the pipeline but don't await it yet — we want to set the
           // consent context synchronously from the (still-pending) promise so
           // the consent view can paint its loading skeleton while auth
@@ -946,9 +1085,18 @@ export const handleIcrc3ConsentAttributes =
             const sharedKeys = new Set(
               outcome.consent.attributes.map(requestedKeyOf),
             );
-            declinedAttributes = [
-              ...new Set(outcome.consent.offeredAttributes.map(requestedKeyOf)),
-            ].filter((key) => !sharedKeys.has(key));
+            // With nothing to pick from, the screen was the inline "verify an
+            // email" prompt, and sharing nothing means the user skipped it.
+            const isEmailPromptSkipped =
+              pipeline.groups.length === 0 &&
+              outcome.consent.attributes.length === 0;
+            declinedAttributes = isEmailPromptSkipped
+              ? requestedEmailKeys
+              : [
+                  ...new Set(
+                    outcome.consent.offeredAttributes.map(requestedKeyOf),
+                  ),
+                ].filter((key) => !sharedKeys.has(key));
           }
 
           releaseScreen();

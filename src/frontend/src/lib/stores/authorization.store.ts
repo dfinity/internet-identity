@@ -37,6 +37,9 @@ export type Authorized = {
    *  picker (e.g. 1-click OpenID/SSO), in which case the app's requested value
    *  is used as-is. */
   maxTimeToLive?: bigint;
+  /** Whether attribute requests at this sign-in may be answered with what the
+   *  account shared at the app before, without the consent screen. */
+  shouldShareAsBefore: boolean;
 };
 
 const contextInternal = writable<AuthorizationContext | undefined>();
@@ -100,11 +103,14 @@ export const authorizationStore = {
    *  the user granted (see {@link Authorized.accessLevel}); always passed
    *  explicitly so call sites are self-describing. `maxTimeToLive` is the
    *  duration the user chose (see {@link Authorized.maxTimeToLive}); omitted
-   *  by flows without a duration picker. */
+   *  by flows without a duration picker. `shouldShareAsBefore` is the user's
+   *  choice for {@link Authorized.shouldShareAsBefore}; omitted by flows that
+   *  don't offer it. */
   authorize: (
     accountNumberPromise: Promise<bigint | undefined>,
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
+    shouldShareAsBefore = true,
   ): void => {
     const identity = get(authenticationStore)?.identity;
     leaveOneClickFlowOnSwitch(identity);
@@ -113,6 +119,7 @@ export const authorizationStore = {
       accountNumberPromise,
       accessLevel,
       maxTimeToLive,
+      shouldShareAsBefore,
     });
   },
   /** Called by the UI when the account of the identity the user switched to could not be
