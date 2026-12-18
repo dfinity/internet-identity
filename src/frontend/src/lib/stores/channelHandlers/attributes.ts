@@ -33,6 +33,7 @@ import {
   attributeConsentStore,
 } from "$lib/stores/attributeConsent.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
+import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
 
 /** Extract the attribute name from a fully scoped key.
  *  e.g., "openid:https://accounts.google.com:email" → "email" */
@@ -83,11 +84,11 @@ const isOneClickSsoKey = (key: string, domain: string): boolean =>
  *  addresses). */
 const resolveKey = (
   requestedKey: string,
-  available: Array<[string, Uint8Array | number[]]>,
+  available: ListAvailableAttributesResponse,
   decoder: TextDecoder,
 ): AvailableAttribute[] => {
   const decodeRow = (
-    [key, value]: [string, Uint8Array | number[]],
+    [key, value, metadata]: ListAvailableAttributesResponse[number],
     omitScope: boolean,
   ): AvailableAttribute => {
     const rawValue = new Uint8Array(value);
@@ -96,6 +97,7 @@ const resolveKey = (
       displayValue: decoder.decode(rawValue),
       rawValue,
       omitScope,
+      previouslyShared: metadata[0]?.previously_shared[0],
     };
   };
 
@@ -113,6 +115,11 @@ const resolveKey = (
   );
   return [...unscopedRows, ...scopedRows].map((row) => decodeRow(row, true));
 };
+
+/** The key the app asked for that `attribute` answers: its attribute name where the
+ *  app asked unscoped, its own key where the app asked for that scope. */
+const requestedKeyOf = (attribute: AvailableAttribute): string =>
+  attribute.omitScope ? extractAttributeName(attribute.key) : attribute.key;
 
 /** The `sso:<domain>` scopes the given groups carry, each once. */
 export const ssoDomainsOf = (groups: AttributeGroup[]): string[] => {
@@ -166,7 +173,7 @@ export const discoverSsoNames = async (
  */
 export const resolveAttributeGroups = (
   requestedKeys: string[],
-  available: Array<[string, Uint8Array | number[]]>,
+  available: ListAvailableAttributesResponse,
 ): AttributeGroup[] => {
   const decoder = new TextDecoder();
   const groups: AttributeGroup[] = [];
@@ -424,18 +431,22 @@ const resolveConsentPipeline = async (params: {
 
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
+    const accountNumber = await accountNumberPromise;
 
     // TODO: pass `[requestedKeys]` once the canister silently drops unknown
     // keys. Today it errors on anything it doesn't recognise, which would
     // reject mixed `["email", "favorite_color"]` requests outright — so for
     // now we ask for everything available on the anchor and filter below.
-    const availablePromise: Promise<Array<[string, Uint8Array | number[]]>> =
+    const availablePromise: Promise<ListAvailableAttributesResponse> =
       requestedKeys.length > 0
         ? authenticated.actor
             .list_available_attributes({
               identity_number: authenticated.identityNumber,
               attributes: [],
               include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+              origin: [origin],
+              account_number:
+                accountNumber !== undefined ? [accountNumber] : [],
             })
             .then(throwCanisterError)
         : Promise.resolve([]);
@@ -507,6 +518,8 @@ const certifyAndSend = async (params: {
     value: [] | [Uint8Array];
     omit_scope: boolean;
   }>;
+  /** Keys the app asked for, as it asked for them, that the user chose not to share. */
+  declinedAttributes?: string[];
 }): Promise<void> => {
   const {
     channel,
@@ -518,6 +531,7 @@ const certifyAndSend = async (params: {
     origin,
     unmappedOrigin,
     attributeSpecs,
+    declinedAttributes,
   } = params;
   try {
     const { message } = await authenticated.actor
@@ -528,6 +542,8 @@ const certifyAndSend = async (params: {
         identity_number: authenticated.identityNumber,
         attributes: attributeSpecs,
         nonce: z.util.base64ToUint8Array(nonce),
+        declined_attributes:
+          declinedAttributes !== undefined ? [declinedAttributes] : [],
       })
       .then(throwCanisterError);
 
@@ -624,6 +640,8 @@ export const handleIcrc3OneClickOpenIdAttributes =
           identity_number: authenticated.identityNumber,
           attributes: [],
           include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+          origin: [],
+          account_number: [],
         })
         .then(throwCanisterError);
       const availableKeys = new Set(available.map(([key]) => key));
@@ -716,6 +734,8 @@ export const handleIcrc3OneClickSsoAttributes =
           identity_number: authenticated.identityNumber,
           attributes: [],
           include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+          origin: [],
+          account_number: [],
         })
         .then(throwCanisterError);
       const availableKeys = new Set(available.map(([key]) => key));
@@ -857,11 +877,13 @@ export const handleIcrc3ConsentAttributes =
             value: [] | [Uint8Array];
             omit_scope: boolean;
           }>;
+          let declinedAttributes: string[];
 
           if (pipeline.groups.length === 0 && !emailRequested) {
             // Nothing to share and no inline "Verify an email" affordance —
             // certify an empty set so the UI skips the empty picker view.
             attributeSpecs = [];
+            declinedAttributes = [];
             attributeConsentStore.setConsent({ attributes: [] });
           } else {
             const outcome = await waitForStore(
@@ -896,6 +918,16 @@ export const handleIcrc3ConsentAttributes =
               value: [new Uint8Array(attr.rawValue)] as [Uint8Array],
               omit_scope: attr.omitScope,
             }));
+            const sharedKeys = new Set(
+              outcome.consent.attributes.map(requestedKeyOf),
+            );
+            declinedAttributes = [
+              ...new Set(
+                pipeline.groups.flatMap((group) =>
+                  group.options.map(requestedKeyOf),
+                ),
+              ),
+            ].filter((key) => !sharedKeys.has(key));
           }
 
           releaseScreen();
@@ -911,6 +943,7 @@ export const handleIcrc3ConsentAttributes =
             origin: pipeline.origin,
             unmappedOrigin: pipeline.unmappedOrigin,
             attributeSpecs,
+            declinedAttributes,
           });
           return;
         }

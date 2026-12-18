@@ -33,7 +33,7 @@ describe("an attributes request around a switch of identity", () => {
   const signInAs = (identityNumber: bigint, name: string) => {
     const actor = {
       list_available_attributes: vi.fn(() =>
-        Promise.resolve({ Ok: [[EMAIL_KEY, bytes(name)]] }),
+        Promise.resolve({ Ok: [[EMAIL_KEY, bytes(name), []]] }),
       ),
       identity_info: () =>
         Promise.resolve({
@@ -109,7 +109,8 @@ describe("an attributes request around a switch of identity", () => {
     let finishReading: () => void = () => {};
     earlier.list_available_attributes.mockReturnValueOnce(
       new Promise((resolve) => {
-        finishReading = () => resolve({ Ok: [[EMAIL_KEY, bytes("earlier")]] });
+        finishReading = () =>
+          resolve({ Ok: [[EMAIL_KEY, bytes("earlier"), []]] });
       }),
     );
     authorize();

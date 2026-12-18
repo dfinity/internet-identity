@@ -6,6 +6,9 @@ export interface AvailableAttribute {
   displayValue: string;
   rawValue: Uint8Array;
   omitScope: boolean;
+  /** `true` where this value was shared with the account before, `false` where the
+   *  user declined it or shared another value, `undefined` where they never chose. */
+  previouslyShared: boolean | undefined;
 }
 
 /** Groups available attributes by their unscoped name for UI rendering.

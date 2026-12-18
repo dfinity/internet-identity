@@ -2122,6 +2122,7 @@ mod sso_gating {
                 omit_scope: false,
             }],
             nonce: vec![7u8; 32],
+            declined_attributes: None,
         };
 
         // Passkey session -> refused (no SSO sign-in for this domain).
@@ -2887,6 +2888,7 @@ mod sso_gating {
                 omit_scope: false,
             }],
             nonce: vec![9u8; 32],
+            declined_attributes: None,
         }
     }
 
@@ -3123,6 +3125,8 @@ mod sso_gating {
             identity_number,
             attributes: None,
             include_private_relay_emails: None,
+            origin: None,
+            account_number: None,
         };
         let sso_email_key = format!("sso:{GATE_DOMAIN}:email");
 
@@ -3131,7 +3135,7 @@ mod sso_gating {
             api::list_available_attributes(&env, canister_id, test_principal(), request())?
                 .expect("list succeeds");
         assert!(
-            !no_bundle.iter().any(|(k, _)| *k == sso_email_key),
+            !no_bundle.iter().any(|(k, _, _)| *k == sso_email_key),
             "a bundle-less session must not be offered sso:<domain> rows, got {no_bundle:?}"
         );
 
@@ -3146,7 +3150,7 @@ mod sso_gating {
         )?
         .expect("list succeeds");
         assert!(
-            with_bundle.iter().any(|(k, _)| *k == sso_email_key),
+            with_bundle.iter().any(|(k, _, _)| *k == sso_email_key),
             "an SSO session with a certified bundle must be offered sso:<domain> rows, got {with_bundle:?}"
         );
         Ok(())

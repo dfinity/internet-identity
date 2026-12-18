@@ -27,9 +27,9 @@ use internet_identity_interface::http_gateway::{HttpRequest, HttpResponse};
 use internet_identity_interface::internet_identity::types::attributes::{
     CertifiedAttributes, GetAttributesError, GetAttributesRequest, GetIcrc3AttributeError,
     GetIcrc3AttributeRequest, GetIcrc3AttributeResponse, ListAvailableAttributesError,
-    ListAvailableAttributesRequest, PrepareAttributeError, PrepareAttributeRequest,
-    PrepareAttributeResponse, PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest,
-    PrepareIcrc3AttributeResponse, ValidatedGetIcrc3AttributeRequest,
+    ListAvailableAttributesRequest, ListAvailableAttributesResponse, PrepareAttributeError,
+    PrepareAttributeRequest, PrepareAttributeResponse, PrepareIcrc3AttributeError,
+    PrepareIcrc3AttributeRequest, PrepareIcrc3AttributeResponse, ValidatedGetIcrc3AttributeRequest,
     ValidatedListAvailableAttributesRequest, ValidatedPrepareAttributeRequest,
     ValidatedPrepareIcrc3AttributeRequest,
 };
@@ -67,6 +67,7 @@ mod assets;
 mod authz_utils;
 mod browser_key;
 
+mod attribute_decisions;
 mod attributes;
 mod concurrency;
 /// Type conversions between internal and external types.
@@ -3866,6 +3867,7 @@ mod attribute_sharing {
             account_number,
             attributes,
             nonce,
+            declined_attributes,
         } = request.try_into()?;
 
         // SSO session iff a certified bundle for this origin is attached; gates `sso:<domain>` attributes.
@@ -3900,6 +3902,7 @@ mod attribute_sharing {
             account,
             sso_session_domain,
             sso_session_expiry_ns,
+            declined_attributes,
         )?;
 
         Ok(PrepareIcrc3AttributeResponse { message })
@@ -3932,11 +3935,12 @@ mod attribute_sharing {
     #[query]
     fn list_available_attributes(
         request: ListAvailableAttributesRequest,
-    ) -> Result<Vec<(String, Vec<u8>)>, ListAvailableAttributesError> {
+    ) -> Result<ListAvailableAttributesResponse, ListAvailableAttributesError> {
         let ValidatedListAvailableAttributesRequest {
             identity_number,
             attributes,
             include_private_relay_emails,
+            decisions_account,
         } = request.try_into()?;
 
         // Gate `sso:<domain>` rows by the certified bundle; the bundle is the trusted source of the SSO domain.
@@ -3947,10 +3951,15 @@ mod attribute_sharing {
                 ListAvailableAttributesError::AuthorizationError(principal)
             })?;
 
-        Ok(anchor.list_available_attributes(
+        let rows = anchor.list_available_attributes(
             attributes,
             sso_session_domain,
             include_private_relay_emails,
+        );
+        Ok(attribute_decisions::with_attribute_metadata(
+            anchor.anchor_number(),
+            rows,
+            decisions_account,
         ))
     }
 }

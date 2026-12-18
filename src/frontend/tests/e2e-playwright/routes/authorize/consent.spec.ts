@@ -350,6 +350,105 @@ test.describe("Authorize — explicit consent UI", () => {
     });
   });
 
+  test.describe("on a second visit from another device", () => {
+    const name = "Returning User";
+    const email = "returning@example.com";
+
+    test.use({
+      identityConfig: { createIdentities: [{ name: "Returning" }] },
+      openIdConfig: {
+        defaultPort: DEFAULT_OPENID_PORT,
+        createUsers: [{ claims: { name, email } }],
+      },
+      authorizeConfig: {
+        protocol: "icrc25",
+        attributes: ["name", "email"],
+      },
+    });
+
+    // Links the OpenID account, then shares only the name on a first visit from
+    // a browser context of its own, so nothing the second visit sees can come
+    // from this browser's storage.
+    test.beforeEach(
+      async ({
+        browser,
+        identities,
+        signInWithIdentity,
+        signInWithOpenId,
+        openIdUsers,
+        attributeConsentView,
+      }) => {
+        test.setTimeout(240_000);
+        const otherDeviceContext = await browser.newContext();
+        const otherDevicePage = await otherDeviceContext.newPage();
+        try {
+          const accessPage = new ManageAccessPage(otherDevicePage);
+          await accessPage.goto();
+          await signInWithIdentity(
+            otherDevicePage,
+            identities[0].identityNumber,
+          );
+          await accessPage.add((dialog) =>
+            dialog.openid(openIdUsers[0].issuer.name, (popup) =>
+              signInWithOpenId(popup, openIdUsers[0].id),
+            ),
+          );
+
+          await authorizeWithUrl(
+            otherDevicePage,
+            TEST_APP_URL,
+            `${II_URL}/authorize`,
+            async (authPage) => {
+              await signInWithIdentity(authPage, identities[0].identityNumber);
+              await authPage
+                .getByRole("button", { name: "Continue", exact: true })
+                .click();
+              const consent = attributeConsentView(authPage);
+              await consent.waitForVisible();
+              await consent.uncheckRow("Email:");
+              await consent.continue();
+            },
+            true,
+            ["name", "email"],
+          );
+        } finally {
+          await otherDevicePage.close();
+          await otherDeviceContext.close();
+        }
+      },
+    );
+
+    test.afterEach(({ authorizedIcrc3Attributes }) => {
+      expect(authorizedIcrc3Attributes).toBeDefined();
+      if (authorizedIcrc3Attributes === undefined) return;
+      const entries = decodeIcrc3TextEntries(authorizedIcrc3Attributes.data);
+      expect(entries.name).toBe(name);
+      expect(entries.email).toBeUndefined();
+    });
+
+    test("should start from what was shared before @slow", async ({
+      identities,
+      signInWithIdentity,
+      attributeConsentView,
+      authorizePage,
+    }) => {
+      const consent = attributeConsentView(authorizePage.page);
+      await signInWithIdentity(
+        authorizePage.page,
+        identities[0].identityNumber,
+      );
+      await authorizePage.page
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await consent.waitForVisible();
+      await expect(consent.row("Name:").getByRole("checkbox")).toBeChecked();
+      await expect(
+        consent.row("Email:").getByRole("checkbox"),
+      ).not.toBeChecked();
+      await consent.continue();
+    });
+  });
+
   test.describe("with unknown attribute keys", () => {
     // Consent handler asks the canister for everything the anchor has, then
     // resolves the request against that set on the frontend, so unknown names
