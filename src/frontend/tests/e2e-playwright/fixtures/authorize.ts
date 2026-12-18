@@ -38,7 +38,7 @@ export type AuthorizeConfig = {
     }
 );
 
-class AuthorizePage {
+export class AuthorizePage {
   readonly #page: Page;
 
   constructor(page: Page) {
