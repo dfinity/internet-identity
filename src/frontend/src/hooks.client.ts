@@ -74,7 +74,6 @@ export const init: ClientInit = async () => {
   // Initialize them after globals so canister config can be used for defaults
   Object.values(featureFlags).forEach((flag) => flag.initialize());
   overrideFeatureFlags();
-  // The emails the consent screen once kept per app on this device; II keeps them now.
   localStorage.removeItem("ii-last-shared-emails");
   await Promise.all([
     localeStore.init(),
