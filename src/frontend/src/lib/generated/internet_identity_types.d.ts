@@ -1848,7 +1848,8 @@ export interface ListAvailableAttributesRequest {
   /**
    * The app and the account at it to report earlier choices for, in each row's
    * `AttributeMetadata`. Absent `origin` reports none. Absent `account_number` is the
-   * default account. An `account_number` needs an `origin`.
+   * unnumbered account at that app, not the account set as its default, as in
+   * `prepare_icrc3_attributes`. An `account_number` needs an `origin`.
    */
   'origin' : [] | [FrontendHostname],
   'account_number' : [] | [AccountNumber],
@@ -2397,9 +2398,11 @@ export interface PrepareIcrc3AttributeRequest {
   'unmapped_origin' : [] | [FrontendHostname],
   /**
    * Attribute keys the app asked for, as it asked for them, that the user chose not to
-   * share. II remembers the choice for this account, as it remembers the attributes
-   * certified here as shared. A key whose scope the identity holds no linked account
-   * for is a `ValidationError`.
+   * share. II remembers them as declined for this account. Whoever the caller, II also
+   * remembers every attribute certified here as shared for this account, under the key
+   * as the app asked for it: the attribute name where `omit_scope` is true, `key`
+   * otherwise. A declined key whose scope the identity holds no linked account for is
+   * a `ValidationError`.
    */
   'declined_attributes' : [] | [Array<string>],
   /**
