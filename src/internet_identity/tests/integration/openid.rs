@@ -3502,6 +3502,7 @@ mod sso_gating {
                         omit_scope: false,
                     }],
                     nonce: vec![7u8; 32],
+                    declined_attributes: None,
                 },
                 prepared.sso_attr_bundle.as_ref(),
                 canister_id,
