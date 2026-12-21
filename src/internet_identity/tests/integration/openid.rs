@@ -3543,7 +3543,7 @@ mod sso_gating {
                     account_number: None,
                     attributes: vec![AttributeSpec {
                         key: format!("sso:{GATE_DOMAIN}:email"),
-                        value: None,
+                        value: Some(b"user@gate.example.org".to_vec()),
                         omit_scope: false,
                     }],
                     nonce: vec![7u8; 32],
