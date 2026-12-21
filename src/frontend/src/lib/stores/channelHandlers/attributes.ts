@@ -991,6 +991,7 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
+              isEmailPromptSkipped: false,
             });
             return;
           }
@@ -1002,6 +1003,7 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
+              isEmailPromptSkipped: false,
             });
             return;
           }
@@ -1021,6 +1023,7 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
+              isEmailPromptSkipped: false,
             });
           } else {
             const outcome = await waitForStore(
@@ -1060,18 +1063,12 @@ export const handleIcrc3ConsentAttributes =
             const sharedKeys = new Set(
               outcome.consent.attributes.map(requestedKeyOf),
             );
-            // With nothing to pick from, the screen was the inline "verify an
-            // email" prompt, and sharing nothing means the user skipped it.
-            const isEmailPromptSkipped =
-              pipeline.groups.length === 0 &&
-              outcome.consent.attributes.length === 0;
-            declinedAttributes = isEmailPromptSkipped
-              ? requestedEmailKeys
-              : [
-                  ...new Set(
-                    outcome.consent.offeredAttributes.map(requestedKeyOf),
-                  ),
-                ].filter((key) => !sharedKeys.has(key));
+            const declinedOfferedKeys = [
+              ...new Set(outcome.consent.offeredAttributes.map(requestedKeyOf)),
+            ].filter((key) => !sharedKeys.has(key));
+            declinedAttributes = outcome.consent.isEmailPromptSkipped
+              ? [...requestedEmailKeys, ...declinedOfferedKeys]
+              : declinedOfferedKeys;
           }
 
           releaseScreen();

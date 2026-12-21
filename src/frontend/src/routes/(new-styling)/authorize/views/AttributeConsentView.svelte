@@ -164,6 +164,10 @@
   // scope from those keys.
   const isUnscopedGroup = (group: MergedGroup): boolean => group.omitScope;
 
+  const isUnscopedEmailGroup = (group: MergedGroup): boolean =>
+    isUnscopedGroup(group) &&
+    (group.name === "email" || group.name === "verified_email");
+
   // Stable partition: unscoped first, then scoped; relative order
   // within each tier preserved so we don't perturb the existing
   // mergeGroups ordering for downstream rows.
@@ -212,7 +216,7 @@
     const emailRequested = ctx.requestedKeys.some(isEmailKey);
     if (emailRequested) {
       verifiedEmailConsentFunnel.init({ variant });
-      if (groups.length === 0) {
+      if (!groups.some(isUnscopedEmailGroup)) {
         verifiedEmailConsentFunnel.trigger(
           VerifiedEmailConsentEvents.EmptyStateShown,
         );
@@ -229,6 +233,7 @@
   })();
 
   let showVerifyWizard = $state(false);
+  let isEmailPromptSkipped = $state(false);
 
   const prepareAddVerifiedEmail = (input: EmailChallengeDnsInput) =>
     $authenticatedStore.actor
@@ -361,8 +366,17 @@
 
   const handleSkip = () => {
     verifiedEmailConsentFunnel.trigger(VerifiedEmailConsentEvents.Skipped);
+    if (displayGroups.length > 0) {
+      isEmailPromptSkipped = true;
+      return;
+    }
+
     verifiedEmailConsentFunnel.close();
-    onConsent({ attributes: [], offeredAttributes: [] });
+    onConsent({
+      attributes: [],
+      offeredAttributes: [],
+      isEmailPromptSkipped: true,
+    });
   };
 
   const handleDenyAll = (groups: MergedGroup[]) => {
@@ -393,6 +407,7 @@
       offeredAttributes: groups.flatMap((group) =>
         group.options.flatMap((option) => option.originals),
       ),
+      isEmailPromptSkipped,
     });
   };
 
@@ -464,7 +479,7 @@
     class="flex min-w-0 flex-1 flex-col"
   >
     <AuthorizeHeader origin={data.effectiveOrigin} />
-    {#if displayGroups.length === 0 && data.emailRequested}
+    {#if data.emailRequested && !isEmailPromptSkipped && !displayGroups.some(isUnscopedEmailGroup)}
       <div
         class="bg-bg-tertiary text-fg-tertiary mb-4 flex size-14 items-center justify-center rounded-2xl"
       >
@@ -557,9 +572,7 @@
                   selectedIndex: index,
                 });
               }}
-              onVerifyNew={(group.name === "email" ||
-                group.name === "verified_email") &&
-              isUnscopedGroup(group)
+              onVerifyNew={isUnscopedEmailGroup(group)
                 ? handleOpenVerifyWizard
                 : undefined}
             />
