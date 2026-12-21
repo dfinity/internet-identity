@@ -365,6 +365,22 @@ fn should_keep_scoped_and_unscoped_keys_apart() {
 }
 
 #[test]
+fn should_require_consent_for_a_scoped_key_without_an_earlier_choice() {
+    let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
+    let caller = Caller {
+        env: &env,
+        canister_id,
+        principal,
+        identity_number,
+    };
+
+    assert_eq!(
+        caller.prepare(None, vec![spec(GOOGLE_EMAIL, None, false)], vec![]),
+        Err(PrepareIcrc3AttributeError::ConsentRequired)
+    );
+}
+
+#[test]
 fn should_certify_explicit_values_regardless_of_earlier_choices() {
     let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
     let caller = Caller {

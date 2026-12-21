@@ -935,8 +935,9 @@ export const handleIcrc3ConsentAttributes =
                   : undefined,
             );
             restartedAuthorized = undefined;
-            const knownRequestedKeys = requestedKeys.filter((key) =>
-              KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)),
+            const knownRequestedKeys = [...new Set(requestedKeys)].filter(
+              (key) =>
+                KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)),
             );
             if (
               authorized.shouldShareAsBefore &&
@@ -1063,12 +1064,18 @@ export const handleIcrc3ConsentAttributes =
             const sharedKeys = new Set(
               outcome.consent.attributes.map(requestedKeyOf),
             );
-            const declinedOfferedKeys = [
-              ...new Set(outcome.consent.offeredAttributes.map(requestedKeyOf)),
+            const offeredKeys = new Set(
+              outcome.consent.offeredAttributes.map(requestedKeyOf),
+            );
+            // An email key with no row of its own counts as declined: the
+            // screen offered adding an email, either as the verify prompt or
+            // as "Add another email" on the email row.
+            const declinedEmailKeys = outcome.consent.isEmailPromptSkipped
+              ? requestedEmailKeys
+              : requestedEmailKeys.filter((key) => !offeredKeys.has(key));
+            declinedAttributes = [
+              ...new Set([...declinedEmailKeys, ...offeredKeys]),
             ].filter((key) => !sharedKeys.has(key));
-            declinedAttributes = outcome.consent.isEmailPromptSkipped
-              ? [...requestedEmailKeys, ...declinedOfferedKeys]
-              : declinedOfferedKeys;
           }
 
           releaseScreen();
