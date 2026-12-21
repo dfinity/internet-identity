@@ -505,7 +505,7 @@ export interface AuthnMethodData {
   'metadata' : MetadataMapV2,
   /**
    * When the method was added. Absent if it was added before II recorded it.
-   * Ignored in `authn_method_add` and `authn_method_replace`: the canister sets it.
+   * Ignored on write: the canister sets it when the method is added.
    */
   'created_at' : [] | [Timestamp],
   'last_authentication' : [] | [Timestamp],
