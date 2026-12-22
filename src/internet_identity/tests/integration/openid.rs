@@ -2591,18 +2591,29 @@ mod sso_gating {
         jwt: &str,
         origin: &str,
     ) -> Result<u64, IdRegFinishError> {
-        let start = identity_registration_start(env, canister_id, test_principal())
+        register_via_sso_gate_as(env, canister_id, test_principal(), jwt, origin)
+    }
+
+    /// [`register_via_sso_gate`] as `sender`; `jwt`'s nonce must bind `sender`.
+    fn register_via_sso_gate_as(
+        env: &PocketIc,
+        canister_id: Principal,
+        sender: Principal,
+        jwt: &str,
+        origin: &str,
+    ) -> Result<u64, IdRegFinishError> {
+        let start = identity_registration_start(env, canister_id, sender)
             .expect("API call failed")
             .expect("registration start failed");
         if let RegistrationFlowNextStep::CheckCaptcha { .. } = start.next_step {
-            check_captcha(env, canister_id, test_principal(), "a".to_string())
+            check_captcha(env, canister_id, sender, "a".to_string())
                 .expect("API call failed")
                 .expect("check_captcha failed");
         }
         openid_identity_registration_finish(
             env,
             canister_id,
-            test_principal(),
+            sender,
             &OpenIDRegFinishArg {
                 jwt: jwt.to_owned(),
                 salt: test_salt(),
@@ -3250,4 +3261,574 @@ mod sso_gating {
         );
         Ok(())
     }
+
+    /// The spellings of one canister's origin on each gateway domain.
+    const GATEWAY_ORIGIN_SPELLINGS: [&str; 3] = [
+        "https://payroll.ic0.app",
+        "https://payroll.icp0.io",
+        "https://payroll.icp.net",
+    ];
+
+    /// An `app_clients` key in hashed form: `sha256(origin || salt)` hex, then the salt.
+    fn hashed_app_client_key(origin: &str, salt: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(origin.as_bytes());
+        hasher.update(salt.as_bytes());
+        format!("{}:{salt}", hex::encode(hasher.finalize()))
+    }
+
+    /// The session key the gateway-spelling tests sign in with.
+    const DAPP_SESSION_KEY: &str = "dapp session key";
+    /// The bare spelling of the origin the malformed-origin tests vary.
+    const BARE_ORIGIN: &str = "https://payroll.ic0.app";
+    /// A `sub` no identity is registered under, so a registration that passes
+    /// the gate reaches the registration logic itself.
+    const UNREGISTERED_SUB: &str = "sso-unregistered-sub-0004";
+
+    /// Drive `sso_prepare_delegation` for `jwt` at `origin` until it settles.
+    fn sso_prepare_delegation_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        responses: &[(String, String)],
+        jwt: &str,
+        origin: &str,
+    ) -> Result<
+        internet_identity_interface::internet_identity::types::SsoPrepareDelegationResponse,
+        OpenIdDelegationError,
+    > {
+        let session_key = ByteBuf::from(DAPP_SESSION_KEY);
+        drive_sso_until_ready(env, responses, || {
+            api::sso_prepare_delegation(
+                env,
+                canister_id,
+                test_principal(),
+                jwt,
+                &test_salt(),
+                &session_key,
+                GATE_DOMAIN,
+                origin,
+            )
+            .unwrap()
+        })
+    }
+
+    /// Register at `origin` with a token for `aud` and a `sub` no identity is
+    /// registered under, in a registration flow of its own: a failed registration
+    /// leaves its sender's flow in progress, so each attempt gets its own sender.
+    fn register_unregistered_sub_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        aud: &str,
+        origin: &str,
+    ) -> Result<u64, IdRegFinishError> {
+        let sender = Principal::self_authenticating(format!("{aud} at {origin}"));
+        let (jwt, _) = token_for(&sender, aud, UNREGISTERED_SUB, &[]);
+        register_via_sso_gate_as(env, canister_id, sender, &jwt, origin)
+    }
+
+    /// Query `sso_get_delegation` for `jwt` at `origin`, for the delegation `prepared`.
+    fn sso_get_delegation_at(
+        env: &PocketIc,
+        canister_id: Principal,
+        jwt: &str,
+        origin: &str,
+        prepared: &internet_identity_interface::internet_identity::types::SsoPrepareDelegationResponse,
+    ) -> OpenIdResult<
+        internet_identity_interface::internet_identity::types::SsoGetDelegationResponse,
+        OpenIdDelegationError,
+    > {
+        api::sso_get_delegation(
+            env,
+            canister_id,
+            test_principal(),
+            jwt,
+            &test_salt(),
+            &ByteBuf::from(DAPP_SESSION_KEY),
+            &prepared.expiration,
+            GATE_DOMAIN,
+            origin,
+            prepared.sso_attr_bundle.as_ref(),
+        )
+        .expect("sso_get_delegation call")
+    }
+
+    /// An origin listed in `app_clients` under any gateway spelling, in cleartext
+    /// or hashed, resolves to its per-app client under every gateway spelling: the
+    /// per-app token signs in and gets its delegation, a per-app registration
+    /// passes the gate, and a token for the org's II client is refused by
+    /// `sso_prepare_delegation`, `sso_get_delegation` and registration.
+    #[test]
+    fn a_listed_gateway_origin_resolves_to_its_client_under_every_gateway_spelling(
+    ) -> Result<(), RejectResponse> {
+        let listed_keys = [
+            "https://payroll.ic0.app".to_string(),
+            "https://payroll.icp0.io".to_string(),
+            "https://payroll.icp.net".to_string(),
+            hashed_app_client_key("https://payroll.ic0.app", "9f3a7c2e"),
+            hashed_app_client_key("https://payroll.icp0.io", "9f3a7c2e"),
+        ];
+        for listed_key in listed_keys {
+            let env = env();
+            let canister_id = install(&env);
+            let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+            let app_clients = format!(r#"{{"{listed_key}":"{PER_APP_CLIENT}"}}"#);
+            let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+            let identity_number =
+                register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+            let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+
+            for origin in GATEWAY_ORIGIN_SPELLINGS {
+                let status = api::get_sso_discovery_for_origin(
+                    &env,
+                    canister_id,
+                    GATE_DOMAIN,
+                    Some(origin),
+                )?;
+                let SsoDiscoveryStatus::Resolved(discovery) = status else {
+                    panic!("{listed_key} at {origin}: expected Resolved, got {status:?}");
+                };
+                assert_eq!(
+                    discovery.resolved_client_id,
+                    Some(PER_APP_CLIENT.to_string()),
+                    "{listed_key} at {origin}"
+                );
+
+                let prepared = sso_prepare_delegation_at(
+                    &env,
+                    canister_id,
+                    &responses,
+                    &per_app_jwt,
+                    origin,
+                )
+                .unwrap_or_else(|err| {
+                    panic!("{listed_key} at {origin}: the per-app token must sign in, got {err:?}")
+                });
+                assert_eq!(
+                    prepared.anchor_number, identity_number,
+                    "{listed_key} at {origin}"
+                );
+                let OpenIdResult::Ok(delegation) =
+                    sso_get_delegation_at(&env, canister_id, &per_app_jwt, origin, &prepared)
+                else {
+                    panic!("{listed_key} at {origin}: the per-app token must get its delegation");
+                };
+                assert_eq!(
+                    delegation.signed_delegation.delegation.pubkey,
+                    ByteBuf::from(DAPP_SESSION_KEY),
+                    "{listed_key} at {origin}"
+                );
+                verify_delegation(
+                    &env,
+                    prepared.user_key.clone(),
+                    &delegation.signed_delegation,
+                    &env.root_key().unwrap(),
+                );
+                let ii_client_delegation =
+                    sso_get_delegation_at(&env, canister_id, &ii_client_jwt, origin, &prepared);
+                assert!(
+                    matches!(
+                        ii_client_delegation,
+                        OpenIdResult::Err(OpenIdDelegationError::JwtVerificationFailed)
+                    ),
+                    "{listed_key} at {origin}: the II-client token must get no delegation, got {ii_client_delegation:?}"
+                );
+
+                // A gated token can't register on its own, so passing the gate
+                // shows as `SsoNormalLoginRequired`.
+                let per_app_registration =
+                    register_unregistered_sub_at(&env, canister_id, PER_APP_CLIENT, origin);
+                assert!(
+                    matches!(
+                        per_app_registration,
+                        Err(IdRegFinishError::SsoNormalLoginRequired)
+                    ),
+                    "{listed_key} at {origin}: a per-app registration must pass the gate, got {per_app_registration:?}"
+                );
+                let ii_client_registration =
+                    register_unregistered_sub_at(&env, canister_id, II_CLIENT, origin);
+                assert!(
+                    matches!(
+                        ii_client_registration,
+                        Err(IdRegFinishError::InvalidAuthnMethod(_))
+                    ),
+                    "{listed_key} at {origin}: an II-client registration must be refused, got {ii_client_registration:?}"
+                );
+
+                let ii_client = sso_prepare_delegation_at(
+                    &env,
+                    canister_id,
+                    &responses,
+                    &ii_client_jwt,
+                    origin,
+                );
+                assert!(
+                    matches!(ii_client, Err(OpenIdDelegationError::JwtVerificationFailed)),
+                    "{listed_key} at {origin}: the II-client token must be refused, got {ii_client:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A session signed in at any gateway spelling of an app gets its `sso:<domain>`
+    /// attributes when it asks under that same spelling.
+    #[test]
+    fn an_sso_session_gets_its_attributes_under_the_gateway_spelling_it_signed_in_at(
+    ) -> Result<(), RejectResponse> {
+        for origin in GATEWAY_ORIGIN_SPELLINGS {
+            let env = env();
+            let canister_id = install(&env);
+            let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+            let app_clients = format!(r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}"}}"#);
+            let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+            let identity_number =
+                register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+            let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+            let prepared =
+                sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, origin)
+                    .expect("the per-app token signs in");
+
+            let attributes = api::prepare_icrc3_attributes_with_bundle(
+                &env,
+                canister_id,
+                Principal::self_authenticating(prepared.user_key.as_ref()),
+                PrepareIcrc3AttributeRequest {
+                    identity_number,
+                    origin: origin.to_string(),
+                    unmapped_origin: None,
+                    account_number: None,
+                    attributes: vec![AttributeSpec {
+                        key: format!("sso:{GATE_DOMAIN}:email"),
+                        value: None,
+                        omit_scope: false,
+                    }],
+                    nonce: vec![7u8; 32],
+                },
+                prepared.sso_attr_bundle.as_ref(),
+                canister_id,
+            )?;
+            assert!(
+                attributes.is_ok(),
+                "{origin}: the SSO session must certify sso:<domain> attributes, got {attributes:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A target origin that is not a bare, lowercase `scheme://host[:port]` is
+    /// refused by `sso_prepare_delegation`, `sso_get_delegation` and registration
+    /// whichever client its token was issued for, and discovery reports no client
+    /// for it. The same calls under the bare origin get past the origin check.
+    #[test]
+    fn an_origin_that_is_not_a_bare_origin_is_refused() -> Result<(), RejectResponse> {
+        let env = env();
+        let canister_id = install(&env);
+        let (ii_client_jwt, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}"}}"#);
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        register_with_ii_client_credential(&env, canister_id, &responses, &ii_client_jwt);
+        let (per_app_jwt, _) = token(PER_APP_CLIENT, II_CLIENT_SUB, &[]);
+
+        let prepared =
+            sso_prepare_delegation_at(&env, canister_id, &responses, &per_app_jwt, BARE_ORIGIN)
+                .expect("the per-app token signs in at the bare origin");
+        let bare_delegation =
+            sso_get_delegation_at(&env, canister_id, &per_app_jwt, BARE_ORIGIN, &prepared);
+        assert!(
+            matches!(bare_delegation, OpenIdResult::Ok(_)),
+            "the per-app token gets its delegation at the bare origin, got {bare_delegation:?}"
+        );
+        let bare_registration =
+            register_unregistered_sub_at(&env, canister_id, PER_APP_CLIENT, BARE_ORIGIN);
+        assert!(
+            matches!(
+                bare_registration,
+                Err(IdRegFinishError::SsoNormalLoginRequired)
+            ),
+            "a per-app registration passes the origin check at the bare origin, got {bare_registration:?}"
+        );
+
+        for origin in [
+            "https://PAYROLL.ic0.app",
+            "https://payroll.ic0.app:443",
+            "https://payroll.ic0.app/",
+        ] {
+            let status =
+                api::get_sso_discovery_for_origin(&env, canister_id, GATE_DOMAIN, Some(origin))?;
+            assert!(
+                matches!(status, SsoDiscoveryStatus::Failed { .. }),
+                "{origin}: expected Failed, got {status:?}"
+            );
+            for jwt in [&ii_client_jwt, &per_app_jwt] {
+                let result = sso_prepare_delegation_at(&env, canister_id, &responses, jwt, origin);
+                assert!(
+                    matches!(result, Err(OpenIdDelegationError::JwtVerificationFailed)),
+                    "{origin}: expected a refusal, got {result:?}"
+                );
+                let delegation = sso_get_delegation_at(&env, canister_id, jwt, origin, &prepared);
+                assert!(
+                    matches!(
+                        delegation,
+                        OpenIdResult::Err(OpenIdDelegationError::JwtVerificationFailed)
+                    ),
+                    "{origin}: expected no delegation, got {delegation:?}"
+                );
+            }
+            for aud in [PER_APP_CLIENT, II_CLIENT] {
+                let registration = register_unregistered_sub_at(&env, canister_id, aud, origin);
+                assert!(
+                    matches!(registration, Err(IdRegFinishError::InvalidAuthnMethod(_))),
+                    "{origin}: expected a refused registration, got {registration:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// `app_clients` that list one origin, under two gateway spellings, with two
+    /// different client ids fail discovery, so no sign-in goes through them.
+    #[test]
+    fn app_clients_listing_one_origin_under_two_clients_fail_discovery() {
+        let env = env();
+        let canister_id = install(&env);
+        let (_, jwks) = token(II_CLIENT, II_CLIENT_SUB, &[]);
+        let app_clients = format!(
+            r#"{{"https://payroll.ic0.app":"{PER_APP_CLIENT}","https://payroll.icp0.io":"{FOREIGN_PER_APP_CLIENT}"}}"#
+        );
+        let responses = responses(well_known(&app_clients, false, "sub"), jwks);
+        sync_time(&env, TEST_TIME_MS);
+
+        api::discover_sso(&env, canister_id, GATE_DOMAIN).expect("discover_sso call");
+        for _ in 0..8 {
+            answer_sso_http(&env, &responses);
+        }
+        let status = api::get_sso_discovery(&env, canister_id, GATE_DOMAIN)
+            .expect("get_sso_discovery_status call");
+        assert!(
+            matches!(status, SsoDiscoveryStatus::Failed { .. }),
+            "expected Failed, got {status:?}"
+        );
+    }
+}
+
+/// Test time for the synthetic SSO JWTs, around 2027-01-15T00:00:00Z.
+const SSO_ACCOUNT_TEST_TIME_MILLIS: u64 = 1_800_000_000_000;
+
+/// The `sub` of the SSO account linked first in the per-domain tests.
+const FIRST_SSO_SUB: &str = "first-sso-account";
+
+/// The `sub` of another account at the same SSO provider.
+const SECOND_SSO_SUB: &str = "second-sso-account";
+
+/// A synthetic SSO JWT for `sub` with audience `client_id`, bound to `salt`
+/// and `principal` and issued at `now_millis`, plus the discovery and JWKS
+/// responses on `domain` that verify it, with `domain` publishing `client_id`.
+fn sso_account_jwt(
+    sub: &str,
+    salt: &[u8; 32],
+    principal: &Principal,
+    domain: &str,
+    client_id: &str,
+    now_millis: u64,
+) -> (String, Vec<(String, String)>) {
+    let iat_secs = now_millis / 1_000 - 300;
+    let (jwt, jwks_json) =
+        crate::attributes::build_fake_google_jwt_and_jwks(crate::attributes::FakeJwtInput {
+            salt,
+            principal,
+            issuer: "https://accounts.google.com",
+            aud: client_id,
+            sub,
+            email: &format!("{sub}@{domain}"),
+            name: sub,
+            email_verified: true,
+            iat_secs,
+            exp_secs: iat_secs + 3_600,
+            extra_claims: &[],
+        });
+    let mut responses = sso_responses_with_hop1(client_id, "Example");
+    responses[0].0 = format!("https://{domain}/.well-known/ii-openid-configuration");
+    responses[2].1 = jwks_json;
+    (jwt, responses)
+}
+
+/// An identity on a fresh SSO canister, with the clock at the synthetic JWTs'
+/// issue time.
+struct SsoTestIdentity {
+    env: PocketIc,
+    canister_id: Principal,
+    principal: Principal,
+    identity_number: u64,
+    salt: [u8; 32],
+}
+
+impl SsoTestIdentity {
+    fn new() -> Self {
+        let env = env();
+        let canister_id = setup_sso_canister(&env);
+        let (_jwt, salt, _claims, _test_time, principal, authn_method) = openid_google_test_data();
+        let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method);
+        sync_time(&env, SSO_ACCOUNT_TEST_TIME_MILLIS);
+        Self {
+            env,
+            canister_id,
+            principal,
+            identity_number,
+            salt,
+        }
+    }
+
+    /// Links the SSO account `sub` through the discovery domain `domain`,
+    /// which publishes `client_id`, with a JWT issued at the current time.
+    fn add_sso_account(
+        &self,
+        sub: &str,
+        domain: &str,
+        client_id: &str,
+    ) -> Result<(), OpenIdCredentialAddError> {
+        let now_millis = time(&self.env) / 1_000_000;
+        let (jwt, responses) = sso_account_jwt(
+            sub,
+            &self.salt,
+            &self.principal,
+            domain,
+            client_id,
+            now_millis,
+        );
+        drive_sso_until_ready(&self.env, &responses, || {
+            api::openid_credential_add_with_discovery(
+                &self.env,
+                self.canister_id,
+                self.principal,
+                self.identity_number,
+                &jwt,
+                &self.salt,
+                Some(domain),
+            )
+            .expect("openid_credential_add call failed")
+        })
+    }
+
+    /// The `(sub, sso_domain)` of every OpenID credential on the identity.
+    fn linked_accounts(&self) -> Vec<(String, Option<String>)> {
+        api::get_anchor_info(
+            &self.env,
+            self.canister_id,
+            self.principal,
+            self.identity_number,
+        )
+        .expect("get_anchor_info call failed")
+        .openid_credentials
+        .expect("Could not fetch credentials!")
+        .into_iter()
+        .map(|credential| (credential.sub, credential.sso_domain))
+        .collect()
+    }
+}
+
+/// An identity links at most one account per SSO discovery domain: a second
+/// account at the same domain is refused and the first one is kept.
+#[test]
+fn sso_credential_add_refuses_second_account_on_same_domain() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
+
+    assert!(
+        matches!(
+            &result,
+            Err(OpenIdCredentialAddError::InternalCanisterError(message))
+                if message.contains("already linked")
+        ),
+        "expected the second account on {SSO_DOMAIN} to be refused, got {result:?}"
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
+
+/// The client ID a discovery domain publishes once it moves its sign-in to
+/// another app registration at its identity provider.
+const CHANGED_SSO_CLIENT_ID: &str = "changed-sso-client.apps.googleusercontent.com";
+
+/// How far to move the clock so the canister holds no cached discovery or JWKS
+/// result for a domain: past discovery freshness (1 hour) plus its stale window
+/// (7 days).
+const SSO_CACHE_EXPIRY: Duration = Duration::from_secs(8 * 24 * 60 * 60);
+
+/// The one-account-per-domain rule follows the domain, not the provider
+/// configuration: after the domain publishes another client ID, an account
+/// verified under that client ID is still refused while the first is linked.
+#[test]
+fn sso_credential_add_refuses_second_account_after_domain_changes_client_id() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+    identity.env.advance_time(SSO_CACHE_EXPIRY);
+
+    let result = identity.add_sso_account(SECOND_SSO_SUB, SSO_DOMAIN, CHANGED_SSO_CLIENT_ID);
+
+    assert!(
+        matches!(
+            &result,
+            Err(OpenIdCredentialAddError::InternalCanisterError(message))
+                if message.contains("already linked")
+        ),
+        "expected the account under {CHANGED_SSO_CLIENT_ID} on {SSO_DOMAIN} to be refused, got {result:?}"
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
+}
+
+/// Accounts at different SSO discovery domains link side by side.
+#[test]
+fn sso_credential_add_accepts_second_account_on_other_domain() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    identity
+        .add_sso_account(SECOND_SSO_SUB, OTHER_SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("SSO account add on another domain failed");
+
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![
+            (FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string())),
+            (
+                SECOND_SSO_SUB.to_string(),
+                Some(OTHER_SSO_DOMAIN.to_string())
+            ),
+        ]
+    );
+}
+
+/// Adding the SSO account an identity already holds reports it as already
+/// registered and leaves the identity unchanged.
+#[test]
+fn sso_credential_add_of_linked_account_reports_already_registered() {
+    let identity = SsoTestIdentity::new();
+    identity
+        .add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID)
+        .expect("first SSO account add failed");
+
+    let result = identity.add_sso_account(FIRST_SSO_SUB, SSO_DOMAIN, SSO_CLIENT_ID);
+
+    assert_eq!(
+        result,
+        Err(OpenIdCredentialAddError::OpenIdCredentialAlreadyRegistered)
+    );
+    assert_eq!(
+        identity.linked_accounts(),
+        vec![(FIRST_SSO_SUB.to_string(), Some(SSO_DOMAIN.to_string()))]
+    );
 }

@@ -2798,6 +2798,7 @@ mod openid_api {
     };
     use crate::authz_utils::{anchor_operation_with_authz_check, IdentityUpdateError};
     use crate::openid::{self, OpenIdCredentialKey};
+    use crate::origin::ApplicationOrigin;
     use crate::storage::anchor::AnchorError;
     use crate::{
         state, IdentityNumber, OpenIdCredentialAddError, OpenIdCredentialRemoveError,
@@ -2842,8 +2843,16 @@ mod openid_api {
         // mirroring the `sso_`/`openid_prepare_delegation` split on the auth side.
         let credential = match (discovery_domain.as_ref(), arg.origin.as_deref()) {
             (Some(domain), Some(origin)) => {
+                let origin = match ApplicationOrigin::try_from(origin) {
+                    Ok(origin) => origin,
+                    Err(reason) => {
+                        return OpenIdResult::Err(
+                            openid::OpenIDJWTVerificationError::GenericError(reason).into(),
+                        )
+                    }
+                };
                 openid::prefetch_sso(Some(domain));
-                match openid::verify_sso_for_registration(&arg.jwt, &arg.salt, domain, origin) {
+                match openid::verify_sso_for_registration(&arg.jwt, &arg.salt, domain, &origin) {
                     Ok(openid::Cached::Ready(credential)) => credential,
                     Ok(openid::Cached::Pending) => return OpenIdResult::Pending,
                     Err(err) => return OpenIdResult::Err(err),
@@ -3069,15 +3078,25 @@ mod openid_api {
     /// config, `Pending` while the fetch is in flight, or `Failed`.
     ///
     /// With `target_app_origin`, the resolved `resolved_client_id` is the client
-    /// that origin must use.
+    /// that origin must use. A `target_app_origin` that is not a bare
+    /// `scheme://host[:port]` reports `Failed`.
     #[query]
     fn get_sso_discovery_status(
         request: internet_identity_interface::internet_identity::types::GetSsoDiscoveryStatusRequest,
     ) -> internet_identity_interface::internet_identity::types::SsoDiscoveryStatus {
-        match openid::Domain::try_from(request.org_domain.as_str()) {
-            Ok(domain) => {
-                openid::get_sso_discovery_status(&domain, request.target_app_origin.as_deref())
-            }
+        let internet_identity_interface::internet_identity::types::GetSsoDiscoveryStatusRequest {
+            org_domain,
+            target_app_origin: origin,
+        } = request;
+        let validated_request = openid::Domain::try_from(org_domain.as_str()).and_then(|domain| {
+            let origin: Option<ApplicationOrigin> = origin
+                .as_deref()
+                .map(ApplicationOrigin::try_from)
+                .transpose()?;
+            Ok((domain, origin))
+        });
+        match validated_request {
+            Ok((domain, origin)) => openid::get_sso_discovery_status(&domain, origin.as_ref()),
             Err(reason) => {
                 internet_identity_interface::internet_identity::types::SsoDiscoveryStatus::Failed {
                     retry_after: None,
@@ -3102,6 +3121,14 @@ mod openid_api {
         } = request;
         let discovery_domain = match openid::Domain::try_from(org_domain.as_str()) {
             Ok(discovery_domain) => discovery_domain,
+            Err(reason) => {
+                return OpenIdResult::Err(
+                    openid::OpenIDJWTVerificationError::GenericError(reason).into(),
+                )
+            }
+        };
+        let origin = match ApplicationOrigin::try_from(origin.as_str()) {
+            Ok(origin) => origin,
             Err(reason) => {
                 return OpenIdResult::Err(
                     openid::OpenIDJWTVerificationError::GenericError(reason).into(),
@@ -3150,7 +3177,7 @@ mod openid_api {
                 &identity.credential.aud,
                 anchor_number,
                 &discovery_domain,
-                &origin,
+                origin.as_str(),
                 session_expiry_ns,
             );
 
@@ -3194,6 +3221,14 @@ mod openid_api {
         } = request;
         let discovery_domain = match openid::Domain::try_from(org_domain.as_str()) {
             Ok(discovery_domain) => discovery_domain,
+            Err(reason) => {
+                return OpenIdResult::Err(
+                    openid::OpenIDJWTVerificationError::GenericError(reason).into(),
+                )
+            }
+        };
+        let origin = match ApplicationOrigin::try_from(origin.as_str()) {
+            Ok(origin) => origin,
             Err(reason) => {
                 return OpenIdResult::Err(
                     openid::OpenIDJWTVerificationError::GenericError(reason).into(),
@@ -3768,8 +3803,16 @@ mod attribute_sharing {
         } = request.try_into()?;
 
         // SSO session iff a certified bundle for this origin is attached; gates `sso:<domain>` attributes.
+        // The bundle carries the canonical origin the gate was checked against, so the
+        // request origin is folded to its canonical form and compared with it as is. A
+        // bundle whose origin is not in canonical form matches no request.
         let sso_session =
-            openid::read_certified_sso_bundle().filter(|bundle| bundle.origin == origin);
+            openid::read_certified_sso_bundle().filter(|bundle| match ApplicationOrigin::try_from(
+                origin.as_str(),
+            ) {
+                Ok(request_origin) => request_origin.as_str() == bundle.origin,
+                Err(_) => false,
+            });
         let sso_session_expiry_ns = sso_session.as_ref().map(|bundle| bundle.session_expiry_ns);
         let sso_session_domain = sso_session.map(|bundle| bundle.sso_domain);
         let (anchor, _) =
