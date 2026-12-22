@@ -283,6 +283,37 @@ describe("resolveAttributeGroups", () => {
       ).toBe(true);
     });
 
+    it("reads the scoped earlier choice for a scoped request and the unscoped one for a bare request", () => {
+      const available: Available = [
+        [
+          `openid:${GOOGLE_ISSUER}:email`,
+          bytes("user@google.com"),
+          [{ previously_shared: [false], previously_shared_unscoped: [true] }],
+        ],
+      ];
+
+      const scopedGroups = resolveAttributeGroups(
+        [`openid:${GOOGLE_ISSUER}:email`],
+        available,
+      );
+      const bareGroups = resolveAttributeGroups(["email"], available);
+
+      expect(scopedGroups[0].options).toEqual([
+        expect.objectContaining({
+          key: `openid:${GOOGLE_ISSUER}:email`,
+          omitScope: false,
+          previouslyShared: false,
+        }),
+      ]);
+      expect(bareGroups[0].options).toEqual([
+        expect.objectContaining({
+          key: `openid:${GOOGLE_ISSUER}:email`,
+          omitScope: true,
+          previouslyShared: true,
+        }),
+      ]);
+    });
+
     it("only emits available scopes when the anchor has a partial set", () => {
       // Anchor linked to Google + SSO only; ask for something every provider
       // could satisfy.
