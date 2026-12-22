@@ -286,6 +286,12 @@ fn should_keep_choices_to_the_account_and_identity_that_made_them() {
         principal: other_principal,
         identity_number: other_identity_number,
     };
+    env.advance_time(DKIM_KEY_CACHE_EXPIRY);
+    other_caller.verify_email(FIRST_ADDRESS);
+    env.advance_time(Duration::from_secs(60));
+    caller
+        .prepare(None, vec![spec("email", Some(FIRST_ADDRESS), true)], vec![])
+        .expect("sharing refused");
     assert_eq!(
         other_caller.prepare(None, email_as_before(), vec![]),
         Err(PrepareIcrc3AttributeError::ConsentRequired)
