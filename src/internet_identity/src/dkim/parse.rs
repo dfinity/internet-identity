@@ -46,8 +46,6 @@ pub struct DkimSignature {
     /// then rejects on the header-side `Simple` per design §5.2).
     pub c_header: HeaderCanon,
     pub c_body: BodyCanon,
-    /// `l=` — body length to hash, in bytes. `None` means "all of it".
-    pub l: Option<u64>,
     /// `t=` — signature timestamp (Unix seconds). Optional.
     pub t: Option<u64>,
     /// `x=` — signature expiration (Unix seconds). Optional.
@@ -124,14 +122,11 @@ pub fn parse_dkim_signature(value: &str) -> Result<DkimSignature, String> {
         Some(v) => parse_canon(v)?,
     };
 
-    let l = match get("l") {
-        None => None,
-        Some(v) => Some(
-            v.trim()
-                .parse::<u64>()
-                .map_err(|_| format!("l= is not a number: {v}"))?,
-        ),
-    };
+    // RFC 6376 §8.2 advises against `l=`; the body hash covers the whole
+    // canonical body.
+    if get("l").is_some() {
+        return Err("l= is not accepted (RFC 6376 §8.2)".to_string());
+    }
 
     let t = match get("t") {
         None => None,
@@ -167,7 +162,6 @@ pub fn parse_dkim_signature(value: &str) -> Result<DkimSignature, String> {
         bh,
         c_header,
         c_body,
-        l,
         t,
         x,
         i,
@@ -328,13 +322,22 @@ mod tests {
     }
 
     #[test]
-    fn parses_l_t_x_tags() {
-        let v = "v=1; a=rsa-sha256; d=example.com; s=mail; h=from; bh=MTIzNDU2; b=YWJjZGVm; \
-                 l=1234; t=1700000000; x=1800000000";
+    fn parses_t_and_x_tags() {
+        let v = "v=1; a=rsa-sha256; d=example.com; s=sel; h=from:subject; \
+                 bh=aaaa; b=bbbb; t=1000; x=2000";
         let s = parse_dkim_signature(v).unwrap();
-        assert_eq!(s.l, Some(1234));
-        assert_eq!(s.t, Some(1700000000));
-        assert_eq!(s.x, Some(1800000000));
+        assert_eq!(s.t, Some(1000));
+        assert_eq!(s.x, Some(2000));
+    }
+
+    /// A signature carrying the body-length tag `l=` (RFC 6376 §8.2) is
+    /// refused at parse.
+    #[test]
+    fn rejects_the_body_length_tag() {
+        let v = "v=1; a=rsa-sha256; d=example.com; s=sel; h=from:subject; \
+                 bh=aaaa; b=bbbb; l=1234";
+        let err = parse_dkim_signature(v).unwrap_err();
+        assert!(err.contains("l="), "got {err}");
     }
 
     #[test]

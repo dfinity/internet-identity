@@ -28,6 +28,10 @@
 //! a multi-recipient envelope would let an attacker BCC themselves a
 //! copy of the user's canister-signed challenge nonce.
 //!
+//! The envelope routes the message to a flow. When the DKIM signature's
+//! `h=` covers `To`, the message's `To:` must name exactly that flow's
+//! mailbox (see [`check_signed_recipient`]).
+//!
 //! Both paths do the same work when the email arrives — the DKIM public
 //! key isn't available yet (the selector only becomes known here, via the
 //! `s=` tag in the DKIM-Signature header), so neither can finish the
@@ -58,14 +62,15 @@
 //! it probe the canister for which nonces exist.
 
 use super::pending::{self, PartialVerification, PendingKind, PendingStatus};
+use crate::dkim::DkimSignature;
 use crate::state;
 use internet_identity_interface::internet_identity::types::email_challenge::{
     DohFailureReason, EmailChallengeError,
 };
 use internet_identity_interface::internet_identity::types::email_recovery::EmailRecoveryCredential;
 use internet_identity_interface::internet_identity::types::smtp::{
-    smtp_err, validate_header_values, validate_smtp_request, SmtpRequest, SmtpResponse,
-    SMTP_ERR_MAILBOX_UNAVAILABLE, SMTP_ERR_SYNTAX_ERROR, SMTP_ERR_USER_NOT_LOCAL,
+    smtp_err, validate_header_values, validate_smtp_request, SmtpAddress, SmtpMessage, SmtpRequest,
+    SmtpResponse, SMTP_ERR_MAILBOX_UNAVAILABLE, SMTP_ERR_SYNTAX_ERROR, SMTP_ERR_USER_NOT_LOCAL,
 };
 use internet_identity_interface::internet_identity::types::{AnchorNumber, SessionKey};
 
@@ -433,6 +438,20 @@ enum SnapshotKind {
     VerifyEmail { anchor: AnchorNumber },
 }
 
+impl SnapshotKind {
+    /// Recipient user-part of the mailbox this flow's challenge email is
+    /// addressed to: [`SETUP_RECIPIENT_USER`] for setup and verified-email,
+    /// [`RECOVERY_RECIPIENT_USER`] for recovery.
+    fn recipient_user(&self) -> &'static str {
+        use SnapshotKind::*;
+        match self {
+            Setup { .. } => SETUP_RECIPIENT_USER,
+            VerifyEmail { .. } => SETUP_RECIPIENT_USER,
+            Recovery { .. } => RECOVERY_RECIPIENT_USER,
+        }
+    }
+}
+
 /// Recipient-half of the dispatch — paired with the entry's
 /// `PendingKind` to ensure they match.
 #[derive(Clone, Copy, Debug)]
@@ -446,9 +465,9 @@ enum RecipientFlow {
     Recovery,
 }
 
-/// Look up the `Subject:` header and extract the `II-Recovery-…` /
-/// `II-Verify-…` nonce it carries. Case-insensitive on the header
-/// name and the nonce prefix. The **entire** (trimmed) Subject must
+/// Look up the `Subject:` header and extract the `II-Register-…` /
+/// `II-Recovery-…` / `II-Verify-…` nonce it carries. Case-insensitive on the header
+/// name and the nonce prefix. The **entire** canonical Subject must
 /// be the token — see [`find_nonce_with_prefix`] for why we no longer
 /// accept the token as a substring.
 ///
@@ -477,20 +496,22 @@ fn extract_nonce_from_subject(
 /// header value — extracted into its own function so the unit
 /// tests can drive it without a full `SmtpMessage`.
 ///
-/// Tries the recovery prefix (`II-Recovery-…`) first, then the
-/// verified-email prefix (`II-Verify-…`); whichever matches wins, the
+/// Tries the setup prefix (`II-Register-…`), the recovery prefix
+/// (`II-Recovery-…`) and the verified-email prefix (`II-Verify-…`);
+/// whichever matches wins, the
 /// returned nonce keeps that prefix, and the pending map's
 /// `PendingKind` ultimately determines the flow. A forged prefix
 /// without a matching pending entry simply drops at the lookup step.
 fn find_nonce_in(haystack: &str) -> Option<String> {
-    find_nonce_with_prefix(haystack, super::NONCE_PREFIX)
+    find_nonce_with_prefix(haystack, super::SETUP_NONCE_PREFIX)
+        .or_else(|| find_nonce_with_prefix(haystack, super::NONCE_PREFIX))
         .or_else(|| find_nonce_with_prefix(haystack, super::VERIFIED_EMAIL_NONCE_PREFIX))
 }
 
-/// Match `haystack` against `{prefix}{hex}` **exactly** (after trimming
-/// surrounding whitespace), case-insensitive throughout (the whole
-/// trimmed Subject is lowercased before matching, so both the prefix
-/// and the hex suffix are compared case-insensitively).
+/// Match `haystack` against `{prefix}{hex}` **exactly**, case-insensitive
+/// throughout. The comparison runs on the relaxed canonical form of the
+/// value (RFC 6376 §3.4.2), the bytes the DKIM signature covers, so only
+/// the SP/HTAB that canonicalization drops may surround the token.
 ///
 /// This is deliberately an exact match, not a substring search. The
 /// nonce lives in the DKIM-signed `Subject`, and DKIM only proves *the
@@ -507,11 +528,11 @@ fn find_nonce_in(haystack: &str) -> Option<String> {
 fn find_nonce_with_prefix(haystack: &str, prefix: &str) -> Option<String> {
     // Case-insensitive throughout: some mail clients title-case
     // Subject content, so a user pasting the token may change its
-    // case. We lowercase the whole trimmed Subject before matching —
+    // case. We lowercase the whole canonical Subject before matching —
     // so the prefix match and the hex suffix are both case-insensitive
     // — then return the canister's canonical prefix + the lowercased
     // hex suffix.
-    let lower = haystack.trim().to_ascii_lowercase();
+    let lower = crate::dkim::relaxed_header_value(haystack).to_ascii_lowercase();
     let suffix = lower.strip_prefix(&prefix.to_ascii_lowercase())?;
     // The suffix must be exactly the nonce's hex run and nothing else:
     // right length, all hex digits, no trailing bytes.
@@ -600,13 +621,15 @@ fn prepare_partial_verification(
     }
     let subject_signed = true;
 
+    check_signed_recipient(message, &sig, snapshot.kind.recipient_user())?;
+
     // Body hash check (`bh=`). After this passes, the body bytes
     // can't change without breaking the hash, so we drop them.
     let canonical_body = match sig.c_body {
         crate::dkim::BodyCanon::Relaxed => crate::dkim::relaxed_body(&message.body),
         crate::dkim::BodyCanon::Simple => crate::dkim::simple_body(&message.body),
     };
-    let computed_bh = crate::dkim::body_hash_sha256(&canonical_body, sig.l);
+    let computed_bh = crate::dkim::body_hash_sha256(&canonical_body);
     if computed_bh.as_slice() != sig.bh.as_slice() {
         return Err(EmailChallengeError::EmailVerificationFailed(
             "computed body hash does not match bh=".into(),
@@ -660,6 +683,57 @@ fn prepare_partial_verification(
         from_address_lc,
         subject_signed,
     })
+}
+
+/// Name of the header whose signed value must name the flow's mailbox.
+const TO_HEADER: &str = "To";
+
+/// When `sig`'s `h=` covers `To`, require `message` to carry a `To:` that
+/// names exactly one mailbox, `{recipient_user}@<d>` for a configured
+/// mailbox domain `d` (the same rule [`recipient_matches`] applies to the
+/// envelope). When `h=` does not cover `To`, the message passes.
+///
+/// A message may carry at most one `To:` (`validate_header_occurrences`),
+/// so the instance read here is the one the signature covers.
+fn check_signed_recipient(
+    message: &SmtpMessage,
+    sig: &DkimSignature,
+    recipient_user: &str,
+) -> Result<(), EmailChallengeError> {
+    let recipient_mismatch = || {
+        EmailChallengeError::EmailVerificationFailed(
+            "signed To does not name the challenge mailbox".into(),
+        )
+    };
+    if !sig
+        .h
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(TO_HEADER))
+    {
+        return Ok(());
+    }
+
+    let Some(to_header) = message
+        .headers
+        .iter()
+        .rev()
+        .find(|header| header.name.eq_ignore_ascii_case(TO_HEADER))
+    else {
+        return Err(recipient_mismatch());
+    };
+    let addr_spec = crate::dmarc::parse_single_mailbox_addr_spec(&to_header.value)
+        .map_err(|_| recipient_mismatch())?;
+    let Some((user, domain)) = addr_spec.split_once('@') else {
+        return Err(recipient_mismatch());
+    };
+    let signed_recipient = SmtpAddress {
+        user: user.into(),
+        domain: domain.into(),
+    };
+    if !recipient_matches(&signed_recipient, recipient_user) {
+        return Err(recipient_mismatch());
+    }
+    Ok(())
 }
 
 /// Pull the verified `From:` address out of the message headers and
@@ -990,10 +1064,19 @@ mod tests {
     #[test]
     fn extract_nonce_requires_exact_subject() {
         let nonce = format!("{}{}", super::super::NONCE_PREFIX, "0123456789abcdef");
-        // The bare token is accepted, and surrounding whitespace is
-        // trimmed (a fresh recovery email whose Subject is the token).
+        // The bare token is accepted, and the SP/HTAB and trailing line
+        // terminator that relaxed canonicalization drops are ignored (a
+        // fresh recovery email whose Subject is the token).
         assert_eq!(find_nonce_in(&nonce), Some(nonce.clone()));
         assert_eq!(find_nonce_in(&format!("  {nonce}\t")), Some(nonce.clone()));
+        assert_eq!(find_nonce_in(&format!(" {nonce}\r\n")), Some(nonce.clone()));
+
+        // Whitespace that canonicalization keeps is part of the signed
+        // Subject, so a Subject carrying it is not the bare token.
+        for whitespace in ['\u{a0}', '\u{3000}', '\u{2028}', '\u{b}', '\u{c}'] {
+            assert_eq!(find_nonce_in(&format!("{whitespace}{nonce}")), None);
+            assert_eq!(find_nonce_in(&format!("{nonce}{whitespace}")), None);
+        }
 
         // Anything *around* the token is rejected. A vacation-responder
         // reply that prepends `Re:`/`Fwd:` signs that prefix into the
@@ -1015,6 +1098,10 @@ mod tests {
         );
         assert_eq!(find_nonce_in(&verify), Some(verify.clone()));
         assert_eq!(find_nonce_in(&format!("Re: {verify}")), None);
+
+        let setup = format!("II-Register-{}", "0123456789abcdef");
+        assert_eq!(find_nonce_in(&setup), Some(setup.clone()));
+        assert_eq!(find_nonce_in(&format!("Re: {setup}")), None);
     }
 
     #[test]

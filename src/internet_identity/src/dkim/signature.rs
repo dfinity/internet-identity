@@ -212,18 +212,11 @@ fn verify_ed25519_prehashed(
     }
 }
 
-/// Compute the SHA-256 of the canonical body, optionally truncated to
-/// `l=` bytes per RFC 6376 §3.4.5. Returns the 32-byte digest.
-pub fn body_hash_sha256(canonical_body: &[u8], l_bytes: Option<u64>) -> [u8; 32] {
-    let truncated = match l_bytes {
-        None => canonical_body,
-        Some(l) => {
-            let limit = l.min(canonical_body.len() as u64) as usize;
-            &canonical_body[..limit]
-        }
-    };
+/// Compute the SHA-256 of the whole canonical body. Returns the 32-byte
+/// digest.
+pub fn body_hash_sha256(canonical_body: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(truncated);
+    h.update(canonical_body);
     h.finalize().into()
 }
 
@@ -255,29 +248,13 @@ mod tests {
     }
 
     #[test]
-    fn body_hash_with_no_l_hashes_full_body() {
+    fn body_hash_covers_the_whole_body() {
         let body = b"hello\r\n";
-        let h = body_hash_sha256(body, None);
+        let h = body_hash_sha256(body);
         // Cross-checked via `printf 'hello\r\n' | sha256sum`.
         let expected: [u8; 32] =
             hex_literal("cd2eca3535741f27a8ae40c31b0c41d4057a7a7b912b33b9aed86485d1c84676");
         assert_eq!(h, expected);
-    }
-
-    #[test]
-    fn body_hash_with_l_truncates() {
-        let body = b"hello world\r\n";
-        let h_truncated = body_hash_sha256(body, Some(5));
-        let h_full = body_hash_sha256(b"hello", None);
-        assert_eq!(h_truncated, h_full);
-    }
-
-    #[test]
-    fn body_hash_l_larger_than_body_uses_full_body() {
-        let body = b"x";
-        let h_capped = body_hash_sha256(body, Some(1_000));
-        let h_uncapped = body_hash_sha256(body, None);
-        assert_eq!(h_capped, h_uncapped);
     }
 
     #[test]
