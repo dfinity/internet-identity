@@ -2125,6 +2125,7 @@ mod sso_gating {
             }],
             nonce: vec![7u8; 32],
             declined_attributes: None,
+            include_private_relay_emails: None,
         };
 
         // Passkey session -> refused (no SSO sign-in for this domain).
@@ -2215,6 +2216,7 @@ mod sso_gating {
             }],
             nonce: vec![7u8; 32],
             declined_attributes: None,
+            include_private_relay_emails: None,
         };
 
         let response = api::prepare_icrc3_attributes(&env, canister_id, test_principal(), request)?
@@ -2934,6 +2936,7 @@ mod sso_gating {
             }],
             nonce: vec![9u8; 32],
             declined_attributes: None,
+            include_private_relay_emails: None,
         }
     }
 
@@ -3548,6 +3551,7 @@ mod sso_gating {
                     }],
                     nonce: vec![7u8; 32],
                     declined_attributes: None,
+                    include_private_relay_emails: None,
                 },
                 prepared.sso_attr_bundle.as_ref(),
                 canister_id,

@@ -1826,6 +1826,12 @@ type PrepareIcrc3AttributeRequest = record {
     // otherwise. A declined key whose scope the identity holds no linked account for is
     // a `ValidationError`.
     declined_attributes : opt vec text;
+
+    // Whether Apple private relay addresses count as values the identity holds
+    // for an `AttributeSpec` without a `value`, as `email` and `verified_email`.
+    // They only take mail from senders registered with II's Apple developer
+    // team. Absent or `false` leaves them out.
+    include_private_relay_emails : opt bool;
 };
 
 type PrepareIcrc3AttributeResponse = record {

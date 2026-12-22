@@ -442,7 +442,8 @@ impl Anchor {
     /// A spec without a value first takes the value `account` agreed to at `origin` for the
     /// key as the app asked for it (see `attribute_decisions::resolve_earlier_choices`), or
     /// is left out where `account` declined it; any such spec that can't be answered that
-    /// way fails the whole call with `ConsentRequired`.
+    /// way fails the whole call with `ConsentRequired`. Apple private relay addresses count
+    /// as values for such a spec only where `include_private_relay_emails` is set.
     ///
     /// For each `ValidatedAttributeSpec`:
     /// - Looks up the stored value from the matching OpenID credential.
@@ -479,6 +480,7 @@ impl Anchor {
         // stop being valid, from the domain's `session_max_age_seconds`.
         sso_session_expiry_ns: Option<u64>,
         declined_attributes: Vec<AttributeKey>,
+        include_private_relay_emails: bool,
     ) -> Result<Vec<u8>, PrepareIcrc3AttributeError> {
         let problems = attribute_decisions::check_declined_attributes(
             &self.openid_credentials,
@@ -497,6 +499,7 @@ impl Anchor {
             &account,
             attribute_specs,
             sso_session_domain.as_deref(),
+            include_private_relay_emails,
             issued_at_timestamp_ns,
         )
         .map_err(|_: EarlierChoiceError| PrepareIcrc3AttributeError::ConsentRequired)?;
@@ -2325,6 +2328,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2366,6 +2370,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2406,6 +2411,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2440,6 +2446,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2901,6 +2908,7 @@ mod tests {
                 Some(SSO_DOMAIN.to_string()),
                 None,
                 Vec::new(),
+                false,
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -2953,6 +2961,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3221,6 +3230,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3261,6 +3271,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3308,6 +3319,7 @@ mod tests {
                     None,
                     None,
                     Vec::new(),
+                    false,
                 )
             }));
             // Reaching the panic (signature store) means the matcher

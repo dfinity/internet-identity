@@ -527,6 +527,7 @@ const certifyAndSend = async (params: {
         nonce: z.util.base64ToUint8Array(nonce),
         declined_attributes:
           declinedAttributes !== undefined ? [declinedAttributes] : [],
+        include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
       .then(throwCanisterError);
 
@@ -607,6 +608,7 @@ const shareAsBefore = async (params: {
         })),
         nonce: z.util.base64ToUint8Array(nonce),
         declined_attributes: [],
+        include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
       .then(throwCanisterError);
     releaseScreen();

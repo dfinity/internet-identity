@@ -60,6 +60,8 @@ struct AttributeOption {
     /// When the linked account was added or the email verified; `None` where II did not
     /// record it.
     added_at_ns: Option<Timestamp>,
+    /// Whether `value` is an Apple private relay address.
+    is_private_relay: bool,
 }
 
 /// Why an attribute spec without a value can't be answered from the account's earlier
@@ -99,14 +101,16 @@ pub fn derive_requested_key(spec: &ValidatedAttributeSpec) -> AttributeKey {
 
 /// `attribute_specs` with every spec that has no value answered from the choices of
 /// `account` at `origin` made within [`MAX_REUSED_DECISION_AGE_NS`] before `now`
-/// (see [`answer_from_earlier_choice`]). Specs with a value stay as they are. Fails where
-/// any spec without a value can't be answered that way.
+/// (see [`answer_from_earlier_choice`] for `sso_session_domain` and
+/// `include_private_relay_emails`). Specs with a value stay as they are. Fails where any
+/// spec without a value can't be answered that way.
 pub fn resolve_earlier_choices(
     anchor: &Anchor,
     origin: &FrontendHostname,
     account: &Account,
     attribute_specs: Vec<ValidatedAttributeSpec>,
     sso_session_domain: Option<&str>,
+    include_private_relay_emails: bool,
     now: Timestamp,
 ) -> Result<ResolvedAttributeSpecs, EarlierChoiceError> {
     if attribute_specs.iter().all(|spec| spec.value.is_some()) {
@@ -130,8 +134,13 @@ pub fn resolve_earlier_choices(
             resolved_specs.attribute_specs.push(spec);
             continue;
         }
-        let earlier_answer =
-            answer_from_earlier_choice(anchor, &spec, &decisions, sso_session_domain)?;
+        let earlier_answer = answer_from_earlier_choice(
+            anchor,
+            &spec,
+            &decisions,
+            sso_session_domain,
+            include_private_relay_emails,
+        )?;
         match earlier_answer {
             EarlierAnswer::Shared(shared_spec) => resolved_specs.attribute_specs.push(shared_spec),
             EarlierAnswer::Declined(requested_key) => {
@@ -156,7 +165,8 @@ enum EarlierAnswer {
 
 /// What `decisions`, choices by the key as the app asked for it, answer for `spec`, which
 /// has no value. Only the values `anchor` holds that this sign-in can certify count (see
-/// [`is_certifiable`] for `sso_session_domain`). A key with no such value needs no choice
+/// [`is_certifiable`] for `sso_session_domain`), and an Apple private relay address only
+/// where `include_private_relay_emails` is set. A key with no such value needs no choice
 /// and is left out, except an unscoped email key (see [`answer_without_options`]). A
 /// declined choice declines the key. A shared choice becomes a spec for the value with
 /// that SHA-256, keeping the attribute's scope out of the message where the app asked
@@ -167,12 +177,14 @@ fn answer_from_earlier_choice(
     spec: &ValidatedAttributeSpec,
     decisions: &BTreeMap<String, AttributeDecision>,
     sso_session_domain: Option<&str>,
+    include_private_relay_emails: bool,
 ) -> Result<EarlierAnswer, EarlierChoiceError> {
     let requested_key = derive_requested_key(spec);
     let decision = decisions.get(&requested_key.to_string());
     let options: Vec<AttributeOption> = list_attribute_options(anchor, &spec.key)
         .into_iter()
         .filter(|option| is_certifiable(option, sso_session_domain))
+        .filter(|option| include_private_relay_emails || !option.is_private_relay)
         .collect();
     if options.is_empty() {
         return answer_without_options(&spec.key, requested_key, decision);
@@ -338,10 +350,13 @@ fn list_attribute_options(anchor: &Anchor, key: &AttributeKey) -> Vec<AttributeO
         {
             continue;
         }
-        let value = match key.attribute_name {
-            Email => credential.get_email(),
-            Name => credential.get_name(),
-            VerifiedEmail => credential.get_verified_email(),
+        let (value, is_private_relay) = match key.attribute_name {
+            Email => (credential.get_email(), credential.has_private_relay_email()),
+            Name => (credential.get_name(), false),
+            VerifiedEmail => (
+                credential.get_verified_email(),
+                credential.has_private_relay_email(),
+            ),
         };
         if let Some(value) = value {
             options.push(AttributeOption {
@@ -351,6 +366,7 @@ fn list_attribute_options(anchor: &Anchor, key: &AttributeKey) -> Vec<AttributeO
                 },
                 value,
                 added_at_ns: credential.created_at_ns,
+                is_private_relay,
             });
         }
     }
@@ -368,6 +384,7 @@ fn list_attribute_options(anchor: &Anchor, key: &AttributeKey) -> Vec<AttributeO
                 },
                 value: verified_email.address.clone(),
                 added_at_ns: Some(verified_email.verified_at),
+                is_private_relay: verified_email.is_private_relay == Some(true),
             });
         }
     }

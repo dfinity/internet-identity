@@ -627,6 +627,7 @@ fn should_get_icrc3_certified_attributes() {
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let prepare_response = api::prepare_icrc3_attributes(
@@ -783,6 +784,7 @@ fn should_certify_icrc3_attributes_mixed_omit_scope() {
         ],
         nonce: nonce.clone(),
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let time_before = env.get_time().as_nanos_since_unix_epoch();
@@ -919,6 +921,7 @@ fn should_return_no_such_signature_for_unknown_message() {
         }],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -1150,6 +1153,7 @@ fn icrc3_test_vectors() {
             attributes: attributes.clone(),
             nonce: nonce.clone(),
             declined_attributes: None,
+            include_private_relay_emails: None,
         };
 
         let prepare_response =
@@ -1581,6 +1585,7 @@ fn should_return_error_for_unavailable_icrc3_attributes() {
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let result = api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -1753,6 +1758,7 @@ mod apple_verified_email {
                     attributes: attribute_specs,
                     nonce: vec![0u8; 32],
                     declined_attributes: None,
+                    include_private_relay_emails: None,
                 },
             )
             .expect("failed to call prepare_icrc3_attributes")

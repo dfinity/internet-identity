@@ -35,6 +35,11 @@ use std::time::Duration;
 const ORIGIN: &str = "https://some-dapp.com";
 const GOOGLE_EMAIL: &str = "openid:https://accounts.google.com:email";
 const GOOGLE_NAME: &str = "openid:https://accounts.google.com:name";
+const APPLE_EMAIL: &str = "openid:https://appleid.apple.com:email";
+const APPLE_NAME: &str = "openid:https://appleid.apple.com:name";
+const APPLE_NAME_VALUE: &str = "Apple User";
+/// An address at Apple's private relay domain, which II marks as a private relay address.
+const RELAY_ADDRESS: &str = "ep9ks2tnph@privaterelay.appleid.com";
 const FIRST_ADDRESS: &str = "first@test.example.com";
 const SECOND_ADDRESS: &str = "second@test.example.com";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -68,6 +73,7 @@ impl Caller<'_> {
             attributes,
             nonce: vec![0u8; 32],
             declined_attributes: Some(declined_attributes.into_iter().map(String::from).collect()),
+            include_private_relay_emails: None,
         };
         let response =
             api::prepare_icrc3_attributes(self.env, self.canister_id, self.principal, request)
@@ -673,6 +679,44 @@ fn should_require_consent_after_a_new_account_is_linked() {
 
     assert_eq!(
         caller.prepare(None, email_as_before(), vec![]),
+        Err(PrepareIcrc3AttributeError::ConsentRequired)
+    );
+}
+
+#[test]
+fn should_count_a_private_relay_email_only_where_it_is_included() {
+    let env = canister_tests::framework::env();
+    let caller = identity_with_linked_account(&env, &FAKE_APPLE, APPLE_NAME_VALUE, RELAY_ADDRESS);
+    caller
+        .prepare(
+            None,
+            vec![spec(APPLE_NAME, Some(APPLE_NAME_VALUE), false)],
+            vec![],
+        )
+        .expect("sharing refused");
+    let attributes_as_before = vec![
+        spec(APPLE_EMAIL, None, false),
+        spec(APPLE_NAME, None, false),
+    ];
+
+    assert_eq!(
+        caller.prepare(None, attributes_as_before.clone(), vec![]),
+        Ok(certified(&[(APPLE_NAME, APPLE_NAME_VALUE)]))
+    );
+
+    let request = PrepareIcrc3AttributeRequest {
+        identity_number: caller.identity_number,
+        origin: ORIGIN.to_string(),
+        unmapped_origin: None,
+        account_number: None,
+        attributes: attributes_as_before,
+        nonce: vec![0u8; 32],
+        declined_attributes: None,
+        include_private_relay_emails: Some(true),
+    };
+    assert_eq!(
+        api::prepare_icrc3_attributes(&env, caller.canister_id, caller.principal, request)
+            .expect("prepare_icrc3_attributes call failed"),
         Err(PrepareIcrc3AttributeError::ConsentRequired)
     );
 }

@@ -66,6 +66,7 @@ fn share_email(
         }],
         nonce: vec![0u8; 32],
         declined_attributes: Some(declined_attributes.into_iter().map(String::from).collect()),
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(env, canister_id, sender, request)
         .expect("prepare_icrc3_attributes call failed")
@@ -405,6 +406,7 @@ fn should_keep_scoped_and_unscoped_choices_apart() {
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(&env, canister_id, principal, request)
         .expect("prepare_icrc3_attributes call failed")

@@ -2451,6 +2451,13 @@ export interface PrepareIcrc3AttributeRequest {
    * Identity for which the attributes should be prepared.
    */
   'identity_number' : IdentityNumber,
+  /**
+   * Whether Apple private relay addresses count as values the identity holds
+   * for an `AttributeSpec` without a `value`, as `email` and `verified_email`.
+   * They only take mail from senders registered with II's Apple developer
+   * team. Absent or `false` leaves them out.
+   */
+  'include_private_relay_emails' : [] | [boolean],
 }
 export interface PrepareIcrc3AttributeResponse {
   /**

@@ -1203,6 +1203,7 @@ export const idlFactory = ({ IDL }) => {
     'attributes' : IDL.Vec(AttributeSpec),
     'nonce' : IDL.Vec(IDL.Nat8),
     'identity_number' : IdentityNumber,
+    'include_private_relay_emails' : IDL.Opt(IDL.Bool),
   });
   const PrepareIcrc3AttributeResponse = IDL.Record({
     'message' : IDL.Vec(IDL.Nat8),
