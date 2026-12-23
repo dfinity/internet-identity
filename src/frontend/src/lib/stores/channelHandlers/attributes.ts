@@ -5,7 +5,7 @@ import {
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
-import { get } from "svelte/store";
+import { derived, get } from "svelte/store";
 import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
 import { promiseQueue } from "$lib/utils/promiseQueue";
 import { getDapps } from "$lib/legacy/flows/dappsExplorer/dapps";
@@ -712,24 +712,22 @@ export const handleIcrc3ConsentAttributes =
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
     const releaseScreen = claimScreen();
+    // A request one of the 1-click handlers takes asks nothing, so it leaves before it
+    // would wait behind another request's question.
+    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const oneClickHandlerWillHandle =
+      requestedKeys.length > 0 &&
+      ((flow.type === "1-click-openid" &&
+        requestedKeys.every((key) => isOneClickOpenIdKey(key, flow.issuer))) ||
+        (flow.type === "1-click-sso" &&
+          requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
+    if (oneClickHandlerWillHandle) {
+      releaseScreen();
+      return;
+    }
+
     await serializeConsentRequest(async () => {
       try {
-        // Bail out as soon as we know one of the 1-click handlers will take this request.
-        const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
-        const oneClickHandlerWillHandle =
-          requestedKeys.length > 0 &&
-          ((flow.type === "1-click-openid" &&
-            requestedKeys.every((key) =>
-              isOneClickOpenIdKey(key, flow.issuer),
-            )) ||
-            (flow.type === "1-click-sso" &&
-              requestedKeys.every((key) =>
-                isOneClickSsoKey(key, flow.domain),
-              )));
-        if (oneClickHandlerWillHandle) {
-          return;
-        }
-
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
         const emailRequested = requestedKeys.some((key) => {
@@ -789,25 +787,31 @@ export const handleIcrc3ConsentAttributes =
             attributeSpecs = [];
             attributeConsentStore.setConsent({ attributes: [] });
           } else {
-            const outcome = await Promise.race([
-              waitForStore(attributeConsentResultStore).then((consent) => ({
-                type: "consent" as const,
-                consent,
-              })),
-              waitForStore(authorizedStore, (authorized) =>
-                authorized !== pipeline.authorized
-                  ? { type: "restart" as const }
-                  : undefined,
+            const outcome = await waitForStore(
+              derived(
+                [
+                  attributeConsentResultStore,
+                  authorizedStore,
+                  authenticationStore,
+                ],
+                (stores) => stores,
               ),
-              // Before the new identity is authorized, so the question about the
-              // earlier one can't be answered in between.
-              waitForStore(authenticationStore, (authenticated) =>
-                authenticated?.identityNumber !==
-                pipeline.authenticated.identityNumber
-                  ? { type: "restart" as const }
-                  : undefined,
-              ),
-            ]);
+              ([consent, authorized, authenticated]) => {
+                if (consent !== undefined) {
+                  return { type: "consent" as const, consent };
+                }
+                // The identity changes before the new one is authorized, and the
+                // question about the earlier one can't be answered in between.
+                if (
+                  authorized !== pipeline.authorized ||
+                  authenticated?.identityNumber !==
+                    pipeline.authenticated.identityNumber
+                ) {
+                  return { type: "restart" as const };
+                }
+                return undefined;
+              },
+            );
             if (outcome.type === "restart") {
               restartedAuthorized = pipeline.authorized;
               continue;

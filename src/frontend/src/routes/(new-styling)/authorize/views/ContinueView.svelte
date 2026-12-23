@@ -647,6 +647,7 @@
         isSelected ? "hover:!bg-bg-tertiary" : "hover:!bg-bg-quaternary",
       ]}
       onclick={() => openEditAccountDialog(account.account_number[0])}
+      disabled={isBusy}
       aria-label={$t`Edit ${name}`}
     >
       <PencilIcon class="size-5" />
@@ -703,7 +704,7 @@
               "focus-visible:outline-focus-ring rounded-b-[calc(var(--radius-xl)-1px)] focus-visible:outline-2 focus-visible:-outline-offset-2",
             ]}
             onclick={() => (isCreateAccountDialogVisible = true)}
-            disabled={isAccountLimitReached}
+            disabled={isAccountLimitReached || isBusy}
           >
             <PlusIcon class="size-4.5 shrink-0" />
             {$t`Add another account`}

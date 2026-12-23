@@ -248,6 +248,12 @@
       isAuthenticating = false;
     }
   };
+  // A held screen takes no identity switch, so one the user was about to make is closed.
+  $effect(() => {
+    if ($authorizeScreenStore.isHeld) {
+      isIdentityPopoverOpen = false;
+    }
+  });
   const authorizeDefault = async () => {
     try {
       const { identityNumber, actor } = $authenticationStore!;

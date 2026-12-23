@@ -538,6 +538,7 @@
      shows the effective/derivation origin) get the generic copy instead. -->
 {#snippet upgradePanel(showsAppOrigin: boolean)}
   <div
+    inert={screen.isHeld}
     class={[
       "relative overflow-hidden rounded-xl border-1 transition-all duration-200 max-sm:mx-4",
       "border-[#d3d8e6] bg-[#e8e9f2]",
@@ -668,7 +669,7 @@
 {:else if screen.type === "notification-check"}
   {@render panelWrapper(notificationProbeContent)}
 {:else if screen.type === "redirect" || (data.flow === "openid-resume" && openIdResumeProcessing)}
-  <RedirectAnimationView />
+  <RedirectAnimationView isHeld={screen.isHeld} />
   <!-- The sign-in screens. Which one is this page's own choice, and it stays while the
        screen is held. -->
 {:else if upgradeSuccess && $isAuthenticatedStore}
@@ -733,7 +734,7 @@
 {/snippet}
 
 {#snippet upgradeSuccessContent()}
-  <UpgradeSuccessView onAuthorize={handleAuthorize} />
+  <UpgradeSuccessView onAuthorize={handleAuthorize} isHeld={screen.isHeld} />
 {/snippet}
 
 {#snippet continueContent()}

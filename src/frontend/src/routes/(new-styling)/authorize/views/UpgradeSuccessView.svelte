@@ -11,9 +11,12 @@
       accountNumber: Promise<bigint | undefined>,
       accessLevel: AccessLevel,
     ) => void;
+    /** The user already authorized, and this screen only stays until the next one is
+     *  known. It takes no input meanwhile. */
+    isHeld: boolean;
   }
 
-  const { onAuthorize }: Props = $props();
+  const { onAuthorize, isHeld }: Props = $props();
 
   const COUNTDOWN_SECONDS = 5;
   let countdown = $state(COUNTDOWN_SECONDS);
@@ -22,7 +25,7 @@
 
   const handleRedirect = (): void => {
     window.clearInterval(intervalId);
-    if (redirected) {
+    if (redirected || isHeld) {
       return;
     }
     redirected = true;
@@ -68,7 +71,7 @@
   <button
     class="btn btn-primary"
     onclick={handleRedirect}
-    disabled={redirected}
+    disabled={redirected || isHeld}
   >
     {#if countdown >= 0}
       <Trans>

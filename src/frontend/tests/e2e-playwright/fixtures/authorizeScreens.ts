@@ -59,7 +59,7 @@ const LATER_SCREENS: string[] = [
 
 /** What answers a screen or replaces who it asks. */
 const SCREEN_CONTROLS =
-  /^(Continue|Authenticating\.\.\.|Verify an email address|Skip for now|Deny all|Allow|Setting up…|Not now|Go to the app.*|Switch identity)$/;
+  /^(Continue|Authenticating\.\.\.|Verify an email address|Skip for now|Deny all|Allow|Setting up…|Not now|Go to the app.*|Switch identity|Add another account|Edit .+|Upgrade|Upgrade your identity)$/;
 
 /** Answers the "email prompt" screen without an email address. */
 export const skipEmailButton = (page: Page): Locator =>

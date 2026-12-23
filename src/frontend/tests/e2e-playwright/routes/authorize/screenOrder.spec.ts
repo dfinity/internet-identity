@@ -40,10 +40,16 @@ test.describe("requests sent together", () => {
       attributesRequest(["email"]),
       notificationsRequest(),
     ]);
-    await continueAs(
-      identities[0].identityNumber,
-      signInWithIdentity,
-    )(authPage);
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await expect(
+      authPage.getByRole("button", { name: "Add another account" }),
+    ).toBeEnabled();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
 
     await reading.waitForCall();
     await authorizeScreens.expectHeld(authPage);
@@ -179,6 +185,38 @@ test.describe("requests sent later", () => {
     ]);
   });
 
+  test("offers no way back to the app while a request may still ask something", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([signInRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    const returnToApp = authPage.getByRole("button", { name: "Return to app" });
+    await expect(returnToApp).toBeVisible({ timeout: 20_000 });
+
+    const reading = await holdCanisterCalls("list_available_attributes");
+    await scriptedApp.send([attributesRequest(["email"])]);
+    await reading.waitForCall();
+    await expect(returnToApp).toBeHidden();
+    reading.release();
+    await skipEmailButton(authPage).click();
+
+    await scriptedApp.response("attributes");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
   test("leaves the notifications question up when attributes are asked for meanwhile", async ({
     identities,
     signInWithIdentity,
@@ -230,9 +268,15 @@ test.describe("requests sent later", () => {
     await expect(declineNotificationsButton(authPage)).toBeEnabled();
 
     const minting = await holdCanisterCalls("prepare_account_delegation");
+    await authPage.getByRole("button", { name: "Switch identity" }).click();
+    const addIdentity = authPage.getByRole("button", {
+      name: "Add identity",
+    });
+    await expect(addIdentity).toBeVisible();
     await scriptedApp.send([signInRequest()]);
     await minting.waitForCall();
     await authorizeScreens.expectHeld(authPage);
+    await expect(addIdentity).toBeHidden();
     minting.release();
     await scriptedApp.response("sign-in");
     await declineNotificationsButton(authPage).click();
@@ -320,6 +364,45 @@ test.describe("1-click sign-ins", () => {
         "notifications",
         "redirect",
       ]);
+    });
+
+    test(`does not hold a 1-click ${name} question for details shared by themselves`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      scriptedApp,
+      authorizeScreens,
+      holdCanisterCalls,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [
+          signInRequest(),
+          attributesRequest(["email"], "asked"),
+          attributesRequest([ownEmailKey(user.issuer.url)], "shared"),
+        ],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      const continueButton = authPage.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      await expect(continueButton).toBeEnabled();
+      await scriptedApp.response("shared");
+
+      const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
+      await continueButton.click();
+      await sharing.waitForCall();
+      await authorizeScreens.expectShown(authPage, [
+        ...firstScreens,
+        "attributes",
+        "redirect",
+      ]);
+      sharing.release();
+
+      expect((await scriptedApp.response("asked")).result).toBeDefined();
     });
   }
 });
