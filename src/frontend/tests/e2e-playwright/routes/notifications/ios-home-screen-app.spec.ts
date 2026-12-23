@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
+  allowNotificationsAndContinue,
   armRealWorkerPush,
   deliverNewPushes,
   shownByTheWorker,
@@ -593,7 +594,7 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
-  test("are offered again by an app switched off in the list, and come back on Allow @slow", async ({
+  test("are offered again by an app switched off in the list, and come back on Allow or from the Continue screen @slow", async ({
     browser,
     context,
     page,
@@ -622,6 +623,17 @@ test.describe("notifications on a Home Screen app", () => {
 
     await askToNotify(testApp.page, async (authPage: Page) => {
       await authenticate(authPage);
+      await authPage
+        .getByRole("button", { name: "Allow", exact: true })
+        .click();
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
       await authPage.getByRole("button", { name: "Not now" }).click();
     });
     await testApp.expectMayNotNotify();
@@ -629,11 +641,10 @@ test.describe("notifications on a Home Screen app", () => {
     await expectAppList(app.page);
     await expect(app.page.getByRole("switch")).not.toBeChecked();
 
+    // Nothing is pressed after Continue: ICP Alerts is there to switch the app on in.
     await askToNotify(testApp.page, async (authPage: Page) => {
-      await authenticate(authPage);
-      await authPage
-        .getByRole("button", { name: "Allow", exact: true })
-        .click();
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await allowNotificationsAndContinue(authPage);
     });
     await testApp.expectMayNotify();
     await app.page.reload();
