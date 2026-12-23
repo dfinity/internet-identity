@@ -17,6 +17,8 @@ export type AuthorizationContext = {
 };
 
 export type Authorized = {
+  /** Rejects where the account could not be read, which ends every request that needs
+   *  one. */
   accountNumberPromise: Promise<bigint | undefined>;
   /** The access level the user granted: "read-only" means the session
    *  delegation will carry `permissions = "queries"`, which makes the
@@ -92,6 +94,21 @@ export const authorizationStore = {
       accessLevel,
       maxTimeToLive,
     });
+  },
+  /** Called by the UI when the account of the identity the user switched to could not be
+   *  read. Replaces the earlier identity's authorization with one whose account rejects
+   *  with `error`, so a request that waits for the new identity ends rather than waits
+   *  on. Does nothing before the user has authorized: no request waits for an account
+   *  then, and the sign-in screens let the user continue. */
+  failAuthorization: (error: unknown): void => {
+    const accountNumberPromise = Promise.reject(error);
+    // Every request that needs the account handles this itself, and there may be none.
+    accountNumberPromise.catch(() => {});
+    authorizedInternal.update((authorized) =>
+      authorized === undefined
+        ? undefined
+        : { ...authorized, accountNumberPromise },
+    );
   },
   subscribe: contextInternal.subscribe,
 };

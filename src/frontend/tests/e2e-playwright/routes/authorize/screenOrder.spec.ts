@@ -514,4 +514,37 @@ test.describe("switching identity", () => {
       "redirect",
     ]);
   });
+
+  test("shows an error when the account switched to on the attributes question can't be read", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    const accountReads = await holdCanisterCalls("get_default_account");
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await accountReads.waitForCall();
+    accountReads.refuse();
+
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "error",
+    ]);
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("attributes");
+  });
 });

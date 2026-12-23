@@ -100,6 +100,7 @@ paths:
 - `fe/authorize-held-screen-is-busy` A held screen takes no input: its view gets `isHeld`, disables every control and shows progress on the button that was pressed. The header stays, with the identity switcher disabled.
 - `fe/authorize-no-return` A screen the user is done with never comes back. Only an identity switch asks an open question again.
 - `fe/authorize-identity-switch` A handler withdraws its open question as soon as `authenticationStore` holds another identity, before it reads anything for the new one, so no question can be answered for the earlier identity. A question that shows that identity's details is replaced by a loading state (attributes); one that shows only the app may stay up, held (notifications). The new identity's account is in `authorizedStore` only later: wait for a different value than the one the question was asked with.
+- `fe/authorize-failed-account` Where the account of the identity switched to can't be read, `authorizationStore.failAuthorization` puts an authorization there whose `accountNumberPromise` rejects: a handler that needs the account awaits it before it asks, and reports the failure through `onError`, so its wait ends.
 - `fe/authorize-no-navigation` Avoid navigating away from the page: open a dialog or a popup instead (for example `redirectInPopup` in `lib/utils/openID.ts` for OpenID), so the channel to the app stays open. The 1-click OpenID resume and SSO redirect flows are the exceptions.
 
 ## Accessibility

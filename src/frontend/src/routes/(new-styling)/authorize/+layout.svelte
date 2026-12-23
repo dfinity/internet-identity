@@ -255,8 +255,8 @@
     }
   });
   const authorizeDefault = async () => {
+    const { identityNumber, actor } = $authenticationStore!;
     try {
-      const { identityNumber, actor } = $authenticationStore!;
       const origin = $authorizationContextStore.effectiveOrigin;
       const accountNumber = await actor
         .get_default_account(identityNumber, origin)
@@ -268,6 +268,10 @@
       );
     } catch (error) {
       handleError(error);
+      // An identity the user has moved on from does not end the requests of the next.
+      if ($authenticationStore?.identityNumber === identityNumber) {
+        authorizationStore.failAuthorization(error);
+      }
     }
   };
 

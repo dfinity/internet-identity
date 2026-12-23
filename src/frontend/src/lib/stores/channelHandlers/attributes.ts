@@ -394,6 +394,9 @@ const resolveConsentPipeline = async (params: {
     const [available, identityInfo] = await Promise.all([
       availablePromise,
       identityInfoPromise,
+      // Read with the rest, so an account that can't be read ends the request here and
+      // not after the user has answered.
+      accountNumberPromise,
     ]);
     const recoveryAddresses = (identityInfo.email_recovery[0] ?? []).map(
       (c: { address: string }) => c.address,

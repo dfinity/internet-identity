@@ -73,3 +73,28 @@ describe("requestedMaxTimeToLiveStore", () => {
     expect(get(requestedMaxTimeToLiveStore)).toBe(maxTimeToLive);
   });
 });
+
+describe("authorizationStore.failAuthorization", () => {
+  it("replaces the authorization with one whose account can't be read", async () => {
+    authorizationStore.authorize(Promise.resolve(BigInt(42)), "read-only");
+    const earlierAuthorized = get(authorizedStore);
+    const error = new Error("unreadable account");
+
+    authorizationStore.failAuthorization(error);
+
+    const authorized = get(authorizedStore);
+    expect(authorized).not.toBe(earlierAuthorized);
+    expect(authorized?.accessLevel).toBe("read-only");
+    await expect(authorized?.accountNumberPromise).rejects.toBe(error);
+  });
+
+  it("authorizes nothing before the user has", async () => {
+    vi.resetModules();
+    const { authorizationStore, authorizedStore } =
+      await import("./authorization.store");
+
+    authorizationStore.failAuthorization(new Error("unreadable account"));
+
+    expect(get(authorizedStore)).toBeUndefined();
+  });
+});
