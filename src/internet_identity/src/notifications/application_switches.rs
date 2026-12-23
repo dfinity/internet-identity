@@ -130,7 +130,7 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
 
 /// Whether `browser` is known to be on the device of `install_browser`: the same entry, or
 /// one linked to it.
-fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
+pub(crate) fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
     browser.id == install_browser.id || browser.same_device_browser_id == Some(install_browser.id)
 }
 
