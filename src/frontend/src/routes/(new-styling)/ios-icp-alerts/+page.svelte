@@ -33,7 +33,7 @@
     settleWithTheApp,
     switchApp,
   } from "./screen";
-  import { withAppMuted } from "./alertsApps";
+  import { withAppMuted } from "$lib/utils/notifications/alertsApps";
   import AlertsApps from "./AlertsApps.svelte";
   import { openInSafari } from "./openInSafari";
   import { watchForInstall } from "./watchInstall";

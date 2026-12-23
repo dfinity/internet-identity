@@ -10,7 +10,10 @@ import {
   type LinkToken,
 } from "$lib/utils/notifications/linkToken";
 import { recordAlreadyInstalled } from "$lib/utils/notifications/alreadyInstalled";
-import { readAlertsApps, type AlertsIdentity } from "./alertsApps";
+import {
+  readAlertsApps,
+  type AlertsIdentity,
+} from "$lib/utils/notifications/alertsApps";
 import { appKeyActor } from "./appKeyActor";
 import { linkWithToken, type LinkOutcome } from "./link";
 import {

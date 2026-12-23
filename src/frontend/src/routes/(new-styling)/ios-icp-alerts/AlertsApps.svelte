@@ -7,7 +7,7 @@
   import AlertsAppCard from "./AlertsAppCard.svelte";
   import GhostNotifications from "./GhostNotifications.svelte";
   import { NOTIFICATION_APP_NAME } from "./appName";
-  import type { AlertsIdentity } from "./alertsApps";
+  import type { AlertsIdentity } from "$lib/utils/notifications/alertsApps";
 
   interface Props {
     identities: AlertsIdentity[];
