@@ -15,6 +15,9 @@ use internet_identity_interface::internet_identity::types::{
     SetNotificationAppApplicationMutedRequest,
 };
 
+/// The endpoint of an installed web app on a device other than the phone.
+const OTHER_DEVICE_PWA_ENDPOINT: &str = "https://other-device.push.example/app";
+
 /// Where the ICP Alerts install on the identity's phone is subscribed.
 const ALERTS_ENDPOINT: &str = "https://alerts.push.example/device";
 /// The seed of the key that ICP Alerts install signs with.
@@ -570,4 +573,72 @@ fn should_switch_off_an_app_whose_linked_installed_web_app_is_no_longer_signed_i
         send_refusal(&env, phone.canister_id, phone.account_principal, 2),
         Some(NotAcceptedReason::NoChannel)
     );
+}
+
+#[test]
+fn should_keep_an_app_switched_off_whose_installed_web_app_is_no_longer_signed_in_when_another_device_signs_in(
+) {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    end_the_installed_apps_session(&env, &phone);
+    assert_eq!(
+        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        Ok(())
+    );
+
+    sign_in(
+        &env,
+        phone.canister_id,
+        principal_1(),
+        session_request(phone.anchor, APP, &BrowserKey::new(OTHER_DEVICE_SEED)),
+    );
+
+    assert_eq!(
+        send_refusal(&env, phone.canister_id, phone.account_principal, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+}
+
+#[test]
+fn should_keep_an_app_switched_off_whose_installed_web_app_is_no_longer_signed_in_when_another_device_is_notified(
+) {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let other_device = BrowserKey::new(OTHER_DEVICE_SEED);
+    let other_session = sign_in(
+        &env,
+        phone.canister_id,
+        principal_1(),
+        session_request(phone.anchor, APP, &other_device),
+    );
+    subscribe_pwa_webpush(
+        &env,
+        phone.canister_id,
+        session_of(&other_session),
+        OTHER_DEVICE_PWA_ENDPOINT,
+        p256dh(9),
+        &TEST_AUTH_SECRET,
+    )
+    .expect("subscribe rejected")
+    .expect("subscribe refused");
+    end_the_installed_apps_session(&env, &phone);
+    sign_in(
+        &env,
+        phone.canister_id,
+        principal_1(),
+        session_request(phone.anchor, APP, &other_device.successor()),
+    );
+    assert_eq!(
+        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        Ok(())
+    );
+
+    for id in [1, 2] {
+        assert_eq!(
+            deliver(&env, phone.canister_id, phone.account_principal, id, 201),
+            vec![OTHER_DEVICE_PWA_ENDPOINT]
+        );
+    }
 }

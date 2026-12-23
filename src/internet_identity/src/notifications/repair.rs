@@ -452,10 +452,15 @@ fn installed_apps_on_path(
     now_ns: Timestamp,
 ) -> Vec<PathSubscription> {
     let installed_app_subscriptions = storage_borrow(|storage| {
+        let Some(config) = storage.anchor_application_config(anchor_number, application_number)
+        else {
+            return Vec::new();
+        };
         dispatch::installed_app_subscriptions(
             storage,
             anchor_number,
             application_number,
+            &config,
             browser,
             now_ns,
         )

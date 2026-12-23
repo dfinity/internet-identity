@@ -1017,7 +1017,7 @@ pub(crate) enum PathState {
 }
 
 /// The subscriptions `browser`'s installed web apps of the app numbered
-/// `application_number`, one per frontend, can be woken at right now, and the ones the
+/// `application_number`, whose config for `anchor_number` is `config`, can be woken at right now, one per frontend, and the ones the
 /// app disabled, whether or not they hold a subscription that can be woken. Leaves out
 /// each one that is not disabled and whose account has no session on `browser` live past
 /// [`PWA_SESSION_MARGIN_NS`].
@@ -1025,14 +1025,11 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor_number: AnchorNumber,
     application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
     browser: &Browser,
     now_ns: Timestamp,
 ) -> Vec<InstalledAppSubscription> {
     use InstalledAppDelivery::*;
-
-    let Some(config) = storage.anchor_application_config(anchor_number, application_number) else {
-        return Vec::new();
-    };
 
     let mut sessions_by_account: BTreeMap<Principal, Vec<Session>> = BTreeMap::new();
     let mut installed_app_subscriptions = Vec::new();
@@ -1053,7 +1050,7 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
             });
         let route = PwaRoute::new(
             anchor_number,
-            &config,
+            config,
             sessions,
             application_number,
             frontend_origin_hash,
