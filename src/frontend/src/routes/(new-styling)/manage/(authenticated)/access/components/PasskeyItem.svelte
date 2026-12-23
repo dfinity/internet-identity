@@ -8,6 +8,7 @@
   import { nanosToMillis } from "$lib/utils/time";
   import Select from "$lib/components/ui/Select.svelte";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
+  import TimestampField from "$lib/components/ui/TimestampField.svelte";
   import type { AuthnMethodData } from "$lib/generated/internet_identity_types";
   import { formatDate, formatRelative, t } from "$lib/stores/locale.store";
   import PasskeyIcon from "$lib/components/icons/PasskeyIcon.svelte";
@@ -220,24 +221,10 @@
       </div>
     </div>
     {#if passkey.created_at[0] !== undefined}
-      {@const date = new Date(nanosToMillis(passkey.created_at[0]))}
-      <div class="flex flex-1 flex-col gap-1">
-        <div class="text-text-primary text-xs font-semibold">
-          {$t`Added`}
-        </div>
-        <div class="text-text-primary cursor-default text-xs">
-          <Tooltip
-            label={$formatDate(date, {
-              timeStyle: "short",
-              dateStyle: "medium",
-            })}
-            direction="up"
-            align="start"
-          >
-            <span>{$formatRelative(date, { style: "long" })}</span>
-          </Tooltip>
-        </div>
-      </div>
+      <TimestampField
+        label={$t`Added`}
+        date={new Date(nanosToMillis(passkey.created_at[0]))}
+      />
     {/if}
   </div>
   <div class="text-text-primary text-xs">
