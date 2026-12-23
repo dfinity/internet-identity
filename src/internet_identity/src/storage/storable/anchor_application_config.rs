@@ -272,6 +272,28 @@ impl AnchorApplicationConfig {
             (!decisions_by_account.is_empty()).then_some(decisions_by_account);
     }
 
+    /// How many attribute choices each account keeps, by the account's principal. An account
+    /// without choices, or whose stored principal does not read back, is left out.
+    pub fn attribute_decision_counts(&self) -> BTreeMap<Principal, u64> {
+        let mut decision_counts = BTreeMap::new();
+        for (account_principal, decisions) in self.attribute_decisions.iter().flatten() {
+            let Ok(account_principal) = Principal::try_from_slice(account_principal) else {
+                continue;
+            };
+            decision_counts.insert(account_principal, count_decisions(decisions));
+        }
+        decision_counts
+    }
+
+    /// How many attribute choices the config holds, over all accounts.
+    pub fn attribute_decision_count(&self) -> u64 {
+        self.attribute_decisions
+            .iter()
+            .flatten()
+            .map(|(_, decisions)| count_decisions(decisions))
+            .sum()
+    }
+
     /// Drops the attribute choices of every account whose principal is not in
     /// `account_principals`.
     pub fn retain_attribute_decisions_of(&mut self, account_principals: &BTreeSet<Principal>) {
@@ -386,6 +408,11 @@ impl AnchorApplicationConfig {
     pub fn clear_pwa_webpush_subscriptions(&mut self) {
         self.pwa_webpush_subscriptions = None;
     }
+}
+
+/// The number of choices in `decisions`.
+fn count_decisions(decisions: &StorableAttributeDecisions) -> u64 {
+    u64::try_from(decisions.len()).unwrap_or(u64::MAX)
 }
 
 /// `stored_subscription`, held on `browser_id`, read back. `None`, logged, where it does

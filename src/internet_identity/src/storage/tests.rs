@@ -2924,6 +2924,7 @@ mod reference_list_write_path_tests {
             Some(StorableAccountsCounter {
                 stored_accounts: 2,
                 stored_account_references: 2,
+                stored_attribute_decisions: None,
             })
         );
         assert_eq!(
@@ -3018,6 +3019,7 @@ mod reference_list_write_path_tests {
             .set(StorableAccountsCounter {
                 stored_accounts: u64::MAX,
                 stored_account_references: 0,
+                stored_attribute_decisions: None,
             })
             .unwrap();
 
@@ -4344,6 +4346,7 @@ mod tracked_default_eviction_tests {
             .set(StorableAccountsCounter {
                 stored_accounts: 0,
                 stored_account_references: lists,
+                stored_attribute_decisions: None,
             })
             .unwrap();
     }
@@ -8263,4 +8266,243 @@ fn should_keep_attribute_decisions_only_for_accounts_the_app_lists() {
         stored_config.attribute_decisions(unlisted_principal),
         BTreeMap::new()
     );
+}
+
+mod attribute_decision_limit_tests {
+    use super::record_use;
+    use super::remove_at;
+    use super::TEST_NOW;
+    use crate::attribute_decisions::{AttributeChoice, AttributeDecision};
+    use crate::storage::account::{Account, AccountReference};
+    use crate::storage::AccountReferenceWrite;
+    use crate::Storage;
+    use ic_stable_structures::VectorMemory;
+    use internet_identity_interface::internet_identity::types::{
+        AnchorNumber, FrontendHostname, Timestamp,
+    };
+    use pretty_assertions::assert_eq;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn storage_with_anchor() -> (Storage<VectorMemory>, AnchorNumber) {
+        let mut storage = Storage::new((10, 20), VectorMemory::default());
+        storage.update_salt([17u8; 32]);
+        let anchor_number = add_anchor(&mut storage);
+        (storage, anchor_number)
+    }
+
+    fn add_anchor(storage: &mut Storage<VectorMemory>) -> AnchorNumber {
+        let anchor = storage.allocate_anchor(0).expect("allocating an anchor");
+        let anchor_number = anchor.anchor_number();
+        storage.write(anchor).expect("writing the anchor");
+        anchor_number
+    }
+
+    fn origin_of(index: u64) -> FrontendHostname {
+        format!("https://dapp-{index}.example")
+    }
+
+    fn default_account(anchor_number: AnchorNumber, index: u64) -> Account {
+        Account::new(anchor_number, origin_of(index), None, None)
+    }
+
+    /// `decision_count` declined keys.
+    fn declined_decisions(decision_count: u64) -> BTreeMap<String, AttributeDecision> {
+        (0..decision_count)
+            .map(|index| {
+                let decision = AttributeDecision {
+                    choice: AttributeChoice::Declined,
+                    decided_at_ns: 1,
+                };
+                (format!("sso:d{index}.example:email"), decision)
+            })
+            .collect()
+    }
+
+    /// Uses `account` at `last_used`, then stores `decision_count` choices for it.
+    fn use_and_decide(
+        storage: &mut Storage<VectorMemory>,
+        account: &Account,
+        last_used: Timestamp,
+        decision_count: u64,
+    ) {
+        record_use(
+            storage,
+            account.anchor_number,
+            account.origin.clone(),
+            account.account_number,
+            last_used,
+        )
+        .expect("using the account")
+        .expect("the identity holds the account");
+        let account_principal = storage.account_principal_for_testing(account);
+        storage
+            .write_attribute_decisions(
+                account.anchor_number,
+                &account.origin,
+                account_principal,
+                declined_decisions(decision_count),
+                TEST_NOW,
+            )
+            .expect("writing the choices");
+    }
+
+    fn kept_decision_count(storage: &Storage<VectorMemory>, account: &Account) -> usize {
+        let account_principal = storage.account_principal_for_testing(account);
+        storage
+            .read_anchor_application_config(account.anchor_number, &account.origin)
+            .map_or(0, |config| {
+                config.attribute_decisions(account_principal).len()
+            })
+    }
+
+    #[test]
+    fn should_keep_1000_choices_over_all_accounts() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+
+        for index in 0..10 {
+            let account = default_account(anchor_number, index);
+            use_and_decide(&mut storage, &account, index + 1, 100);
+        }
+
+        for index in 0..10 {
+            let account = default_account(anchor_number, index);
+            assert_eq!(kept_decision_count(&storage, &account), 100);
+        }
+        assert_eq!(storage.attribute_decision_count(anchor_number), 1_000);
+    }
+
+    #[test]
+    fn should_drop_choices_of_the_least_recently_used_accounts_past_1000() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        let other_anchor_number = add_anchor(&mut storage);
+        let other_account = default_account(other_anchor_number, 1);
+        use_and_decide(&mut storage, &other_account, 1, 100);
+        let saved_account = default_account(anchor_number, 0);
+        use_and_decide(&mut storage, &saved_account, 1, 100);
+        // The app with the highest number was used longest ago.
+        for index in 1..9 {
+            let account = default_account(anchor_number, index);
+            use_and_decide(&mut storage, &account, 100 - index, 100);
+        }
+        let named_account = storage
+            .create_account(anchor_number, origin_of(8), "Work".to_string(), TEST_NOW)
+            .expect("creating an account");
+        use_and_decide(&mut storage, &named_account, 200, 100);
+        assert_eq!(storage.attribute_decision_count(anchor_number), 1_000);
+
+        use_and_decide(&mut storage, &saved_account, 1, 101);
+
+        assert_eq!(kept_decision_count(&storage, &saved_account), 101);
+        for index in 1..7 {
+            let account = default_account(anchor_number, index);
+            assert_eq!(kept_decision_count(&storage, &account), 100);
+        }
+        for index in 7..9 {
+            let account = default_account(anchor_number, index);
+            assert_eq!(kept_decision_count(&storage, &account), 0);
+        }
+        assert_eq!(kept_decision_count(&storage, &named_account), 100);
+        assert_eq!(storage.attribute_decision_count(anchor_number), 801);
+        assert_eq!(kept_decision_count(&storage, &other_account), 100);
+        assert_eq!(storage.attribute_decision_count(other_anchor_number), 100);
+    }
+
+    #[test]
+    fn should_stop_dropping_choices_at_900() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        let oldest_account = default_account(anchor_number, 0);
+        use_and_decide(&mut storage, &oldest_account, 1, 101);
+
+        for index in 1..10 {
+            let account = default_account(anchor_number, index);
+            use_and_decide(&mut storage, &account, index + 1, 100);
+        }
+
+        assert_eq!(kept_decision_count(&storage, &oldest_account), 0);
+        for index in 1..10 {
+            let account = default_account(anchor_number, index);
+            assert_eq!(kept_decision_count(&storage, &account), 100);
+        }
+        assert_eq!(storage.attribute_decision_count(anchor_number), 900);
+    }
+
+    #[test]
+    fn should_move_the_count_by_what_replaces_earlier_choices() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        let account = default_account(anchor_number, 0);
+
+        for decision_count in [3, 5, 2] {
+            use_and_decide(&mut storage, &account, 1, decision_count);
+            assert_eq!(
+                storage.attribute_decision_count(anchor_number),
+                decision_count
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_the_count_when_another_account_is_added_or_used() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        use_and_decide(&mut storage, &default_account(anchor_number, 0), 1, 3);
+
+        storage
+            .create_account(anchor_number, origin_of(0), "Work".to_string(), TEST_NOW)
+            .expect("creating an account");
+        storage.sign_in_for_testing(anchor_number, &origin_of(1));
+
+        assert_eq!(storage.attribute_decision_count(anchor_number), 3);
+    }
+
+    #[test]
+    fn should_lower_the_count_when_an_app_is_forgotten() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        use_and_decide(&mut storage, &default_account(anchor_number, 0), 1, 3);
+        use_and_decide(&mut storage, &default_account(anchor_number, 1), 1, 4);
+
+        storage
+            .forget_applications(anchor_number, &BTreeSet::from([origin_of(0)]), TEST_NOW)
+            .expect("forgetting the app");
+
+        assert_eq!(storage.attribute_decision_count(anchor_number), 4);
+    }
+
+    #[test]
+    fn should_lower_the_count_when_an_account_is_removed() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        let default_account = default_account(anchor_number, 0);
+        use_and_decide(&mut storage, &default_account, 1, 3);
+        let named_account = storage
+            .create_account(anchor_number, origin_of(0), "Work".to_string(), TEST_NOW)
+            .expect("creating an account");
+        use_and_decide(&mut storage, &named_account, 2, 4);
+        assert_eq!(storage.attribute_decision_count(anchor_number), 7);
+
+        let default_reference = AccountReferenceWrite {
+            account_reference: AccountReference::new(None, Some(1)),
+            record: None,
+        };
+        storage
+            .write_account_state_for_testing(
+                anchor_number,
+                BTreeMap::from([(origin_of(0), Some((vec![default_reference], None)))]),
+            )
+            .expect("removing the named account");
+
+        assert_eq!(kept_decision_count(&storage, &default_account), 3);
+        assert_eq!(kept_decision_count(&storage, &named_account), 0);
+        assert_eq!(storage.attribute_decision_count(anchor_number), 3);
+    }
+
+    #[test]
+    fn should_lower_the_count_when_a_default_account_is_evicted() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        use_and_decide(&mut storage, &default_account(anchor_number, 0), 1, 3);
+        use_and_decide(&mut storage, &default_account(anchor_number, 1), 1, 4);
+
+        storage
+            .write_account_state_for_testing(anchor_number, remove_at(&origin_of(0)))
+            .expect("evicting the default account");
+
+        assert_eq!(storage.attribute_decision_count(anchor_number), 4);
+    }
 }
