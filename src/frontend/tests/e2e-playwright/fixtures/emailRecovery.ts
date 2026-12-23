@@ -269,10 +269,11 @@ class EmailRecoveryFixtures {
   /** Wire up `page.route()` handlers for both DoH endpoints to serve
    *  bytes from the freshly-built DNSSEC chain. Idempotent. The
    *  skeleton chain is exposed via the bundle; the DKIM leaf is
-   *  exposed as an extra so the FE's post-email walk finds it. */
-  async installDohInterceptor(): Promise<void> {
+   *  exposed as an extra so the FE's post-email walk finds it. `page` is
+   *  the one that verifies the address, the test's own unless given. */
+  async installDohInterceptor(page: Page = this.#page): Promise<void> {
     const { skeleton, dkimLeaf } = await this.#ensureCtx();
-    await installDohInterceptor(this.#page, skeleton, [dkimLeaf]);
+    await installDohInterceptor(page, skeleton, [dkimLeaf]);
   }
 
   /**
@@ -280,14 +281,18 @@ class EmailRecoveryFixtures {
    * `smtp_request` method. Triggers the setup-completion
    * (`register@id.ai`) and recovery (`recover@id.ai`) paths.
    *
-   * Reads the canister id from the currently-loaded page so the
-   * actor talks to the same canister the wizard is polling.
+   * Reads the canister id from `page`, the one with the wizard (the
+   * test's own unless given), so the actor talks to the same canister
+   * the wizard is polling.
    */
-  async submitEmail(params: {
-    to: "register@id.ai" | "recover@id.ai";
-    subject: string;
-    body?: string;
-  }): Promise<void> {
+  async submitEmail(
+    params: {
+      to: "register@id.ai" | "recover@id.ai";
+      subject: string;
+      body?: string;
+    },
+    page: Page = this.#page,
+  ): Promise<void> {
     const { dkim } = await this.#ensureCtx();
     const signed = await dkim.signEmail({
       from: this.fromAddress,
@@ -296,7 +301,7 @@ class EmailRecoveryFixtures {
       body: new TextEncoder().encode(params.body ?? "Hello.\r\n"),
       timestamp: Math.floor(Date.now() / 1000),
     });
-    const canisterId = await readCanisterId(this.#page);
+    const canisterId = await readCanisterId(page);
     const actor = await makeAnonymousActor(canisterId);
     const resp = await actor.smtp_request(signed.request);
     if ("Err" in resp) {

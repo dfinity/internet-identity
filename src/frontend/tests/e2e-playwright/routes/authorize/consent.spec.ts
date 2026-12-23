@@ -449,6 +449,75 @@ test.describe("Authorize — explicit consent UI", () => {
     });
   });
 
+  test.describe("when verifying another email", () => {
+    const issuer = `http://localhost:${DEFAULT_OPENID_PORT}`;
+    const email = "linked.before@example.com";
+
+    test.use({
+      openIdConfig: {
+        defaultPort: DEFAULT_OPENID_PORT,
+        createUsers: [{ claims: { name: "Verifying User", email } }],
+      },
+      authorizeConfig: {
+        protocol: "icrc25",
+        openid: issuer,
+        attributes: ["name", "email", `openid:${issuer}:email`],
+      },
+    });
+
+    test.afterEach(
+      ({ authorizedIcrc3Attributes, emailRecovery: { fromAddress } }) => {
+        expect(authorizedIcrc3Attributes).toBeDefined();
+        if (authorizedIcrc3Attributes === undefined) return;
+        const entries = decodeIcrc3TextEntries(authorizedIcrc3Attributes.data);
+        expect(entries.email).toBe(fromAddress);
+        expect(entries.name).toBeUndefined();
+        expect(entries[`openid:${issuer}:email`]).toBe(email);
+      },
+    );
+
+    test("should select the new address and leave the other rows as they were", async ({
+      attributeConsentView,
+      authorizePage,
+      emailRecovery,
+      signInWithOpenId,
+      openIdUsers,
+    }) => {
+      test.slow();
+      const authPage = authorizePage.page;
+      const consent = attributeConsentView(authPage);
+      const scopedEmailRow = consent.row(
+        `Test OpenID ${DEFAULT_OPENID_PORT} email:`,
+      );
+      await emailRecovery.installDohInterceptor(authPage);
+      await signInWithOpenId(authPage, openIdUsers[0].id);
+      await consent.waitForVisible();
+      await consent.uncheckRow("Name:");
+      await consent.uncheckRow("Email:");
+
+      await consent.addAnotherEmail(async (wizard) => {
+        await wizard.enterAddress(emailRecovery.fromAddress);
+        await wizard.expectVerifyEmailView();
+        await emailRecovery.submitEmail(
+          { to: "register@id.ai", subject: await wizard.readNonce() },
+          authPage,
+        );
+        await wizard.confirmSuccess();
+      });
+
+      await expect(consent.row("Email:")).toContainText(
+        emailRecovery.fromAddress,
+      );
+      await expect(consent.row("Email:").getByRole("checkbox")).toBeChecked();
+      await expect(
+        consent.row("Name:").getByRole("checkbox"),
+      ).not.toBeChecked();
+      await expect(scopedEmailRow).toContainText(email);
+      await expect(scopedEmailRow.getByRole("checkbox")).toBeChecked();
+      await consent.continue();
+    });
+  });
+
   test.describe("with unknown attribute keys", () => {
     // Consent handler asks the canister for everything the anchor has, then
     // resolves the request against that set on the frontend, so unknown names

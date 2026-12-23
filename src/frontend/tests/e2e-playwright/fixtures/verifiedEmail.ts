@@ -17,7 +17,7 @@
 import { test as base, expect, Locator, Page } from "@playwright/test";
 import { II_URL } from "../utils";
 
-class VerifiedEmailWizard {
+export class VerifiedEmailWizard {
   readonly #view: Locator;
 
   constructor(view: Locator) {
