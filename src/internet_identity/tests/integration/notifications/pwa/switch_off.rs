@@ -1,7 +1,8 @@
 //! Switching one app off in ICP Alerts on one device: who may, what it stops, what it
 //! leaves alone, and when the app is switched back on by itself.
 
-use super::same_device::{link, link_status, phone, phone_with, Phone};
+use super::disable::{another_accounts_installed_app_session, prepare};
+use super::same_device::{link, link_status, linked_phone, phone, phone_with, Phone};
 use super::*;
 use candid::Principal;
 use canister_tests::api::internet_identity::notifications::{
@@ -339,13 +340,21 @@ fn should_not_keep_an_app_switched_off_once_its_permission_was_withdrawn(
     Ok(())
 }
 
-/// Removes `phone`'s installed web app's subscription and asserts that ICP Alerts delivers
-/// in its place.
-fn assert_alerts_takes_over(env: &PocketIc, phone: &Phone) {
-    assert_eq!(
-        deliver(env, phone.canister_id, phone.account_principal, 1, 201),
-        vec![PWA_ENDPOINT]
-    );
+/// Subscribes `phone`'s installed web app at [`PWA_ENDPOINT`].
+fn subscribe_installed_app(env: &PocketIc, phone: &Phone) {
+    subscribe_pwa_webpush(
+        env,
+        phone.canister_id,
+        phone.pwa,
+        PWA_ENDPOINT,
+        p256dh(9),
+        &TEST_AUTH_SECRET,
+    )
+    .expect("subscribe rejected")
+    .expect("subscribe refused");
+}
+
+fn remove_installed_app_subscription(env: &PocketIc, phone: &Phone) {
     app_set_pwa_webpush_subscription(
         env,
         phone.canister_id,
@@ -357,6 +366,16 @@ fn assert_alerts_takes_over(env: &PocketIc, phone: &Phone) {
     )
     .expect("remove rejected")
     .expect("remove refused");
+}
+
+/// Removes `phone`'s installed web app's subscription and asserts that ICP Alerts delivers
+/// in its place.
+fn assert_alerts_takes_over(env: &PocketIc, phone: &Phone) {
+    assert_eq!(
+        deliver(env, phone.canister_id, phone.account_principal, 1, 201),
+        vec![PWA_ENDPOINT]
+    );
+    remove_installed_app_subscription(env, phone);
     assert_eq!(
         deliver(env, phone.canister_id, phone.account_principal, 2, 201),
         vec![ALERTS_ENDPOINT]
@@ -383,16 +402,95 @@ fn should_switch_an_app_back_on_once_its_linked_installed_web_app_subscribes() {
     let phone = link(&env, phone);
     switch_off(&env, &phone);
 
-    subscribe_pwa_webpush(
+    subscribe_installed_app(&env, &phone);
+
+    assert_alerts_takes_over(&env, &phone);
+}
+
+#[test]
+fn should_not_keep_an_app_switched_off_that_its_linked_installed_web_app_already_delivers() {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+
+    switch_off(&env, &phone);
+
+    assert_alerts_takes_over(&env, &phone);
+}
+
+#[test]
+fn should_keep_an_app_switched_off_until_its_linked_installed_web_app_finishes_subscribing() {
+    let env = env();
+    let phone = phone_with(&env, |_, _, _| {});
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let phone = link(&env, phone);
+    switch_off(&env, &phone);
+
+    prepare(&env, phone.canister_id, phone.pwa);
+    assert_eq!(
+        send_refusal(&env, phone.canister_id, phone.account_principal, 100),
+        Some(NotAcceptedReason::NoChannel)
+    );
+
+    subscribe_installed_app(&env, &phone);
+    assert_alerts_takes_over(&env, &phone);
+}
+
+#[test]
+fn should_keep_an_app_switched_off_while_its_installed_web_app_leaves_an_account_out() {
+    let env = env();
+    let phone = phone(&env);
+    another_accounts_installed_app_session(&env, &phone);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    switch_off(&env, &phone);
+
+    let phone = link(&env, phone);
+
+    remove_installed_app_subscription(&env, &phone);
+    assert_eq!(
+        send_refusal(&env, phone.canister_id, phone.account_principal, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+}
+
+#[test]
+fn should_switch_an_app_back_on_once_the_install_moves_to_the_entry_its_web_app_is_linked_to() {
+    let env = env();
+    let phone = linked_phone(&env);
+    let other_entry = BrowserKey::new(OTHER_DEVICE_SEED);
+    sign_in(
         &env,
         phone.canister_id,
-        phone.pwa,
-        PWA_ENDPOINT,
-        p256dh(9),
-        &TEST_AUTH_SECRET,
-    )
-    .expect("subscribe rejected")
-    .expect("subscribe refused");
+        principal_1(),
+        session_request(phone.anchor, APP, &other_entry),
+    );
+    let (_, app_id) = link_app(
+        &env,
+        phone.canister_id,
+        phone.anchor,
+        OTHER_DEVICE_SEED,
+        ALERTS_SEED,
+    );
+    subscribe_browser(
+        &env,
+        phone.canister_id,
+        phone.anchor,
+        alerts(),
+        ALERTS_ENDPOINT,
+    );
+    assert_eq!(
+        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        Ok(())
+    );
+
+    link_known_app(
+        &env,
+        phone.canister_id,
+        phone.anchor,
+        1,
+        ALERTS_SEED,
+        Some(app_id),
+    );
 
     assert_alerts_takes_over(&env, &phone);
 }

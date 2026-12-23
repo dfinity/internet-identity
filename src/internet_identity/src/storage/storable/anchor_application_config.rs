@@ -48,6 +48,15 @@ pub struct PwaSubscription {
     pub disabled_at_ns: Option<Timestamp>,
 }
 
+impl PwaSubscription {
+    /// Whether the device is notified through this slot or, once its app disabled it, not at
+    /// all. A slot that is still being prepared takes nothing.
+    pub fn takes_notifications(&self) -> bool {
+        let is_ready = matches!(self.subscription, Some(WebPushSubscription::Ready(_)));
+        is_ready || self.disabled_at_ns.is_some()
+    }
+}
+
 impl TryFrom<StorablePwaSubscription> for PwaSubscription {
     type Error = String;
 
