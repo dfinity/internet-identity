@@ -137,7 +137,7 @@ fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
 /// The ICP Alerts install `key` speaks for that delivers to `anchor`, with the browser entry
 /// it delivers through: the install itself, or the one the browser entry points at. None
 /// where the entry is signed out or the identity switched delivery off there.
-fn find_delivering_app(
+pub(crate) fn find_delivering_app(
     anchor: &Anchor,
     key: NotificationKey,
 ) -> Option<(&Browser, NotificationAppId)> {

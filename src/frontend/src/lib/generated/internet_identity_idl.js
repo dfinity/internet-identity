@@ -1065,6 +1065,31 @@ export const idlFactory = ({ IDL }) => {
     'AuthorizationError' : IDL.Principal,
     'ValidationError' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
   });
+  const ListNotificationAppApplicationsRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const NotificationAppApplicationDelivery = IDL.Variant({
+    'InstalledAppDisabled' : IDL.Null,
+    'NotificationApp' : IDL.Null,
+    'InstalledApp' : IDL.Null,
+  });
+  const NotificationAppApplication = IDL.Record({
+    'muted' : IDL.Bool,
+    'origin' : FrontendHostname,
+    'last_notified' : IDL.Opt(Timestamp),
+    'unlinked_installed_apps' : IDL.Vec(BrowserDescription),
+    'delivery' : NotificationAppApplicationDelivery,
+  });
+  const NotificationAppApplications = IDL.Record({
+    'identity_name' : IDL.Opt(IDL.Text),
+    'identity_created_at' : IDL.Opt(Timestamp),
+    'applications' : IDL.Vec(NotificationAppApplication),
+  });
+  const ListNotificationAppApplicationsError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+  });
   const DeviceKeyWithAnchor = IDL.Record({
     'pubkey' : DeviceKey,
     'anchor_number' : UserNumber,
@@ -2008,6 +2033,16 @@ export const idlFactory = ({ IDL }) => {
           IDL.Variant({
             'Ok' : ListAvailableAttributesResponse,
             'Err' : ListAvailableAttributesError,
+          }),
+        ],
+        ['query'],
+      ),
+    'list_notification_app_applications' : IDL.Func(
+        [ListNotificationAppApplicationsRequest],
+        [
+          IDL.Variant({
+            'Ok' : NotificationAppApplications,
+            'Err' : ListNotificationAppApplicationsError,
           }),
         ],
         ['query'],

@@ -37,7 +37,7 @@ pub(super) fn disable_as(
 }
 
 /// `phone`'s installed web app disables its subscription.
-fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
+pub(super) fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
     disable_as(env, phone.canister_id, phone.pwa).expect("disable rejected")
 }
 
