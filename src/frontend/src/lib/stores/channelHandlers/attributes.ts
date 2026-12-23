@@ -60,6 +60,21 @@ export const extractScope = (key: string): string | undefined => {
  *  `src/internet_identity_interface/src/internet_identity/types/attributes.rs`. */
 const KNOWN_ATTRIBUTE_NAMES = ["email", "name", "verified_email"];
 
+/** What the scopes the canister knows start with, mirroring `AttributeScope` in the same
+ *  file. */
+const KNOWN_SCOPE_PREFIXES = ["openid:", "sso:"];
+
+/** Whether the canister knows the name and the kind of scope of `key`. It refuses a whole
+ *  request over one key it does not know. */
+export const isKnownAttributeKey = (key: string): boolean => {
+  const scope = extractScope(key);
+  return (
+    KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)) &&
+    (scope === undefined ||
+      KNOWN_SCOPE_PREFIXES.some((prefix) => scope.startsWith(prefix)))
+  );
+};
+
 /** Serialize ICRC-3 consent requests so the user only ever sees one
  *  consent screen at a time — if a (possibly malicious) dapp sends several
  *  in parallel, each `setContext` would otherwise overwrite the previous
@@ -938,8 +953,7 @@ export const handleIcrc3ConsentAttributes =
             );
             restartedAuthorized = undefined;
             const knownRequestedKeys = [...new Set(requestedKeys)].filter(
-              (key) =>
-                KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)),
+              isKnownAttributeKey,
             );
             if (
               authorized.shouldShareAsBefore &&

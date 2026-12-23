@@ -245,11 +245,14 @@ fn answer_without_options(
 /// sign-in) can certify `option`: an `sso:` value only through its own domain, and never
 /// as `verified_email`.
 fn is_certifiable(option: &AttributeOption, sso_session_domain: Option<&str>) -> bool {
-    let Some(AttributeScope::Sso { domain }) = &option.key.scope else {
-        return true;
-    };
-    sso_session_domain == Some(domain.as_str())
-        && option.key.attribute_name != AttributeName::VerifiedEmail
+    use AttributeScope::*;
+    match &option.key.scope {
+        None | Some(OpenId { .. }) => true,
+        Some(Sso { domain }) => {
+            sso_session_domain == Some(domain.as_str())
+                && option.key.attribute_name != AttributeName::VerifiedEmail
+        }
+    }
 }
 
 /// Checks `declined_attributes`, keys an app asked for that the user did not share, and

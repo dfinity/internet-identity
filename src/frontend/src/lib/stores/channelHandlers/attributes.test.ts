@@ -1,6 +1,7 @@
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
+  isKnownAttributeKey,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
@@ -464,6 +465,28 @@ describe("resolveAttributeGroups", () => {
       expect(groups[0].options[0].displayValue).toBe("plain");
       expect(arrayOf(groups[0].options[0].rawValue)).toEqual(arrayOf(utf8));
     });
+  });
+});
+
+describe("isKnownAttributeKey", () => {
+  it.each([
+    "email",
+    "name",
+    "verified_email",
+    `openid:${GOOGLE_ISSUER}:email`,
+    `sso:${SSO_DOMAIN}:name`,
+  ])("knows %s", (key) => {
+    expect(isKnownAttributeKey(key)).toBe(true);
+  });
+
+  it.each([
+    "phone",
+    `openid:${GOOGLE_ISSUER}:phone`,
+    "custom:email",
+    "openid:email",
+    ":email",
+  ])("does not know %s", (key) => {
+    expect(isKnownAttributeKey(key)).toBe(false);
   });
 });
 
