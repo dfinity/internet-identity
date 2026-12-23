@@ -371,6 +371,11 @@
   ) => {
     rememberAccessLevel();
     isAuthenticatingDefault = true;
+    // The account picker of an OpenID provider can sign in another identity than the one
+    // the options were shown for.
+    const identityAllowingNotifications = shouldAllowNotifications
+      ? selectedIdentityNumber
+      : undefined;
     try {
       if (!$isAuthenticatedStore) {
         await authLastUsedFlow.authenticate(
@@ -383,9 +388,12 @@
         effectiveOrigin,
         { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
       );
-      if (shouldAllowNotifications && $authenticationStore !== undefined) {
+      if (
+        identityAllowingNotifications !== undefined &&
+        identityAllowingNotifications === $authenticationStore?.identityNumber
+      ) {
         notificationDeclinesStore.allow(
-          $authenticationStore.identityNumber,
+          identityAllowingNotifications,
           effectiveOrigin,
         );
       }

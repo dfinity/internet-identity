@@ -301,10 +301,17 @@ const askUntilSettled = async (
     }
     if (resolution.screen === "skip") {
       releaseScreen();
-      notificationDeclinesStore.forget(
+      // Answered without it, so it must not answer a later request.
+      notificationDeclinesStore.takeAllowed(
         authenticated.identityNumber,
         effectiveOrigin,
       );
+      if (resolution.granted) {
+        notificationDeclinesStore.forget(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
       return resolution.granted;
     }
     // Signed in already, but the sign-in that registers this browser has yet to run.

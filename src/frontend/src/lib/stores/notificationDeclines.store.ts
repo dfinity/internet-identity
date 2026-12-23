@@ -7,14 +7,19 @@
  * kept in memory only: it answers the request the user is signing in for.
  */
 import { get, type Readable } from "svelte/store";
+import { z } from "zod";
 import { storeLocalStorageKey } from "$lib/constants/store.constants";
 import { writableStored } from "./writable.store";
 
+/** The stored form of {@link NotificationDeclines}. */
+const NotificationDeclinesSchema = z.record(
+  z.string(),
+  z.record(z.string(), z.number()),
+);
+
 /** When an app was declined, in milliseconds since the epoch, by identity number and then
  *  by the app's origin. */
-export type NotificationDeclines = {
-  [identityNumber: string]: { [origin: string]: number };
-};
+export type NotificationDeclines = z.infer<typeof NotificationDeclinesSchema>;
 
 /** How long a "Not now" answers for the user: as long as details they shared with an app
  *  are shared again without asking. */
@@ -24,6 +29,7 @@ const declinesStore = writableStored<NotificationDeclines>({
   key: storeLocalStorageKey.NotificationDeclines,
   defaultValue: {},
   version: 1,
+  schema: NotificationDeclinesSchema,
 });
 
 /** The apps allowed on the Continue screen whose request has yet to be answered. */
