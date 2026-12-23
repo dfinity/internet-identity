@@ -679,7 +679,7 @@
             </div>
             <div class="mt-8 flex flex-col gap-3">
               {#each [0, 1, 2] as row (row)}
-                <div class="skeleton h-18 w-full rounded-3xl"></div>
+                <div class="skeleton h-18 w-full rounded-3xl!"></div>
               {/each}
             </div>
           </div>
