@@ -18,7 +18,7 @@ use crate::storage::Storage;
 use candid::Principal;
 use ic_stable_structures::Memory;
 use internet_identity_interface::internet_identity::types::{
-    AccountNumber, ApplicationNumber, FrontendHostname, NotificationAppApplication,
+    AnchorNumber, ApplicationNumber, FrontendHostname, NotificationAppApplication,
     NotificationAppApplicationDelivery, NotificationAppApplications, Timestamp,
 };
 use std::collections::BTreeSet;
@@ -102,7 +102,7 @@ fn describe_application<M: Memory + Clone>(
             browser,
             now_ns,
         );
-        if is_on_the_device_of(browser, install.browser) {
+        if application_switches::is_on_the_device_of(browser, install.browser) {
             subscriptions_here.extend(subscriptions);
         } else if can_any_wake(&subscriptions)
             && !is_linked_to_another_install(storage, install.anchor, browser, now_ns)
@@ -125,12 +125,6 @@ fn describe_application<M: Memory + Clone>(
             .is_application_muted(anchor_number, application_number),
         unlinked_installed_apps,
     }
-}
-
-/// Whether `browser` is known to be on the device of `install_browser`: the same entry, or
-/// one linked to it.
-fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
-    browser.id == install_browser.id || browser.same_device_browser_id == Some(install_browser.id)
 }
 
 /// Whether `browser` is linked to an entry of `anchor` that another ICP Alerts install still
