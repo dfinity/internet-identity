@@ -1,0 +1,108 @@
+<script lang="ts">
+  import SmartphoneIcon from "@lucide/svelte/icons/smartphone";
+  import UserIcon from "@lucide/svelte/icons/user";
+  import { formatRelative, t } from "$lib/stores/locale.store";
+  import { Trans } from "$lib/components/locale";
+  import Avatar from "$lib/components/ui/Avatar.svelte";
+  import AlertsAppCard from "./AlertsAppCard.svelte";
+  import GhostNotifications from "./GhostNotifications.svelte";
+  import { NOTIFICATION_APP_NAME } from "./appName";
+  import type { AlertsIdentity } from "./alertsApps";
+
+  interface Props {
+    identities: AlertsIdentity[];
+    onSwitch: (
+      identityNumber: bigint,
+      origin: string,
+      isMuted: boolean,
+    ) => Promise<void>;
+  }
+
+  const { identities, onSwitch }: Props = $props();
+
+  const hasPossibleDuplicate = $derived(
+    identities.some(({ apps }) =>
+      apps.some(({ maybeNotifiesTwice }) => maybeNotifiesTwice),
+    ),
+  );
+
+  const isNameShared = (name: string | undefined): boolean =>
+    name !== undefined &&
+    identities.filter((identity) => identity.name === name).length > 1;
+
+  const heading =
+    "text-text-primary text-[28px]/[34px] font-medium tracking-[-0.02em] text-balance";
+  const body = "text-text-tertiary mt-3 px-3 text-base text-balance";
+</script>
+
+{#if identities.length === 0}
+  <div
+    class="flex min-w-0 flex-1 flex-col items-center justify-center gap-11 pb-16"
+  >
+    <div class="relative h-[396px] w-[330px]">
+      <GhostNotifications />
+    </div>
+    <div class="px-5 text-center">
+      <h1 class={heading}>{$t`No apps yet`}</h1>
+      <p class={body}>
+        <Trans>Apps you allow to notify you will show up here.</Trans>
+      </p>
+    </div>
+  </div>
+{:else}
+  <div class="flex min-w-0 flex-1 flex-col items-stretch pt-7">
+    <div class="px-5 text-center">
+      <h1 class={heading}>{$t`Your apps`}</h1>
+      <p class={body}>
+        {#if hasPossibleDuplicate}
+          <Trans>Getting a notification twice? Turn that app off here.</Trans>
+        {:else}
+          <Trans>
+            Choose which ones notify you through {NOTIFICATION_APP_NAME}.
+          </Trans>
+        {/if}
+      </p>
+    </div>
+    <div class="mt-8 flex flex-col gap-7">
+      {#each identities as identity (identity.identityNumber)}
+        {@const identityName =
+          identity.name ?? identity.identityNumber.toString()}
+        <section aria-label={identityName}>
+          {#if identities.length > 1}
+            <h2
+              class="text-text-primary mb-3 flex items-center gap-2.5 px-1.5 text-[15px]/5 font-semibold"
+            >
+              <Avatar size="xs" aria-hidden="true">
+                <UserIcon class="size-3.5" />
+              </Avatar>
+              <span class="min-w-0 truncate">{identityName}</span>
+              {#if isNameShared(identity.name) && identity.createdAtMillis !== undefined}
+                <span class="text-text-tertiary shrink-0 text-sm font-normal">
+                  {$t`Created ${$formatRelative(new Date(identity.createdAtMillis), { style: "long" })}`}
+                </span>
+              {/if}
+            </h2>
+          {/if}
+          <ul class="flex flex-col gap-3">
+            {#each identity.apps as app (app.origin)}
+              <li>
+                <AlertsAppCard
+                  {app}
+                  onSwitch={(isMuted) =>
+                    onSwitch(identity.identityNumber, app.origin, isMuted)}
+                />
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/each}
+    </div>
+    <p class="text-text-tertiary mt-auto pt-6 text-center text-sm">
+      <SmartphoneIcon
+        class="me-1 inline size-4 align-[-3px]"
+        aria-hidden="true"
+      />
+      <Trans>Changes apply to this device only.</Trans>
+    </p>
+  </div>
+{/if}
