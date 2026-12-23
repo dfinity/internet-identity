@@ -100,6 +100,7 @@ fn describe_application<M: Memory + Clone>(
             storage,
             anchor_number,
             application_number,
+            config,
             browser,
             now_ns,
         );
@@ -120,6 +121,7 @@ fn describe_application<M: Memory + Clone>(
             storage,
             anchor_number,
             application_number,
+            config,
             &subscriptions_here,
         ),
         origin,
@@ -177,13 +179,14 @@ fn can_any_wake(subscriptions: &[InstalledAppSubscription]) -> bool {
         .any(|subscription| matches!(subscription.state, PathState::Wakes(_)))
 }
 
-/// What delivers the notifications of the app numbered `application_number` on the device of
-/// the ICP Alerts install, where `subscriptions_here` are those of its installed web apps
-/// there. ICP Alerts does, unless they take all of them.
+/// What delivers the notifications of the app numbered `application_number`, whose config is
+/// `config`, on the device of the ICP Alerts install, where `subscriptions_here` are those of
+/// its installed web apps there. ICP Alerts does, unless they take all of them.
 fn find_delivery<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor_number: AnchorNumber,
     application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
     subscriptions_here: &[InstalledAppSubscription],
 ) -> NotificationAppApplicationDelivery {
     use NotificationAppApplicationDelivery::*;
@@ -192,7 +195,7 @@ fn find_delivery<M: Memory + Clone>(
         .iter()
         .map(InstalledAppSubscription::route)
         .collect();
-    if !storage.are_all_routes_taken(anchor_number, application_number, &taken_routes) {
+    if !storage.are_all_routes_taken(anchor_number, application_number, config, &taken_routes) {
         return NotificationApp;
     }
     if can_any_wake(subscriptions_here) {
