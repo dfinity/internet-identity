@@ -7678,6 +7678,20 @@ fn app_records_and_their_counter_survive_an_upgrade() {
     );
 }
 
+#[test]
+fn an_app_stays_switched_off_across_an_upgrade() {
+    let memory = VectorMemory::default();
+    let mut storage = Storage::new((10_000, 20_000), memory.clone());
+    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
+
+    let reloaded = Storage::from_memory(memory);
+
+    assert_eq!(
+        muted_by(&reloaded, app_id, application_number),
+        vec![10_000, 10_001]
+    );
+}
+
 /// The next anchor the allocator hands out, with one browser registered.
 fn anchor_with_browser(storage: &mut Storage<VectorMemory>) -> Anchor {
     let mut anchor = storage.allocate_anchor(0).expect("allocating an anchor");
@@ -8126,6 +8140,44 @@ fn an_app_cannot_be_switched_off_by_an_identity_that_uses_no_install_or_allows_i
             anchor_number: 10_000
         })
     ));
+}
+
+#[test]
+fn an_install_has_a_thousand_apps_switched_off_at_most() {
+    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
+    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
+    let mut switches = Vec::new();
+    for _ in 0..4 {
+        let mut anchor = anchor_with_browser(&mut storage);
+        let anchor_number = anchor.anchor_number();
+        anchor.point_at_notification_app(0, app_id);
+        storage.write(anchor).expect("pointing at the app");
+        for index in 0..250 {
+            let origin = format!("https://app-{index}.example");
+            allow_application(&mut storage, anchor_number, &origin);
+            let number = storage
+                .lookup_application_number_with_origin(&origin)
+                .expect("the application is there");
+            switches.push((anchor_number, number));
+        }
+    }
+    let mut set_muted = |(anchor_number, number), is_muted| {
+        storage.set_notification_app_application_muted(app_id, anchor_number, number, is_muted)
+    };
+    // The two identities switched one app off each.
+    let refused_switch = switches[998];
+    for switch in &switches[..998] {
+        set_muted(*switch, true).expect("switching the app off");
+    }
+
+    assert!(matches!(
+        set_muted(refused_switch, true),
+        Err(StorageError::MutedApplicationLimitReached { .. })
+    ));
+    set_muted(switches[0], true).expect("switching off what is off already");
+
+    set_muted((10_000, application_number), false).expect("switching the app on");
+    set_muted(refused_switch, true).expect("switching the refused app off");
 }
 
 fn queued_notification(notification_id: u64) -> crate::storage::anchor::InboxNotification {

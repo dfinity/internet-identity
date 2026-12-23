@@ -142,6 +142,11 @@ fn should_refuse_to_switch_for_a_key_of_no_browser_or_install_of_the_identity() 
             Err(SetNotificationAppApplicationMutedError::InvalidBrowserKey)
         );
     }
+    // No identity has this number.
+    assert_eq!(
+        try_switch(&env, canister_id, alerts(), anchor + 100, true),
+        Err(SetNotificationAppApplicationMutedError::InvalidBrowserKey)
+    );
     assert_eq!(
         deliver(&env, canister_id, recipient, 1, 201),
         vec![ALERTS_ENDPOINT]
@@ -164,7 +169,7 @@ fn should_refuse_to_switch_while_notifications_are_disabled() {
 #[test]
 fn should_refuse_to_switch_where_icp_alerts_does_not_deliver() -> Result<(), RejectResponse> {
     let env = env();
-    let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
+    let (canister_id, anchor, _) = install_signed_in(&env, None, None);
     let no_notification_app = Err(SetNotificationAppApplicationMutedError::NoNotificationApp);
     assert_eq!(
         try_switch(&env, canister_id, safari(), anchor, true),
@@ -188,6 +193,18 @@ fn should_refuse_to_switch_where_icp_alerts_does_not_deliver() -> Result<(), Rej
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn should_refuse_to_switch_where_the_identity_is_signed_out() -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
+    install_alerts(&env, canister_id, anchor);
+    for key in [safari(), alerts()] {
+        assert_eq!(try_switch(&env, canister_id, key, anchor, false), Ok(()));
+    }
+
     revoke_browser_sessions(
         &env,
         canister_id,
@@ -198,7 +215,13 @@ fn should_refuse_to_switch_where_icp_alerts_does_not_deliver() -> Result<(), Rej
         },
     )?
     .expect("sign-out refused");
-    assert!(try_switch(&env, canister_id, safari(), anchor, true).is_err());
+
+    for key in [safari(), alerts()] {
+        assert_eq!(
+            try_switch(&env, canister_id, key, anchor, true),
+            Err(SetNotificationAppApplicationMutedError::NoNotificationApp)
+        );
+    }
     Ok(())
 }
 
@@ -286,6 +309,39 @@ fn should_keep_delivering_other_apps_and_to_other_devices_and_identities(
         vec![BROWSER_ENDPOINT]
     );
     Ok(())
+}
+
+#[test]
+fn should_keep_delivering_to_another_identity_on_the_same_install() {
+    let env = env();
+    let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
+    let other_identity = second_identity_at(&env, canister_id, APP);
+    // Identity numbers are handed out in sequence.
+    let other_anchor = anchor + 1;
+    let (_, app_id) = link_app(&env, canister_id, anchor, 1, ALERTS_SEED);
+    link_known_app(
+        &env,
+        canister_id,
+        other_anchor,
+        2,
+        ALERTS_SEED,
+        Some(app_id),
+    );
+    subscribe_browser(&env, canister_id, anchor, alerts(), ALERTS_ENDPOINT);
+
+    assert_eq!(
+        try_switch(&env, canister_id, alerts(), anchor, true),
+        Ok(())
+    );
+
+    assert_eq!(
+        send_refusal(&env, canister_id, account_session.account_principal, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+    assert_eq!(
+        deliver(&env, canister_id, other_identity.account_principal, 2, 201),
+        vec![ALERTS_ENDPOINT]
+    );
 }
 
 #[test]
