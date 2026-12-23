@@ -139,12 +139,14 @@ const turnOnInApp = async ({
         // itself, and the steps are what is left to offer where it does not.
         return { status: "install-required" };
       }
-      if (consented) {
-        // Allowed before, so the user may have switched it off in the app since.
-        await switchAppOn(identityNumber, origin);
-      } else {
-        await grantConsent({ identityNumber, origin, actor });
-      }
+      // Switched on whatever the consent: one that could not be read counts as missing, and
+      // the user may have switched the app off since they gave it.
+      await Promise.all([
+        consented
+          ? Promise.resolve()
+          : grantConsent({ identityNumber, origin, actor }),
+        switchAppOn(identityNumber, origin),
+      ]);
       return { status: "enabled" };
     }
   }

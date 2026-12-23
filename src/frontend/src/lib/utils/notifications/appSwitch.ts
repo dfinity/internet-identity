@@ -7,21 +7,27 @@ import { readAlertsApps, type AlertsIdentity } from "./alertsApps";
 import { browserKeyActor } from "./browserActor";
 
 /**
- * Whether the app at `origin` is switched off in `identities`, with nothing else that may
- * be notifying for it on this phone.
+ * Whether ICP Alerts does not notify for the app at `origin`, going by `identities`, with
+ * nothing else that may be notifying for it on this phone: the user switched it off, or it
+ * is not listed at all.
  *
- * An app whose own Home Screen app may be notifying here is not one: switching it off is
+ * An app whose own Home Screen app notifies here, or may, is not one: switching it off is
  * how the user stops getting its notifications twice.
  */
 export const isSwitchedOffIn = (
   identities: AlertsIdentity[],
   origin: string,
-): boolean =>
-  identities.some(({ apps }) =>
-    apps.some(
-      (app) => app.origin === origin && app.isMuted && !app.maybeNotifiesTwice,
-    ),
+): boolean => {
+  const app = identities
+    .flatMap(({ apps }) => apps)
+    .find((listedApp) => listedApp.origin === origin);
+  if (app === undefined) {
+    return true;
+  }
+  return (
+    app.delivery === "icp-alerts" && app.isMuted && !app.maybeNotifiesTwice
   );
+};
 
 /** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. A list that could not
  *  be read counts as switched off, so the user is asked rather than the app told that it

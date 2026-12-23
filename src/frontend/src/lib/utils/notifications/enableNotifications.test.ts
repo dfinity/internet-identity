@@ -332,6 +332,24 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
+  it("switches the dapp on in the app along with a consent that was not known", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    const { actor, grant } = actorAnswering(ok);
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+  });
+
   /// Nothing is written on the way to the install: the link the install finishes with
   /// starts the entry delivering, so the answer given here is carried by the link rather
   /// than by a flag written ahead of it.
