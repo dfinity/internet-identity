@@ -608,15 +608,18 @@ test.describe("notifications on a Home Screen app", () => {
       identityNumber: identities[0].identityNumber,
       signInWithIdentity,
     });
-    await testApp.expectMayNotify();
-    await app.page.getByRole("button", { name: "Manage apps" }).click();
-    await expectAppList(app.page);
-    await switchTheListedApp(app.page, false);
-
     const authenticate = continueAs(
       identities[0].identityNumber,
       signInWithIdentity,
     );
+    // Installed and allowed, so asking puts no question on screen.
+    await askToNotify(testApp.page, authenticate);
+    await testApp.expectMayNotify();
+
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
     await askToNotify(testApp.page, async (authPage: Page) => {
       await authenticate(authPage);
       await authPage.getByRole("button", { name: "Not now" }).click();
