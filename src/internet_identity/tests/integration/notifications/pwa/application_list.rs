@@ -2,7 +2,7 @@
 //! apps are listed, and what is said to notify the identity for each.
 
 use super::disable::{another_accounts_installed_app_session, disable};
-use super::same_device::{link, phone, Phone};
+use super::same_device::{link, phone, shared_entry_phone, Phone};
 use super::switch_off::{
     alerts, install_alerts, install_with_alerts, safari, subscribe_browser, switch_off,
 };
@@ -76,6 +76,13 @@ fn should_refuse_to_list_for_a_key_of_no_browser_or_install_of_the_identity() {
     let env = env();
     let (canister_id, anchor, _) = install_with_alerts(&env);
     second_identity_at(&env, canister_id, APP);
+    // Identity numbers are handed out in sequence, so the last one is of no identity.
+    for other_anchor in [anchor + 1, anchor + 100] {
+        assert_eq!(
+            try_list(&env, canister_id, alerts(), other_anchor),
+            Err(ListNotificationAppApplicationsError::InvalidBrowserKey)
+        );
+    }
 
     for stranger in [
         Principal::anonymous(),
@@ -124,6 +131,35 @@ fn should_refuse_to_list_where_icp_alerts_does_not_deliver() -> Result<(), Rejec
         },
     )?
     .expect("disable refused");
+    for key in [safari(), alerts()] {
+        assert_eq!(
+            try_list(&env, canister_id, key, anchor),
+            Err(ListNotificationAppApplicationsError::NoNotificationApp)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn should_refuse_to_list_where_the_identity_is_signed_out() -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
+    install_alerts(&env, canister_id, anchor);
+    for key in [safari(), alerts()] {
+        assert!(try_list(&env, canister_id, key, anchor).is_ok());
+    }
+
+    revoke_browser_sessions(
+        &env,
+        canister_id,
+        principal_1(),
+        RevokeBrowserSessionsRequest {
+            identity_number: anchor,
+            browser_id: account_session.browser_id,
+        },
+    )?
+    .expect("sign-out refused");
+
     for key in [safari(), alerts()] {
         assert_eq!(
             try_list(&env, canister_id, key, anchor),
@@ -218,6 +254,33 @@ fn should_say_icp_alerts_delivers_while_an_account_is_not_the_installed_web_apps
     );
 }
 
+/// Signs `phone`'s identity in on another phone and installs ICP Alerts there. Answers the
+/// key that install signs with.
+fn install_alerts_on_another_phone(env: &PocketIc, phone: &Phone) -> Principal {
+    let other_phone = BrowserKey::new(OTHER_PHONE_SEED);
+    sign_in(
+        env,
+        phone.canister_id,
+        principal_1(),
+        session_request(phone.anchor, APP, &other_phone),
+    );
+    let (other_alerts, _) = link_app(
+        env,
+        phone.canister_id,
+        phone.anchor,
+        OTHER_PHONE_SEED,
+        OTHER_PHONE_ALERTS_SEED,
+    );
+    subscribe_browser(
+        env,
+        phone.canister_id,
+        phone.anchor,
+        other_alerts,
+        OTHER_PHONE_ALERTS_ENDPOINT,
+    );
+    other_alerts
+}
+
 #[test]
 fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_there(
 ) -> Result<(), RejectResponse> {
@@ -225,27 +288,7 @@ fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_
     let phone = phone(&env);
     install_alerts(&env, phone.canister_id, phone.anchor);
     let phone = link(&env, phone);
-    let other_phone = BrowserKey::new(OTHER_PHONE_SEED);
-    sign_in(
-        &env,
-        phone.canister_id,
-        principal_1(),
-        session_request(phone.anchor, APP, &other_phone),
-    );
-    let (other_alerts, _) = link_app(
-        &env,
-        phone.canister_id,
-        phone.anchor,
-        OTHER_PHONE_SEED,
-        OTHER_PHONE_ALERTS_SEED,
-    );
-    subscribe_browser(
-        &env,
-        phone.canister_id,
-        phone.anchor,
-        other_alerts,
-        OTHER_PHONE_ALERTS_ENDPOINT,
-    );
+    let other_alerts = install_alerts_on_another_phone(&env, &phone);
     let on_other_phone = || only_application(&env, phone.canister_id, other_alerts, phone.anchor);
     assert_eq!(on_other_phone(), delivered_by_alerts());
 
@@ -267,4 +310,79 @@ fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_
         }
     );
     Ok(())
+}
+
+#[test]
+fn should_not_name_an_installed_web_app_that_shares_its_entry_with_another_install() {
+    let env = env();
+    let phone = shared_entry_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+
+    let other_alerts = install_alerts_on_another_phone(&env, &phone);
+
+    assert_eq!(
+        only_application(&env, phone.canister_id, other_alerts, phone.anchor),
+        delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_name_an_installed_web_app_linked_to_an_entry_unused_for_too_long_to_notify() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let phone = link(&env, phone);
+    let other_alerts = install_alerts_on_another_phone(&env, &phone);
+
+    env.advance_time(Duration::from_secs(61 * 24 * 60 * 60));
+    for browser_seed in [5, OTHER_PHONE_SEED] {
+        sign_in(
+            &env,
+            phone.canister_id,
+            principal_1(),
+            session_request(
+                phone.anchor,
+                APP,
+                &BrowserKey::new(browser_seed).successor(),
+            ),
+        );
+    }
+
+    assert_eq!(
+        only_application(&env, phone.canister_id, other_alerts, phone.anchor)
+            .unlinked_installed_apps,
+        vec![chrome_on_a_mac()]
+    );
+}
+
+#[test]
+fn should_say_the_linked_installed_web_app_is_disabled_whatever_the_installs_own_entry_holds() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let phone = link(&env, phone);
+    subscribe_pwa_webpush(
+        &env,
+        phone.canister_id,
+        phone.safari_session,
+        "https://own-entry.push.example/device",
+        p256dh(9),
+        &TEST_AUTH_SECRET,
+    )
+    .expect("subscribe rejected")
+    .expect("subscribe refused");
+    assert_eq!(
+        on_phone(&env, &phone).delivery,
+        NotificationAppApplicationDelivery::InstalledApp
+    );
+
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert_eq!(
+        on_phone(&env, &phone).delivery,
+        NotificationAppApplicationDelivery::InstalledAppDisabled
+    );
 }

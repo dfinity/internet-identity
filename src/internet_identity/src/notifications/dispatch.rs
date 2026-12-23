@@ -1005,6 +1005,14 @@ pub(crate) struct InstalledAppSubscription {
     pub(crate) state: PathState,
 }
 
+impl InstalledAppSubscription {
+    /// The account it delivers for, by its principal, and the frontend it was subscribed
+    /// from, by the hash of its origin.
+    pub(crate) fn route(&self) -> (Principal, OriginSha256) {
+        (self.account_principal, self.frontend_origin_hash)
+    }
+}
+
 /// Whether a subscription on one of a device's notification paths is woken or its app
 /// disabled it.
 pub(crate) enum PathState {
