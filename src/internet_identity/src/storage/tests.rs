@@ -8013,6 +8013,7 @@ const MUTED_APP_ORIGIN: &str = "https://muted.example";
 fn app_muted_by_two_identities(
     storage: &mut Storage<VectorMemory>,
 ) -> (NotificationAppId, ApplicationNumber) {
+    storage.update_salt([7u8; 32]);
     let app = storage
         .ensure_notification_app(Principal::self_authenticating(app_key(7)), None, 1_000)
         .expect("creating the record");
