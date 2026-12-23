@@ -426,16 +426,13 @@ fn remove_installed_app_subscription(env: &PocketIc, phone: &Phone) {
     .expect("remove refused");
 }
 
-/// Removes `phone`'s installed web app's subscription and asserts that ICP Alerts delivers
-/// in its place.
+/// Ends the session of `phone`'s installed web app and asserts that ICP Alerts delivers in
+/// its place. Nothing is sent before: a notification the web app takes writes its
+/// subscription, which on its own switches the app back on.
 fn assert_alerts_takes_over(env: &PocketIc, phone: &Phone) {
+    end_the_installed_apps_session(env, phone);
     assert_eq!(
         deliver(env, phone.canister_id, phone.account_principal, 1, 201),
-        vec![PWA_ENDPOINT]
-    );
-    remove_installed_app_subscription(env, phone);
-    assert_eq!(
-        deliver(env, phone.canister_id, phone.account_principal, 2, 201),
         vec![ALERTS_ENDPOINT]
     );
 }
