@@ -14,8 +14,15 @@ const APP = "https://app.example.com";
 const OTHER_APP = "https://other.example.com";
 const DAY_MILLIS = 86_400_000;
 
-const { isDeclined, decline, forget, forgetIdentity, allow, takeAllowed } =
-  notificationDeclinesStore;
+const {
+  isDeclined,
+  decline,
+  forget,
+  forgetIdentity,
+  allow,
+  takeAllowed,
+  forgetAllowed,
+} = notificationDeclinesStore;
 
 const addToBrowser = (identityNumber: bigint) =>
   lastUsedIdentitiesStore.addLastUsedIdentity({
@@ -121,6 +128,18 @@ describe("notificationDeclinesStore", () => {
     decline(IDENTITY, APP);
 
     expect(isDeclined(IDENTITY, APP)).toBe(true);
+  });
+
+  it("takes back what every identity allowed for an app whose request is answered", () => {
+    allow(IDENTITY, APP);
+    allow(OTHER_IDENTITY, APP);
+    allow(IDENTITY, OTHER_APP);
+
+    forgetAllowed(APP);
+
+    expect(takeAllowed(IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(OTHER_IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(IDENTITY, OTHER_APP)).toBe(true);
   });
 
   it("takes back every app an identity was allowed on the Continue screen once it is forgotten", () => {

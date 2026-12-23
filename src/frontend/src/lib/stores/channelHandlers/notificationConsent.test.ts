@@ -920,6 +920,23 @@ describe("handleNotificationConsentRequest", () => {
       ).toBe(false);
     });
 
+    it("does not keep what an identity allowed where the user switched to another before the app asked", async () => {
+      const { authenticationStore } =
+        await import("$lib/stores/authentication.store");
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber: BigInt(20_000),
+        actor: {},
+      });
+
+      const { sent } = await run();
+
+      expect(sent[0].result).toEqual({ granted: true });
+      expect(
+        notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN),
+      ).toBe(false);
+    });
+
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
       const { opened, unsubscribe } = countScreens();
