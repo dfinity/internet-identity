@@ -656,6 +656,9 @@ const shareAsBefore = async (params: {
         include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
       .then(throwCanisterError);
+    if (hasIdentityChanged()) {
+      return "restart";
+    }
     releaseScreen();
 
     const result = await certifyMessage({
@@ -927,7 +930,7 @@ export const handleIcrc3ConsentAttributes =
     // Held from here until this request knows its answer, its wait behind another
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
-    const releaseScreen = claimScreen();
+    let releaseScreen = claimScreen();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
     const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
@@ -966,7 +969,7 @@ export const handleIcrc3ConsentAttributes =
           // before the previous pass's claim is released, so the screen is never
           // let go between two passes.
           const releasePassScreen = claimScreen();
-          releaseScreen?.();
+          releaseScreen();
           releaseScreen = releasePassScreen;
 
           // Set the consent context synchronously from the (still-pending)
