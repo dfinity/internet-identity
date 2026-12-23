@@ -5,6 +5,8 @@ vi.mock("$app/environment", () => ({ browser: true }));
 
 const IDENTITY = BigInt(10_000);
 const OTHER_IDENTITY = BigInt(20_000);
+/** Its number starts with the digits of {@link IDENTITY}. */
+const LONGER_IDENTITY = BigInt(100_001);
 const APP = "https://app.example.com";
 const OTHER_APP = "https://other.example.com";
 const DAY_MILLIS = 86_400_000;
@@ -14,7 +16,7 @@ const { isDeclined, decline, forget, forgetIdentity, allow, takeAllowed } =
 
 beforeEach(() => {
   vi.useFakeTimers();
-  for (const identityNumber of [IDENTITY, OTHER_IDENTITY]) {
+  for (const identityNumber of [IDENTITY, OTHER_IDENTITY, LONGER_IDENTITY]) {
     for (const origin of [APP, OTHER_APP]) {
       forget(identityNumber, origin);
       takeAllowed(identityNumber, origin);
@@ -76,6 +78,18 @@ describe("notificationDeclinesStore", () => {
     expect(isDeclined(IDENTITY, APP)).toBe(false);
     expect(isDeclined(IDENTITY, OTHER_APP)).toBe(false);
     expect(isDeclined(OTHER_IDENTITY, APP)).toBe(true);
+  });
+
+  it("takes back every app an identity was allowed on the Continue screen once it is forgotten", () => {
+    allow(IDENTITY, APP);
+    allow(IDENTITY, OTHER_APP);
+    allow(LONGER_IDENTITY, APP);
+
+    forgetIdentity(IDENTITY);
+
+    expect(takeAllowed(IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(IDENTITY, OTHER_APP)).toBe(false);
+    expect(takeAllowed(LONGER_IDENTITY, APP)).toBe(true);
   });
 
   it("takes back what was allowed on the Continue screen on a later decline", () => {
