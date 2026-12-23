@@ -3,6 +3,7 @@ import { expect } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
   allowNotificationsAndContinue,
+  tickAllowNotificationsAndCloseOptions,
   armPushNotifications,
   liftPermissionInSettings,
   promptCount,
@@ -113,6 +114,7 @@ test.describe("notification consent", () => {
     // The browser's prompt needs a press of its own, so the question opens for it.
     await testApp.askToNotify(async (authPage: Page) => {
       await signInWithIdentity(authPage, identities[0].identityNumber);
+      await tickAllowNotificationsAndCloseOptions(authPage);
       await allowNotificationsAndContinue(authPage);
       await authPage
         .getByRole("button", { name: "Allow", exact: true })

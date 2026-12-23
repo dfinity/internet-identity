@@ -722,6 +722,59 @@ describe("handleNotificationConsentRequest", () => {
       expect(turnOnNotifications).not.toHaveBeenCalled();
     });
 
+    it.each([
+      {
+        during: "the app's state is read",
+        arrange: (switchIdentity: () => void) => {
+          notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+          vi.mocked(resolveOptIn).mockImplementationOnce(() => {
+            switchIdentity();
+            return Promise.resolve({
+              screen: "enable",
+              state: { source: "installed-app" },
+              consented: false,
+              installFirst: false,
+            });
+          });
+        },
+      },
+      {
+        during: "notifications are turned on",
+        arrange: (switchIdentity: () => void) => {
+          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          vi.mocked(turnOnNotifications).mockImplementationOnce(() => {
+            switchIdentity();
+            return Promise.resolve({ status: "enabled" });
+          });
+        },
+      },
+    ])("asks the identity switched to while $during", async ({ arrange }) => {
+      const { authenticationStore } =
+        await import("$lib/stores/authentication.store");
+      arrange(() =>
+        (authenticationStore as unknown as Writable<unknown>).set({
+          identityNumber: BigInt(20_000),
+          actor: {},
+        }),
+      );
+      const asked: bigint[] = [];
+      const unsubscribe = notificationConsentStore.subscribe((context) => {
+        if (context !== undefined) {
+          asked.push(context.identityNumber);
+        }
+      });
+
+      const { sent } = await run();
+
+      unsubscribe();
+      expect(asked).toEqual([BigInt(20_000)]);
+      expect(readGranted).toHaveBeenCalledTimes(1);
+      expect(readGranted).toHaveBeenCalledWith(
+        expect.objectContaining({ identityNumber: BigInt(20_000) }),
+      );
+      expect(sent[0].result).toEqual({ granted: true });
+    });
+
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
       const { opened, unsubscribe } = countScreens();

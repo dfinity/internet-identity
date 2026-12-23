@@ -438,7 +438,7 @@ describe("forgetIdentity and revokeIdentity", () => {
   /// Removing an identity from a list reaches this, and it holds no full authorization
   /// for the identity — `revoke_browser_sessions` would answer `Unauthorized`. So it does
   /// not ask, rather than paying for a request that cannot succeed.
-  it("forgetting makes no canister call", async () => {
+  it("forgetting drops what this browser remembers and makes no canister call", async () => {
     const revoke = vi.fn(() => Promise.resolve({ Ok: null }));
     const actor = {
       revoke_browser_sessions: revoke,
@@ -455,11 +455,24 @@ describe("forgetIdentity and revokeIdentity", () => {
     await storedSessionDelegation();
     await storedAppSession();
 
+    const { notificationDeclinesStore } =
+      await import("$lib/stores/notificationDeclines.store");
+    notificationDeclinesStore.decline(
+      IDENTITY_NUMBER,
+      "https://app.example.com",
+    );
+
     const { forgetIdentity } =
       await import("$lib/stores/session-delegation.store");
     await forgetIdentity(IDENTITY_NUMBER);
 
     expect(revoke).not.toHaveBeenCalled();
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example.com",
+      ),
+    ).toBe(false);
     const { appSessionsForOrigin } =
       await import("$lib/stores/app-session.store");
     await expect(

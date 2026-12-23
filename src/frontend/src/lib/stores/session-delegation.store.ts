@@ -12,6 +12,7 @@ import { idlFactory as internet_identity_idl } from "$lib/generated/internet_ide
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { currentBrowserId } from "$lib/stores/browser-key.store";
 import { purgeAppSessions } from "$lib/stores/app-session.store";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { canisterId, agentOptions } from "$lib/globals";
 import {
   mintSessionDelegation,
@@ -121,8 +122,8 @@ export const actorForIdentity = async (
 };
 
 /**
- * Drops what this device remembers of an identity: its II session, and the app sessions
- * held under it.
+ * Drops what this device remembers of an identity: its II session, the app sessions held
+ * under it, and the apps it said "Not now" to.
  *
  * Local only, and named for what it does. Apps keep the delegation chains they already
  * hold and go on refreshing against the canister's session records until those expire —
@@ -133,6 +134,7 @@ export const actorForIdentity = async (
  * alone.
  */
 export const forgetIdentity = async (identityNumber: bigint): Promise<void> => {
+  notificationDeclinesStore.forgetIdentity(identityNumber);
   await purgeSession(identityNumber);
   await purgeAppSessions(identityNumber);
 };

@@ -20,6 +20,7 @@ import {
   readBrowserPushState,
   resolveOptIn,
 } from "$lib/utils/notifications/notificationState";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { waitForStore } from "$lib/utils/utils";
 import { showNotificationProbe } from "$lib/stores/notificationProbe.store";
 import {
@@ -320,22 +321,27 @@ const repairContext = async ({
 };
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
- *  the identity it asks about is switched away from. */
+ *  the identity it asks about is switched away from. A "Not now" also answers the app's
+ *  own request, which would otherwise ask the same question right after. */
 const askToRepair = async (
   context: NotificationConsentContext,
 ): Promise<void> => {
-  const { identityNumber } = context;
+  const { identityNumber, effectiveOrigin } = context;
   notificationConsentStore.setContext(context);
   try {
     // The header lets the user switch identity on this screen, and the question was
     // about the identity that signed in, so a switch ends it.
-    await Promise.race([
+    const outcome = await Promise.race([
       waitForStore(notificationConsentSettledStore),
-      waitForStore(
-        authenticationStore,
-        (current) => current?.identityNumber !== identityNumber || undefined,
+      waitForStore(authenticationStore, (current) =>
+        current?.identityNumber !== identityNumber
+          ? ("switched" as const)
+          : undefined,
       ),
     ]);
+    if (outcome === "declined") {
+      notificationDeclinesStore.decline(identityNumber, effectiveOrigin);
+    }
   } finally {
     notificationConsentStore.clear();
   }

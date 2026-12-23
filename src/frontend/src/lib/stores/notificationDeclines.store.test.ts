@@ -9,7 +9,7 @@ const APP = "https://app.example.com";
 const OTHER_APP = "https://other.example.com";
 const DAY_MILLIS = 86_400_000;
 
-const { isDeclined, decline, forget, allow, takeAllowed } =
+const { isDeclined, decline, forget, forgetIdentity, allow, takeAllowed } =
   notificationDeclinesStore;
 
 beforeEach(() => {
@@ -64,6 +64,27 @@ describe("notificationDeclinesStore", () => {
 
     expect(isDeclined(IDENTITY, APP)).toBe(false);
     expect(isDeclined(IDENTITY, OTHER_APP)).toBe(true);
+  });
+
+  it("forgets every app of an identity and leaves the other identities", () => {
+    decline(IDENTITY, APP);
+    decline(IDENTITY, OTHER_APP);
+    decline(OTHER_IDENTITY, APP);
+
+    forgetIdentity(IDENTITY);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+    expect(isDeclined(IDENTITY, OTHER_APP)).toBe(false);
+    expect(isDeclined(OTHER_IDENTITY, APP)).toBe(true);
+  });
+
+  it("takes back what was allowed on the Continue screen on a later decline", () => {
+    allow(IDENTITY, APP);
+
+    decline(IDENTITY, APP);
+
+    expect(takeAllowed(IDENTITY, APP)).toBe(false);
+    expect(isDeclined(IDENTITY, APP)).toBe(true);
   });
 
   it("answers one request for an app allowed on the Continue screen", () => {
