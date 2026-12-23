@@ -283,6 +283,10 @@ const askUntilSettled = async (
       return "yielded";
     }
     const authenticated = await waitForStore(authenticationStore);
+    // A screen that is still up behind this can switch identity while it waits, and
+    // nothing may be answered for the identity the user has left.
+    const isIdentityChanged = () =>
+      get(authenticationStore)?.identity !== authenticated.identity;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -294,9 +298,7 @@ const askUntilSettled = async (
       browser,
       isInstalledApp,
     });
-    // The user can switch while another question is on screen, and what was read is then
-    // not about the identity that is signed in now.
-    if (get(authenticationStore)?.identity !== authenticated.identity) {
+    if (isIdentityChanged()) {
       continue;
     }
     if (resolution.screen === "skip") {
@@ -343,17 +345,20 @@ const askUntilSettled = async (
       releaseScreen();
       return false;
     }
-    if (
-      isAllowed &&
-      (await turnOnWithoutScreen({
+    if (isAllowed) {
+      const isTurnedOn = await turnOnWithoutScreen({
         identityNumber: authenticated.identityNumber,
         origin: effectiveOrigin,
         actor: authenticated.actor,
         resolution,
-      }))
-    ) {
-      releaseScreen();
-      return await readUntilGranted(read);
+      });
+      if (isIdentityChanged()) {
+        continue;
+      }
+      if (isTurnedOn) {
+        releaseScreen();
+        return await readUntilGranted(read);
+      }
     }
 
     notificationConsentStore.setContext({

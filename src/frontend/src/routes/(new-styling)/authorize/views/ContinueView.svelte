@@ -296,6 +296,12 @@
       ),
   );
   let shouldAllowNotifications = $state(false);
+  // The tick is for the identity and app it was shown for, and only counts while the
+  // options show it: a sign-in queued meanwhile can bring another app to this view.
+  $effect(() => {
+    void [selectedIdentityNumber, effectiveOrigin, isMultipleAccountsEnabled];
+    shouldAllowNotifications = false;
+  });
   // Read from IndexedDB when the identity is selected (`undefined` until then,
   // `null` when there is none), so a press knows whether it needs a sign-in
   // without awaiting: Safari blocks a pop-up opened after an `await`.
@@ -317,7 +323,6 @@
     defaultAccountNumber = null;
     selectedAccountNumber = null;
     shouldShareAsBefore = true;
-    shouldAllowNotifications = false;
     accounts = undefined;
     storedSessionActor = undefined;
     const controller = new AbortController();
@@ -371,10 +376,10 @@
   ) => {
     rememberAccessLevel();
     isAuthenticatingDefault = true;
-    // The account picker of an OpenID provider can sign in another identity than the one
-    // the options were shown for.
-    const identityAllowingNotifications = shouldAllowNotifications
-      ? selectedIdentityNumber
+    // Kept from before the sign-in: the account picker of an OpenID provider can sign in
+    // another identity than the one the options were shown for, and the app can change.
+    const notificationsAllowedFor = shouldAllowNotifications
+      ? { identityNumber: selectedIdentityNumber, origin: effectiveOrigin }
       : undefined;
     try {
       if (!$isAuthenticatedStore) {
@@ -389,12 +394,13 @@
         { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
       );
       if (
-        identityAllowingNotifications !== undefined &&
-        identityAllowingNotifications === $authenticationStore?.identityNumber
+        notificationsAllowedFor !== undefined &&
+        notificationsAllowedFor.identityNumber ===
+          $authenticationStore?.identityNumber
       ) {
         notificationDeclinesStore.allow(
-          identityAllowingNotifications,
-          effectiveOrigin,
+          notificationsAllowedFor.identityNumber,
+          notificationsAllowedFor.origin,
         );
       }
       onAuthorize(

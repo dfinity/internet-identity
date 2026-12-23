@@ -7,6 +7,7 @@ import type { BrowserCalls } from "$lib/utils/notifications/repairPath";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { repairNotificationPath } from "./notificationRepair";
 import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { UnregisteredBrowserError } from "$lib/utils/notifications/browserActor";
 import { get } from "svelte/store";
 import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
@@ -442,5 +443,27 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
     await expect(repaired).resolves.toBe("identity-changed");
+  });
+
+  it('keeps a "Not now" for the app\'s own request, over what was allowed before it', async () => {
+    notificationDeclinesStore.allow(IDENTITY_NUMBER, "https://app.example");
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+
+    await expect(repaired).resolves.toBe("asked");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(true);
+    expect(
+      notificationDeclinesStore.takeAllowed(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
   });
 });
