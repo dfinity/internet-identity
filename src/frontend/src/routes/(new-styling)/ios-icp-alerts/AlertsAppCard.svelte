@@ -5,7 +5,7 @@
   import AppLogo from "$lib/components/ui/AppLogo.svelte";
   import Toggle from "$lib/components/ui/Toggle.svelte";
   import { NOTIFICATION_APP_NAME } from "./appName";
-  import type { AlertsApp } from "./alertsApps";
+  import type { AlertsApp } from "$lib/utils/notifications/alertsApps";
 
   interface Props {
     app: AlertsApp;
