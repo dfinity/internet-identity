@@ -74,6 +74,8 @@ export const init: ClientInit = async () => {
   // Initialize them after globals so canister config can be used for defaults
   Object.values(featureFlags).forEach((flag) => flag.initialize());
   overrideFeatureFlags();
+  // TEMPORARY, added 2026-12-23: wipes the emails an earlier version kept here in plain
+  // text. Remove once this is older than 6 months.
   localStorage.removeItem("ii-last-shared-emails");
   await Promise.all([
     localeStore.init(),
