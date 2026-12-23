@@ -98,6 +98,9 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
     now_ns: Timestamp,
 ) -> bool {
     let anchor_number = anchor.anchor_number();
+    let Some(config) = storage.anchor_application_config(anchor_number, application_number) else {
+        return false;
+    };
     let mut taken_routes = BTreeSet::new();
     for browser in anchor.browsers() {
         if !is_on_the_device_of(browser, install_browser) {
@@ -107,6 +110,7 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
             storage,
             anchor_number,
             application_number,
+            &config,
             browser,
             now_ns,
         );
@@ -117,7 +121,7 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
             )
         }));
     }
-    storage.are_all_routes_taken(anchor_number, application_number, &taken_routes)
+    storage.are_all_routes_taken(anchor_number, application_number, &config, &taken_routes)
 }
 
 /// Whether `browser` is known to be on the device of `install_browser`: the same entry, or
