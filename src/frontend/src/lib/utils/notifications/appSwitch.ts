@@ -24,9 +24,14 @@ export const isSwitchedOffIn = (
   if (app === undefined) {
     return true;
   }
-  return (
-    app.delivery === "icp-alerts" && app.isMuted && !app.maybeNotifiesTwice
-  );
+  switch (app.delivery) {
+    case "icp-alerts":
+      return app.isMuted && !app.maybeNotifiesTwice;
+    case "own-app":
+      return false;
+    case "own-app-off":
+      return app.isMuted;
+  }
 };
 
 /** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. A list that could not
