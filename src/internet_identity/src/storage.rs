@@ -1750,9 +1750,8 @@ impl<M: Memory + Clone> Storage<M> {
     ///
     /// Switching off is refused where no browser of the identity points at the install or
     /// the identity does not allow the app to notify it, so what an install holds is
-    /// bounded by the apps its identities allow. It changes nothing where installed web apps
-    /// take all the app's notifications on the install's device, since ICP Alerts is silent
-    /// for it there already, and neither does switching on what is not off.
+    /// bounded by the apps its identities allow. Switching on what is not off changes
+    /// nothing.
     pub fn set_notification_app_application_muted(
         &mut self,
         app_id: NotificationAppId,
@@ -1772,26 +1771,6 @@ impl<M: Memory + Clone> Storage<M> {
         self.anchor_application_config(anchor_number, application_number)
             .filter(AnchorApplicationConfig::notifications_allowed)
             .ok_or(StorageError::ApplicationConfigNotFound { anchor_number })?;
-
-        let browsers = self
-            .stable_anchor_memory
-            .get(&anchor_number)
-            .and_then(|anchor| anchor.browsers)
-            .unwrap_or_default();
-        let has_notifications_to_mute = browsers
-            .iter()
-            .filter(|browser| linked_notification_app_id(browser) == Some(app_id))
-            .any(|browser| {
-                self.has_notifications_to_mute(
-                    anchor_number,
-                    application_number,
-                    browser.id,
-                    &browsers,
-                )
-            });
-        if !has_notifications_to_mute {
-            return Ok(());
-        }
 
         app.muted_applications
             .entry(anchor_number)

@@ -108,7 +108,7 @@ const PAST_THE_DEFAULT_IDLE_TIME: Duration = Duration::from_secs(8 * 24 * 60 * 6
 
 /// Moves the clock past the end of `phone`'s installed web app's session, and signs Safari
 /// in again, so only the installed app's session has ended.
-fn end_the_installed_apps_session(env: &PocketIc, phone: &Phone) {
+pub(super) fn end_the_installed_apps_session(env: &PocketIc, phone: &Phone) {
     env.advance_time(PAST_THE_DEFAULT_IDLE_TIME);
     sign_in(
         env,
