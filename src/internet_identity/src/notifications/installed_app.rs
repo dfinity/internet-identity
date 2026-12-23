@@ -5,9 +5,9 @@ use crate::notifications::webpush::unanswered;
 use crate::storage::anchor::WebPushSubscription;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::{
-    AnchorNumber, NotificationId, Timestamp,
+    AnchorNumber, ApplicationNumber, NotificationId, Timestamp,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use internet_identity_interface::internet_identity::types::NotificationAppId;
 
@@ -27,6 +27,11 @@ pub struct NotificationApp {
     pub webpush_subscription: Option<WebPushSubscription>,
     /// The last time an entry asked this app to prove it is still installed.
     pub pending_probe: Option<PendingProbe>,
+    /// The apps each identity switched off on this install, by the number of the
+    /// application. An identity that switched none off has no entry. Storage keeps an app
+    /// here only while the identity's browser points at this record and the identity
+    /// allows the app to notify it.
+    pub muted_applications: BTreeMap<AnchorNumber, BTreeSet<ApplicationNumber>>,
 }
 
 /// How long a record has to answer a probe before it counts as gone.
@@ -48,6 +53,18 @@ pub struct PendingProbe {
 }
 
 impl NotificationApp {
+    /// Whether `anchor_number` switched the app numbered `application_number` off on this
+    /// install.
+    pub fn is_application_muted(
+        &self,
+        anchor_number: AnchorNumber,
+        application_number: ApplicationNumber,
+    ) -> bool {
+        self.muted_applications
+            .get(&anchor_number)
+            .is_some_and(|application_numbers| application_numbers.contains(&application_number))
+    }
+
     /// The probe still inside its window, which a second ask is handed back instead of
     /// sending another to the same address.
     pub fn outstanding_probe(&self, now_ns: Timestamp) -> Option<NotificationId> {
@@ -160,6 +177,7 @@ mod probe_tests {
                 notification_id: 7,
                 asked_at_ns,
             }),
+            muted_applications: BTreeMap::new(),
         }
     }
 

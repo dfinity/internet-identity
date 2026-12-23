@@ -2,6 +2,8 @@ use crate::notifications::installed_app::{
     NotificationApp, NotificationAppId, NotificationAppRef, PendingProbe,
 };
 use crate::storage::anchor::WebPushSubscription;
+use crate::storage::storable::anchor_number::StorableAnchorNumber;
+use crate::storage::storable::application_number::StorableApplicationNumber;
 use crate::storage::storable::notifications::webpush::subscription::StorableWebPushSubscription;
 use candid::Principal;
 use ic_stable_structures::storable::Bound;
@@ -9,7 +11,7 @@ use ic_stable_structures::Storable;
 use internet_identity_interface::internet_identity::types::{AnchorNumber, Timestamp};
 use minicbor::{Decode, Encode};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type StorableNotificationAppId = NotificationAppId;
 
@@ -32,6 +34,11 @@ pub struct StorableNotificationApp {
     /// What this app registered for Web Push, if anything.
     #[n(7)]
     pub webpush_subscription: Option<StorableWebPushSubscription>,
+    /// The apps each identity switched off on this install. None if no identity switched
+    /// any off.
+    #[n(8)]
+    pub muted_applications:
+        Option<BTreeMap<StorableAnchorNumber, BTreeSet<StorableApplicationNumber>>>,
     // #[n(5)] RETIRED, never reuse: the Web Push registration before a push carried a payload.
 }
 
@@ -60,6 +67,8 @@ impl From<NotificationApp> for StorableNotificationApp {
                 notification_id: probe.notification_id,
                 asked_at_ns: probe.asked_at_ns,
             }),
+            muted_applications: (!value.muted_applications.is_empty())
+                .then_some(value.muted_applications),
         }
     }
 }
@@ -90,6 +99,7 @@ impl From<StorableNotificationApp> for NotificationApp {
                 notification_id: probe.notification_id,
                 asked_at_ns: probe.asked_at_ns,
             }),
+            muted_applications: value.muted_applications.unwrap_or_default(),
         }
     }
 }

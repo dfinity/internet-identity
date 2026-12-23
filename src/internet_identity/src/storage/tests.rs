@@ -12,7 +12,9 @@ use crate::storage::anchor::{
     Anchor, Device, InboxNotificationKind, WebPushSubscription, MAX_BROWSERS,
 };
 use crate::storage::storable::account::StorableAccount;
-use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
+use crate::storage::storable::anchor_application_config::{
+    AnchorApplicationConfig, PermissionDecision,
+};
 use crate::storage::{AccountReferenceListWrite, AccountReferenceWrite};
 use crate::storage::{CreateSessionParams, Header, StorageError, MAX_ENTRIES, TEST_NOW};
 use crate::Storage;
@@ -20,7 +22,7 @@ use candid::Principal;
 use ic_stable_structures::{Memory, VectorMemory};
 use internet_identity_interface::internet_identity::types::{
     AccountNumber, AnchorNumber, ApplicationNumber, BrowserBrand, BrowserDescription, FormFactor,
-    FrontendHostname, OperatingSystem, PublicKey, Timestamp,
+    FrontendHostname, NotificationAppId, OperatingSystem, PublicKey, Timestamp,
 };
 use internet_identity_interface::internet_identity::types::{
     ArchiveConfig, DeviceProtection, KeyType, Purpose,
@@ -8001,6 +8003,128 @@ fn forgetting_an_app_leaves_alone_a_browser_that_left_it_for_an_address_of_its_o
     assert_eq!(routed.notifications_for_browser(0).len(), 1);
 
     assert_eq!(storage.notification_app(app.id), None);
+}
+
+/// The app the identities of these tests switch off, and its origin.
+const MUTED_APP_ORIGIN: &str = "https://muted.example";
+
+/// Two identities pointing at the app record this answers the id of, both with the
+/// application this answers the number of switched off there.
+fn app_muted_by_two_identities(
+    storage: &mut Storage<VectorMemory>,
+) -> (NotificationAppId, ApplicationNumber) {
+    let app = storage
+        .ensure_notification_app(Principal::self_authenticating(app_key(7)), None, 1_000)
+        .expect("creating the record");
+    let origin = MUTED_APP_ORIGIN.to_string();
+    let mut application_number = None;
+    for anchor_number in [10_000, 10_001] {
+        let mut anchor = anchor_with_browser(storage);
+        anchor.point_at_notification_app(0, app.id);
+        storage.write(anchor).expect("pointing at the app");
+        allow_application(storage, anchor_number, &origin);
+        let number = storage
+            .lookup_application_number_with_origin(&origin)
+            .expect("the application is there");
+        storage
+            .set_notification_app_application_muted(app.id, anchor_number, number, true)
+            .expect("switching the app off");
+        application_number = Some(number);
+    }
+    (app.id, application_number.expect("two identities"))
+}
+
+/// Lets the app at `origin` notify `anchor_number`.
+fn allow_application(
+    storage: &mut Storage<VectorMemory>,
+    anchor_number: AnchorNumber,
+    origin: &FrontendHostname,
+) {
+    storage
+        .write_anchor_application_config(
+            anchor_number,
+            origin,
+            AnchorApplicationConfig {
+                notifications: Some(PermissionDecision {
+                    allowed: true,
+                    changed_at_ns: 1_000,
+                }),
+                ..AnchorApplicationConfig::default()
+            },
+            1_000,
+        )
+        .expect("allowing the app");
+}
+
+/// Which of the two identities of [`app_muted_by_two_identities`] has the app switched off.
+fn muted_by(
+    storage: &Storage<VectorMemory>,
+    app_id: NotificationAppId,
+    application_number: ApplicationNumber,
+) -> Vec<AnchorNumber> {
+    let app = storage
+        .notification_app(app_id)
+        .expect("the record is there");
+    [10_000, 10_001]
+        .into_iter()
+        .filter(|anchor_number| app.is_application_muted(*anchor_number, application_number))
+        .collect()
+}
+
+#[test]
+fn an_identity_leaving_an_install_takes_what_it_switched_off_with_it() {
+    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
+    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
+    assert_eq!(
+        muted_by(&storage, app_id, application_number),
+        vec![10_000, 10_001]
+    );
+
+    let mut anchor = storage.read(10_000).expect("reading the anchor");
+    anchor.drop_notification_app(app_id);
+    storage.write(anchor).expect("dropping the reference");
+    assert_eq!(muted_by(&storage, app_id, application_number), vec![10_001]);
+
+    let mut anchor = storage.read(10_000).expect("reading the anchor");
+    anchor.point_at_notification_app(0, app_id);
+    storage.write(anchor).expect("pointing at the app again");
+    assert_eq!(muted_by(&storage, app_id, application_number), vec![10_001]);
+}
+
+#[test]
+fn an_app_one_identity_denies_stays_switched_off_for_the_other_only() {
+    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
+    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
+
+    let origin = MUTED_APP_ORIGIN.to_string();
+    storage
+        .write_anchor_application_config(10_000, &origin, AnchorApplicationConfig::default(), 2_000)
+        .expect("denying the app");
+
+    assert_eq!(muted_by(&storage, app_id, application_number), vec![10_001]);
+}
+
+#[test]
+fn an_app_cannot_be_switched_off_by_an_identity_that_uses_no_install_or_allows_it_nothing() {
+    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
+    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
+    anchor_with_browser(&mut storage);
+
+    assert!(matches!(
+        storage.set_notification_app_application_muted(app_id, 10_002, application_number, true),
+        Err(StorageError::NotificationAppNotFound { .. })
+    ));
+    assert!(matches!(
+        storage.set_notification_app_application_muted(
+            app_id,
+            10_000,
+            application_number + 1,
+            true
+        ),
+        Err(StorageError::ApplicationConfigNotFound {
+            anchor_number: 10_000
+        })
+    ));
 }
 
 fn queued_notification(notification_id: u64) -> crate::storage::anchor::InboxNotification {

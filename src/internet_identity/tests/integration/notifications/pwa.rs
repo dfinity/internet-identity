@@ -33,6 +33,7 @@ mod disable;
 mod dispatch;
 mod same_device;
 mod suite;
+mod switch_off;
 
 /// An app whose sender list names [`app_sender`].
 const APP: &str = "https://listed-app.example";

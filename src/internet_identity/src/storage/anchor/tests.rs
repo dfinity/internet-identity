@@ -1368,6 +1368,7 @@ mod browser_tests {
             anchors: std::collections::BTreeSet::new(),
             webpush_subscription: None,
             pending_probe: None,
+            muted_applications: std::collections::BTreeMap::new(),
         }
     }
 

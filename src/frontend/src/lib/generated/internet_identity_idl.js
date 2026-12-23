@@ -1328,6 +1328,16 @@ export const idlFactory = ({ IDL }) => {
       'anchor_number' : UserNumber,
     }),
   });
+  const SetNotificationAppApplicationMutedRequest = IDL.Record({
+    'muted' : IDL.Bool,
+    'origin' : FrontendHostname,
+    'anchor_number' : UserNumber,
+  });
+  const SetNotificationAppApplicationMutedError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+  });
   const SetWebPushSubscriptionRequest = IDL.Record({
     'sealed_auth' : IDL.Vec(IDL.Nat8),
     'endpoint' : IDL.Text,
@@ -2310,6 +2320,16 @@ export const idlFactory = ({ IDL }) => {
     'set_default_account' : IDL.Func(
         [UserNumber, FrontendHostname, IDL.Opt(AccountNumber)],
         [IDL.Variant({ 'Ok' : AccountInfo, 'Err' : SetDefaultAccountError })],
+        [],
+      ),
+    'set_notification_app_application_muted' : IDL.Func(
+        [SetNotificationAppApplicationMutedRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : SetNotificationAppApplicationMutedError,
+          }),
+        ],
         [],
       ),
     'set_webpush_subscription' : IDL.Func(
