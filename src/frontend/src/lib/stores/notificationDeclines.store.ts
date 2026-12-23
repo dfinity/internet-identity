@@ -35,8 +35,12 @@ const declinesStore = writableStored<NotificationDeclines>({
 /** The apps allowed on the Continue screen whose request has yet to be answered. */
 const allowedApps = new Set<string>();
 
+/** Starts every {@link allowedAppKey} of `identityNumber`, and of no other identity. */
+const allowedAppKeyPrefix = (identityNumber: bigint): string =>
+  `${identityNumber} `;
+
 const allowedAppKey = (identityNumber: bigint, origin: string): string =>
-  `${identityNumber} ${origin}`;
+  `${allowedAppKeyPrefix(identityNumber)}${origin}`;
 
 const isRecent = (declinedAtMillis: number): boolean =>
   Date.now() - declinedAtMillis < DECLINE_LIFETIME_MILLIS;
@@ -86,7 +90,8 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
    *  and drops every one that no longer answers. */
   decline: (identityNumber: bigint, origin: string) => void;
   forget: (identityNumber: bigint, origin: string) => void;
-  /** Forgets every "Not now" of an identity that is removed from this browser. */
+  /** Forgets every "Not now" of an identity that is removed from this browser, and every
+   *  {@link allow} of it no request has used yet. */
   forgetIdentity: (identityNumber: bigint) => void;
   /** The user ticked "Allow notifications" for the app they are signing in to. */
   allow: (identityNumber: bigint, origin: string) => void;
@@ -115,6 +120,12 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       const { [identityNumber.toString()]: _, ...otherIdentities } = declines;
       return otherIdentities;
     });
+    const keyPrefix = allowedAppKeyPrefix(identityNumber);
+    for (const appKey of allowedApps) {
+      if (appKey.startsWith(keyPrefix)) {
+        allowedApps.delete(appKey);
+      }
+    }
   },
   allow: (identityNumber, origin) => {
     forgetDecline(identityNumber, origin);
