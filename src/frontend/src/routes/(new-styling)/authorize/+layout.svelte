@@ -1,14 +1,7 @@
 <script lang="ts">
   import type { LayoutProps } from "./$types";
   import { channelErrorStore, channelStore } from "$lib/stores/channelStore";
-  import {
-    attributeConsentResultStore,
-    attributeConsentStore,
-  } from "$lib/stores/attributeConsent.store";
-  import {
-    notificationConsentSettledStore,
-    notificationConsentStore,
-  } from "$lib/stores/notificationConsent.store";
+  import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
   import {
     authorizationContextStore,
     authorizationStore,
@@ -41,7 +34,6 @@
   import Avatar from "$lib/components/ui/Avatar.svelte";
   import { ChevronDownIcon, UserIcon } from "@lucide/svelte";
   import { authorizeAddedIdentity } from "./addIdentity";
-  import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
 
   const { children }: LayoutProps = $props();
 
@@ -127,31 +119,23 @@
     // OpenID/SSO 1-click flows gate on channel establishment
     return $channelStore !== undefined;
   });
-  // Attribute consent runs *after* authorize, so by the time the
-  // consent view paints, $authorizedStore is set and the
-  // base condition below would hide the identity switcher. Keep the
-  // header visible during the consent step so the user can switch
-  // identities or sign out before sharing data with the dapp.
-  const isAttributeConsenting = $derived(
-    $attributeConsentStore !== undefined &&
-      $attributeConsentResultStore === undefined,
-  );
-  // Notification consent, and the probe that can lead to it, run after authorize for
-  // the same reason, so they need the same exemption.
-  const isNotificationConsenting = $derived(
-    $notificationConsentStore !== undefined &&
-      $notificationConsentSettledStore === undefined,
-  );
-  const showHeaderFooter = $derived(
-    isReady &&
-      (isAttributeConsenting ||
-        isNotificationConsenting ||
-        $notificationProbeStore ||
-        ($authorizedStore === undefined &&
-          flow !== "openid-init" &&
-          flow !== "sso-init" &&
-          flow !== "openid-resume")),
-  );
+  // The screens that ask something keep the header, so the user can switch identities
+  // or sign out before answering, and a held screen keeps what it was shown with.
+  const showHeaderFooter = $derived.by(() => {
+    if (!isReady) {
+      return false;
+    }
+    switch ($authorizeScreenStore.type) {
+      case "sign-in":
+        return flow === "normal";
+      case "attributes":
+      case "notifications":
+      case "notification-check":
+        return true;
+      case "redirect":
+        return false;
+    }
+  });
 
   // --- Identity switcher state ---
   const authLastUsedFlow = new AuthLastUsedFlow();
@@ -317,6 +301,7 @@
             bind:this={identityButtonRef}
             class="btn btn-tertiary ms-auto gap-2.5 pe-3 md:-me-3"
             onclick={() => (isIdentityPopoverOpen = true)}
+            disabled={$authorizeScreenStore.isHeld}
             aria-label="Switch identity"
           >
             <Avatar size="xs">

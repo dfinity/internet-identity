@@ -326,6 +326,8 @@ const askUntilSettled = async (
       ),
     ]);
     if (outcome === "switched") {
+      // Asked again for the new identity; until then the screen takes no answer.
+      notificationConsentStore.clear();
       continue;
     }
     if (outcome === "yielded") {

@@ -3,7 +3,6 @@
   import type { Snippet } from "svelte";
   import type { OpenIdConfig } from "$lib/globals";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
-  import { authorizedStore } from "$lib/stores/authorization.store";
   import { isAuthenticatedStore } from "$lib/stores/authentication.store";
   import {
     channelStore,
@@ -35,18 +34,13 @@
   import AttributeConsentView from "./views/AttributeConsentView.svelte";
   import NotifOptInView from "./views/NotifOptInView.svelte";
   import NotifProbingView from "./views/NotifProbingView.svelte";
+  import AttributeConsentLoadingView from "./views/AttributeConsentLoadingView.svelte";
   import {
     type AttributeConsent,
     attributeConsentStore,
-    attributeConsentResolvedStore,
-    attributeConsentResultStore,
   } from "$lib/stores/attributeConsent.store";
-  import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
-  import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
-  import {
-    notificationConsentSettledStore,
-    notificationConsentStore,
-  } from "$lib/stores/notificationConsent.store";
+  import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
+  import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
 
   // --- OpenID resume imports ---
   import {
@@ -85,10 +79,6 @@
 
   // --- Local state ---
   let upgradeSuccess = $state(false);
-  // Whether a request was still working out its screen when the user authorized.
-  // Only then is there a screen of theirs worth keeping: the 1-click flows and an
-  // identity switch authorize without one, and their redirect animation stands.
-  let heldAtAuthorize = $state(false);
   // The 1-click OpenID resume load shows the redirect animation from its very
   // first frame. `resumeOpenId` runs in `onMount`, i.e. *after* that first
   // render, so starting at `false` renders the returning-user account picker
@@ -144,9 +134,7 @@
 
   // --- View selection ---
   const selectedIdentity = $derived($lastUsedIdentitiesStore.selected);
-  // Keeps the screen the user authorized from until the request that owes us one
-  // has it, so the flow never passes through a half-built screen to get there.
-  const holdingScreen = $derived(heldAtAuthorize && $pendingScreenStore);
+  const screen = $derived($authorizeScreenStore);
 
   // --- Handlers ---
   const handleAuthWizardSignIn = (identityNumber: bigint): Promise<void> => {
@@ -222,10 +210,6 @@
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
   ) => {
-    // Read before authorizing, because authorizing is what would otherwise replace
-    // this screen: a request that already owed us one gets to keep it, and one that
-    // arrives after this point has nothing of the user's to keep.
-    heldAtAuthorize = get(pendingScreenStore);
     authorizationStore.authorize(accountNumber, accessLevel, maxTimeToLive);
   };
 
@@ -648,6 +632,7 @@
         {@render upgradePanel(showsAppOrigin)}
       {/if}
       <AuthPanel
+        aria-busy={screen.isHeld}
         class={[
           "z-1",
           ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
@@ -676,18 +661,16 @@
   {:else}
     <SsoConnectingView />
   {/if}
-{:else if $attributeConsentStore !== undefined && $attributeConsentResolvedStore && $attributeConsentResultStore === undefined && ($authorizedStore !== undefined || data.flow === "openid-resume")}
-  <!-- Consent needed — what it asks about has been read, so it paints in full. -->
+{:else if screen.type === "attributes"}
   {@render panelWrapper(attributeConsentContent)}
-{:else if $notificationConsentStore !== undefined && $notificationConsentSettledStore === undefined}
-  <!-- Notification consent — runs after authorize, before the redirect. -->
+{:else if screen.type === "notifications"}
   {@render panelWrapper(notificationConsentContent)}
-{:else if $notificationProbeStore && $authorizedStore !== undefined}
-  <!-- The sign-in is probing this device's notification path before it answers. -->
+{:else if screen.type === "notification-check"}
   {@render panelWrapper(notificationProbeContent)}
-{:else if (!holdingScreen && $authorizedStore !== undefined) || (data.flow === "openid-resume" && openIdResumeProcessing)}
-  <!-- Authorized or OpenID callback processing — show redirect animation. -->
+{:else if screen.type === "redirect" || (data.flow === "openid-resume" && openIdResumeProcessing)}
   <RedirectAnimationView />
+  <!-- The sign-in screens. Which one is this page's own choice, and it stays while the
+       screen is held. -->
 {:else if upgradeSuccess && $isAuthenticatedStore}
   <!-- Migration wizard completed — show success countdown before authorizing. -->
   {@render panelWrapper(upgradeSuccessContent)}
@@ -706,33 +689,39 @@
 {/if}
 
 {#snippet attributeConsentContent()}
-  {#if $attributeConsentStore !== undefined}
-    {#key $attributeConsentStore}
-      <AttributeConsentView
-        context={$attributeConsentStore}
-        variant={data.flow === "openid-resume" ? "openid" : "normal"}
-        onConsent={handleAttributeConsent}
-      />
-    {/key}
+  {#if screen.type === "attributes"}
+    {#if screen.isLoading}
+      <AttributeConsentLoadingView />
+    {:else}
+      {#key screen.context}
+        <AttributeConsentView
+          context={screen.context}
+          variant={data.flow === "openid-resume" ? "openid" : "normal"}
+          isHeld={screen.isHeld}
+          onConsent={handleAttributeConsent}
+        />
+      {/key}
+    {/if}
   {/if}
 {/snippet}
 
 {#snippet notificationConsentContent()}
-  {#if $notificationConsentStore !== undefined}
-    {#key $notificationConsentStore}
-      {@const context = $notificationConsentStore}
+  {#if screen.type === "notifications"}
+    {#key screen.context}
+      {@const context = screen.context}
       <NotifOptInView
         appName={dapp.name}
         appLogo={dapp.logo}
-        identityNumber={$notificationConsentStore.identityNumber}
-        origin={$notificationConsentStore.effectiveOrigin}
-        actor={$notificationConsentStore.actor}
-        device={$notificationConsentStore.device}
-        consented={$notificationConsentStore.consented}
-        installFirst={$notificationConsentStore.installFirst}
-        isRepair={$notificationConsentStore.isRepair}
-        disabledInstalledApps={$notificationConsentStore.disabledInstalledApps}
-        isTurnedOn={$notificationConsentStore.isTurnedOn}
+        identityNumber={context.identityNumber}
+        origin={context.effectiveOrigin}
+        actor={context.actor}
+        device={context.device}
+        consented={context.consented}
+        installFirst={context.installFirst}
+        isRepair={context.isRepair}
+        disabledInstalledApps={context.disabledInstalledApps}
+        isTurnedOn={context.isTurnedOn}
+        isHeld={screen.isHeld}
         onDone={() => notificationConsentStore.settle(context)}
       />
     {/key}
@@ -752,6 +741,7 @@
     effectiveOrigin={$authorizationContextStore.effectiveOrigin}
     displayOrigin={$establishedChannelStore.origin}
     requestedMaxTimeToLive={$requestedMaxTimeToLiveStore}
+    isHeld={screen.isHeld}
     onAuthorize={handleAuthorize}
   />
 {/snippet}

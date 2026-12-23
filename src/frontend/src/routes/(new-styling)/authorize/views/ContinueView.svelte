@@ -81,6 +81,9 @@
     header?: Snippet;
     /** Label for the default-account confirm button. Defaults to "Continue". */
     continueLabel?: string;
+    /** The user is signed in and this view only stays up until the next screen is known,
+     *  so it shows that it is working and takes no input. */
+    isHeld?: boolean;
   }
 
   const {
@@ -90,6 +93,7 @@
     requestedMaxTimeToLive,
     header,
     continueLabel,
+    isHeld = false,
   }: Props = $props();
 
   const id = $props.id();
@@ -134,6 +138,7 @@
   >(null);
   let accounts = $state<AccountInfo[]>();
   let isAuthenticatingDefault = $state(false);
+  const isBusy = $derived(isAuthenticatingDefault || isHeld);
   // The access-level selector (shown only when READ_ONLY_MODE is on) starts on
   // this anchor's last choice for this flow, or unselected on a first-time sign
   // in so they pick explicitly. Per-anchor (the browser may be shared); the
@@ -676,7 +681,7 @@
         <fieldset
           class="flex min-w-0 flex-col"
           aria-labelledby="{id}-account-label"
-          disabled={isAuthenticatingDefault}
+          disabled={isBusy}
         >
           {#each accounts as account (account.account_number[0])}
             {@render accountRow(account)}
@@ -719,7 +724,7 @@
         <SessionDurationSelect
           maxSeconds={ceilingSeconds}
           bind:value={selectedTtlSeconds}
-          disabled={isAuthenticatingDefault}
+          disabled={isBusy}
           variant="tertiary"
         />
       </div>
@@ -759,10 +764,10 @@
         }
         void handleContinueAs(chosenAccountNumber);
       }}
-      disabled={isAuthenticatingDefault || mustChooseAccess}
+      disabled={isBusy || mustChooseAccess}
       aria-disabled={isLoadingAccounts}
     >
-      {#if isAuthenticatingDefault}
+      {#if isBusy}
         <ProgressRing />
         <span>{$t`Authenticating...`}</span>
       {:else}
@@ -779,7 +784,7 @@
         : handleEnableMultipleAccounts}
       label={$t`Show all options`}
       size="sm"
-      disabled={isAuthenticatingDefault || storedSessionActor === undefined}
+      disabled={isBusy || storedSessionActor === undefined}
     />
     <Tooltip
       label={$t`All options`}
@@ -799,10 +804,7 @@
   </div>
   {#if $READ_ONLY_MODE}
     <div class="border-border-tertiary mt-4 border-t pt-4">
-      <AccessLevelSelector
-        bind:accessLevel
-        disabled={isAuthenticatingDefault}
-      />
+      <AccessLevelSelector bind:accessLevel disabled={isBusy} />
     </div>
   {/if}
 </div>

@@ -70,6 +70,9 @@
     /** The app holds consent and this device delivers already, so allowing only removes
      *  `disabledInstalledApps`. */
     isTurnedOn: boolean;
+    /** Answered or withdrawn, and only up until the next screen is known: takes no
+     *  input. */
+    isHeld: boolean;
     /** Continues sign-in: after enabling, allowing, skipping, or handing the user to the install. */
     onDone: () => void;
   }
@@ -86,6 +89,7 @@
     isRepair,
     disabledInstalledApps,
     isTurnedOn,
+    isHeld,
     onDone,
   }: Props = $props();
 
@@ -344,7 +348,7 @@
   // guidance after a refusal installs a watcher again rather than stranding the user
   // there with nothing but "Not now".
   $effect(() => {
-    if (variant !== "blocked") {
+    if (variant !== "blocked" || isHeld) {
       return;
     }
     return watchNotificationPermission(() => void resumeAfterUnblock());
@@ -357,6 +361,7 @@
     {appLogo}
     {origin}
     {busy}
+    {isHeld}
     onEnable={() => {
       funnel?.trigger(BrowserNotificationsEvents.EnablePressed);
       if (needsInstall) {
@@ -387,7 +392,7 @@
       <button
         class="btn btn-tertiary btn-xl"
         onclick={() => void skip()}
-        disabled={busy}
+        disabled={busy || isHeld}
       >
         {$t`Not now`}
       </button>

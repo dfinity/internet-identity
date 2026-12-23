@@ -345,10 +345,20 @@ const resolveConsentPipeline = async (params: {
   onError: (error: ChannelError) => void;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
+  /** An authorization to wait past, `undefined` to take the one that stands. */
+  restartedAuthorized: Authorized | undefined;
 }): Promise<ConsentPipeline | null> => {
-  const { channel, onError, derivationOrigin, requestedKeys } = params;
+  const {
+    channel,
+    onError,
+    derivationOrigin,
+    requestedKeys,
+    restartedAuthorized,
+  } = params;
   try {
-    const authorized = await waitForStore(authorizedStore);
+    const authorized = await waitForStore(authorizedStore, (current) =>
+      current !== restartedAuthorized ? current : undefined,
+    );
     const { accountNumberPromise } = authorized;
     const authenticated = await waitForStore(authenticationStore);
 
@@ -698,7 +708,10 @@ export const handleIcrc3ConsentAttributes =
 
     const requestedKeys = paramsResult.data.keys;
 
-    let releaseScreen: (() => void) | undefined;
+    // Held from here until this request knows its answer, its wait behind another
+    // consent request included, so neither authorizing nor answering that one takes the
+    // screen the user is on while this one may still have something to ask.
+    const releaseScreen = claimScreen();
     await serializeConsentRequest(async () => {
       try {
         // Bail out as soon as we know one of the 1-click handlers will take this request.
@@ -717,11 +730,6 @@ export const handleIcrc3ConsentAttributes =
           return;
         }
 
-        // Held until this request knows its answer, so authorizing does not take
-        // the screen the user is on while the pipeline is still reading what this
-        // app may ask for.
-        releaseScreen = claimScreen();
-
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
         const emailRequested = requestedKeys.some((key) => {
@@ -730,6 +738,11 @@ export const handleIcrc3ConsentAttributes =
           return name === "email" || name === "verified_email";
         });
 
+        // The authorization of the identity the user switched away from. The switch
+        // replaces the identity first and `authorizedStore` once it has read the new
+        // one's default account, so the next pass waits for a different one rather
+        // than pairing the new identity with the earlier account.
+        let restartedAuthorized: Authorized | undefined;
         for (;;) {
           // Kick off the pipeline but don't await it yet — we want to set the
           // consent context synchronously from the (still-pending) promise so
@@ -740,6 +753,7 @@ export const handleIcrc3ConsentAttributes =
             onError,
             derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
             requestedKeys,
+            restartedAuthorized,
           });
 
           attributeConsentStore.setContext(
@@ -785,8 +799,17 @@ export const handleIcrc3ConsentAttributes =
                   ? { type: "restart" as const }
                   : undefined,
               ),
+              // Before the new identity is authorized, so the question about the
+              // earlier one can't be answered in between.
+              waitForStore(authenticationStore, (authenticated) =>
+                authenticated?.identityNumber !==
+                pipeline.authenticated.identityNumber
+                  ? { type: "restart" as const }
+                  : undefined,
+              ),
             ]);
             if (outcome.type === "restart") {
+              restartedAuthorized = pipeline.authorized;
               continue;
             }
             attributeSpecs = outcome.consent.attributes.map((attr) => ({
@@ -796,7 +819,7 @@ export const handleIcrc3ConsentAttributes =
             }));
           }
 
-          releaseScreen?.();
+          releaseScreen();
 
           const accountNumber = await pipeline.accountNumberPromise;
           await certifyAndSend({
@@ -813,7 +836,7 @@ export const handleIcrc3ConsentAttributes =
           return;
         }
       } finally {
-        releaseScreen?.();
+        releaseScreen();
         // Always reset consent state so the next request on this channel
         // starts from a clean slate (no leftover context/result from us).
         attributeConsentStore.clear();

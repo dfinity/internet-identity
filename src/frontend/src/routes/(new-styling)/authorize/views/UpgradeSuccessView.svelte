@@ -65,7 +65,11 @@
       </Trans>
     </p>
   </div>
-  <button class="btn btn-primary" onclick={handleRedirect}>
+  <button
+    class="btn btn-primary"
+    onclick={handleRedirect}
+    disabled={redirected}
+  >
     {#if countdown >= 0}
       <Trans>
         Go to the app - (<span class="tabular-nums">{countdown}</span>)

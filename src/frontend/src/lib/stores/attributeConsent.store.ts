@@ -1,4 +1,4 @@
-import { get, type Readable, writable } from "svelte/store";
+import { derived, type Readable, writable } from "svelte/store";
 
 /** A single available attribute option resolved from the canister. */
 export interface AvailableAttribute {
@@ -31,51 +31,56 @@ export interface AttributeConsent {
   attributes: AvailableAttribute[];
 }
 
-const contextInternal = writable<
-  Promise<AttributeConsentContext> | undefined
->();
-const consentInternal = writable<AttributeConsent | undefined>();
-const resolvedInternal = writable(false);
+interface AttributeConsentState {
+  context: Promise<AttributeConsentContext> | undefined;
+  isResolved: boolean;
+  consent: AttributeConsent | undefined;
+}
+
+const NO_REQUEST: AttributeConsentState = {
+  context: undefined,
+  isResolved: false,
+  consent: undefined,
+};
+
+/** One value rather than one store each, so nothing ever reads a new context together
+ *  with the previous one's answer, or an answered context as an open question. */
+const stateInternal = writable<AttributeConsentState>(NO_REQUEST);
 
 export const attributeConsentStore = {
   /** Set a promise that resolves with the consent context once attributes
    *  are resolved. Clears any previous consent so stale state from a
    *  prior request can't be reused by the next one. */
   setContext: (context: Promise<AttributeConsentContext>): void => {
-    consentInternal.set(undefined);
-    resolvedInternal.set(false);
-    contextInternal.set(context);
+    stateInternal.set({ context, isResolved: false, consent: undefined });
     // Settled either way: the flow holds the screen the user is on until this
     // context can be rendered, and a context that failed is no reason to hold it
     // any longer. Guarded against a later request having replaced this one.
     const settled = () => {
-      if (get(contextInternal) === context) {
-        resolvedInternal.set(true);
-      }
+      stateInternal.update((state) =>
+        state.context === context ? { ...state, isResolved: true } : state,
+      );
     };
     void context.then(settled, settled);
   },
   setConsent: (consent: AttributeConsent): void => {
-    consentInternal.set(consent);
+    stateInternal.update((state) => ({ ...state, consent }));
   },
-  /** Reset both stores — called by the channel handler once it's done with
-   *  a request so the next request starts from a clean slate. */
+  /** Reset the request, its answer included — called by the channel handler once
+   *  it's done with a request so the next request starts from a clean slate. */
   clear: (): void => {
-    contextInternal.set(undefined);
-    consentInternal.set(undefined);
-    resolvedInternal.set(false);
+    stateInternal.set(NO_REQUEST);
   },
-  subscribe: contextInternal.subscribe,
+  subscribe: derived(stateInternal, ({ context }) => context).subscribe,
 };
 
 export const attributeConsentResultStore: Readable<
   AttributeConsent | undefined
-> = {
-  subscribe: consentInternal.subscribe,
-};
+> = derived(stateInternal, ({ consent }) => consent);
 
 /** Whether the current context has settled, so the screen can be rendered with
  *  what it asks about rather than as a skeleton. */
-export const attributeConsentResolvedStore: Readable<boolean> = {
-  subscribe: resolvedInternal.subscribe,
-};
+export const attributeConsentResolvedStore: Readable<boolean> = derived(
+  stateInternal,
+  ({ isResolved }) => isResolved,
+);

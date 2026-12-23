@@ -2,6 +2,7 @@
   import GlobeIcon from "@lucide/svelte/icons/globe";
   import { t } from "$lib/stores/locale.store";
   import { Trans } from "$lib/components/locale";
+  import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
 
   interface Props {
     /** dApp name for the copy, or undefined when it isn't known. */
@@ -15,11 +16,25 @@
     appLogo: string | undefined;
     /** True while the request is in flight. */
     busy: boolean;
+    /** Answered, and only up until the next screen is known: takes no input. */
+    isHeld: boolean;
     onEnable: () => void;
     onSkip: () => void;
   }
 
-  const { appName, appLogo, origin, busy, onEnable, onSkip }: Props = $props();
+  const { appName, appLogo, origin, busy, isHeld, onEnable, onSkip }: Props =
+    $props();
+
+  /** The button pressed last, which shows the wait for the next screen. */
+  let pressed = $state<"enable" | "skip">();
+  const handleEnable = () => {
+    pressed = "enable";
+    onEnable();
+  };
+  const handleSkip = () => {
+    pressed = "skip";
+    onSkip();
+  };
 
   const app = $derived(appName ?? $t`this app`);
   /** What a delivered notification leads its title with. See `senderOf` in the
@@ -137,11 +152,25 @@
   </p>
 
   <div class="mt-7 flex flex-col gap-2.5">
-    <button class="btn btn-primary btn-xl" onclick={onEnable} disabled={busy}>
-      {busy ? $t`Setting up…` : $t`Allow`}
+    <button
+      class="btn btn-primary btn-xl"
+      onclick={handleEnable}
+      disabled={busy || isHeld}
+    >
+      {#if isHeld && pressed === "enable"}
+        <ProgressRing />
+      {/if}
+      <span>{busy ? $t`Setting up…` : $t`Allow`}</span>
     </button>
-    <button class="btn btn-tertiary btn-xl" onclick={onSkip} disabled={busy}>
-      {$t`Not now`}
+    <button
+      class="btn btn-tertiary btn-xl"
+      onclick={handleSkip}
+      disabled={busy || isHeld}
+    >
+      {#if isHeld && pressed === "skip"}
+        <ProgressRing />
+      {/if}
+      <span>{$t`Not now`}</span>
     </button>
   </div>
 </div>
