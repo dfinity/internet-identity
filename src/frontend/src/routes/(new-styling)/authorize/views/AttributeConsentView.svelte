@@ -3,6 +3,7 @@
   import type {
     AttributeConsent,
     AttributeConsentContext,
+    AvailableAttribute,
   } from "$lib/stores/attributeConsent.store";
   import { SvelteMap } from "svelte/reactivity";
   import {
@@ -171,24 +172,28 @@
     ...groups.filter((g) => !isUnscopedGroup(g)),
   ];
 
+  const isPreviouslyShared = (attribute: AvailableAttribute): boolean =>
+    attribute.previousChoice !== undefined &&
+    "Shared" in attribute.previousChoice;
+
+  const isPreviouslyDeclined = (attribute: AvailableAttribute): boolean =>
+    attribute.previousChoice !== undefined &&
+    "Declined" in attribute.previousChoice;
+
   // Starts from what the user chose for this account before: the option they
   // shared, unticked where they declined it, and ticked on the first option
-  // where they never chose.
+  // where they never chose or the value they shared is gone.
   const initialSelection = (
     group: MergedGroup,
   ): { checked: boolean; selectedIndex: number } => {
     const sharedIndex = group.options.findIndex(
       (option) =>
-        option.originals.some(
-          (original) => original.previouslyShared === true,
-        ) &&
-        option.originals.every(
-          (original) => original.previouslyShared !== false,
-        ),
+        option.originals.some(isPreviouslyShared) &&
+        !option.originals.some(isPreviouslyDeclined),
     );
     if (sharedIndex >= 0) return { checked: true, selectedIndex: sharedIndex };
     const isDeclined = group.options.some((option) =>
-      option.originals.some((original) => original.previouslyShared === false),
+      option.originals.some(isPreviouslyDeclined),
     );
     return { checked: !isDeclined, selectedIndex: 0 };
   };

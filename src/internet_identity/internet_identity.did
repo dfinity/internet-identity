@@ -1809,7 +1809,8 @@ type PrepareIcrc3AttributeRequest = record {
     nonce : blob;
 
     // Attribute keys the app asked for, as it asked for them, that the user chose not to
-    // share. II remembers them as declined for this account. Whoever the caller, II also
+    // share. II remembers them as declined for this account. This method certifies
+    // attributes for sharing with the app at `origin`, so whoever the caller, II also
     // remembers every attribute certified here as shared for this account, under the key
     // as the app asked for it: the attribute name where `omit_scope` is true, `key`
     // otherwise. A declined key whose scope the identity holds no linked account for is
@@ -1888,19 +1889,25 @@ type ListAvailableAttributesRequest = record {
     account_number : opt AccountNumber;
 };
 
+// What the user chose for an attribute earlier, for one account at an app.
+type PreviousAttributeChoice = variant {
+    // The user chose to share this value and II certified it for the app. Says nothing
+    // about whether the app received it.
+    Shared;
+    // The user chose not to share the attribute.
+    Declined;
+};
+
 // What II knows about this attribute for the account given in the request. Absent
-// where the account made no earlier choice for the row's key or its unscoped attribute
-// name.
+// where both fields would be.
 type AttributeMetadata = record {
-    // The earlier choice for the row's key. true: this value was shared with the
-    // account. false: the user declined the key, or shared another value for it.
-    // Absent: no earlier choice.
-    previously_shared : opt bool;
-    // The earlier choice for the row's unscoped attribute name (`email` for
+    // The earlier choice for the row's key, however long ago it was made. Absent where
+    // the user made none, or shared another value for the key.
+    previous_choice : opt PreviousAttributeChoice;
+    // The same for the row's unscoped attribute name (`email` for
     // `openid:https://accounts.google.com:email`), which the app asks for to get the
-    // row without its scope. true, false and absent as for `previously_shared`, which
-    // it equals for an unscoped key.
-    previously_shared_unscoped : opt bool;
+    // row without its scope. Equals `previous_choice` for an unscoped key.
+    previous_choice_unscoped : opt PreviousAttributeChoice;
 };
 
 type ListAvailableAttributesResponse = vec record { text; blob; opt AttributeMetadata };

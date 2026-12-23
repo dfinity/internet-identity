@@ -10,7 +10,7 @@ use canister_tests::api::internet_identity::api_v2;
 use canister_tests::framework::{principal_2, upgrade_ii_canister_with_arg, II_WASM};
 use internet_identity_interface::internet_identity::types::attributes::{
     AttributeMetadata, AttributeSpec, ListAvailableAttributesError, ListAvailableAttributesRequest,
-    PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest,
+    PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest, PreviousAttributeChoice,
 };
 use internet_identity_interface::internet_identity::types::email_challenge::EmailChallengeStatus;
 use internet_identity_interface::internet_identity::types::{
@@ -24,20 +24,22 @@ const ORIGIN: &str = "https://some-dapp.com";
 const OTHER_ORIGIN: &str = "https://other-dapp.com";
 const GOOGLE_EMAIL: &str = "openid:https://accounts.google.com:email";
 const GOOGLE_NAME: &str = "openid:https://accounts.google.com:name";
+/// An address on the domain whose DNS records the verification flow mocks.
+const WORK_EMAIL: &str = "bob.work@test.example.com";
 
 /// The Google email row's metadata once `email` was shared with its value.
 fn shared_unscoped() -> Option<AttributeMetadata> {
     Some(AttributeMetadata {
-        previously_shared: None,
-        previously_shared_unscoped: Some(true),
+        previous_choice: None,
+        previous_choice_unscoped: Some(PreviousAttributeChoice::Shared),
     })
 }
 
 /// The Google name row's metadata once its key was declined.
 fn declined() -> Option<AttributeMetadata> {
     Some(AttributeMetadata {
-        previously_shared: Some(false),
-        previously_shared_unscoped: None,
+        previous_choice: Some(PreviousAttributeChoice::Declined),
+        previous_choice_unscoped: None,
     })
 }
 
@@ -97,6 +99,33 @@ fn email_and_name_metadata(
             .clone()
     };
     Ok((metadata_of(GOOGLE_EMAIL), metadata_of(GOOGLE_NAME)))
+}
+
+/// Turns verified emails on and verifies [`WORK_EMAIL`] for `identity_number`.
+fn verify_work_email(
+    env: &PocketIc,
+    canister_id: Principal,
+    sender: Principal,
+    identity_number: AnchorNumber,
+) {
+    upgrade_ii_canister_with_arg(
+        env,
+        canister_id,
+        II_WASM.clone(),
+        Some(InternetIdentityInit {
+            doh_config: Some(Some(DohConfig {
+                reserved_domains: Some(vec![TEST_DOMAIN.into()]),
+                max_cache_age_secs: Some(3600),
+            })),
+            related_origins: Some(vec!["https://id.ai".into()]),
+            ..Default::default()
+        }),
+    )
+    .expect("upgrade enabling verified emails failed");
+    assert_eq!(
+        run_verified_doh_flow(env, canister_id, sender, identity_number, WORK_EMAIL),
+        EmailChallengeStatus::RegistrationSucceeded
+    );
 }
 
 #[test]
@@ -284,7 +313,7 @@ fn should_refuse_an_account_number_without_an_origin() {
 }
 
 #[test]
-fn should_forget_choices_older_than_30_days() {
+fn should_report_choices_made_more_than_a_year_ago() {
     let (env, canister_id, principal, identity_number) = setup_icrc3_test_env();
     share_email(
         &env,
@@ -296,9 +325,12 @@ fn should_forget_choices_older_than_30_days() {
     )
     .expect("sharing refused");
 
-    env.advance_time(Duration::from_secs(29 * 24 * 60 * 60));
+    env.advance_time(Duration::from_secs(400 * 24 * 60 * 60));
     share_email(&env, canister_id, principal, identity_number, None, vec![])
         .expect("sharing refused");
+    env.advance_time(Duration::from_secs(400 * 24 * 60 * 60));
+    env.tick();
+
     assert_eq!(
         email_and_name_metadata(
             &env,
@@ -309,34 +341,6 @@ fn should_forget_choices_older_than_30_days() {
             None
         ),
         Ok((shared_unscoped(), declined()))
-    );
-
-    env.advance_time(Duration::from_secs(2 * 24 * 60 * 60));
-    env.tick();
-    assert_eq!(
-        email_and_name_metadata(
-            &env,
-            canister_id,
-            principal,
-            identity_number,
-            Some(ORIGIN),
-            None
-        ),
-        Ok((shared_unscoped(), None))
-    );
-
-    share_email(&env, canister_id, principal, identity_number, None, vec![])
-        .expect("sharing refused");
-    assert_eq!(
-        email_and_name_metadata(
-            &env,
-            canister_id,
-            principal,
-            identity_number,
-            Some(ORIGIN),
-            None
-        ),
-        Ok((shared_unscoped(), None))
     );
 }
 
@@ -380,25 +384,7 @@ fn should_clear_choices_when_the_app_is_forgotten() {
 fn should_keep_scoped_and_unscoped_choices_apart() {
     let (env, canister_id, principal, identity_number, personal_email, _) =
         setup_icrc3_test_env_with_fake_openid();
-    let work_email = "bob.work@test.example.com";
-    upgrade_ii_canister_with_arg(
-        &env,
-        canister_id,
-        II_WASM.clone(),
-        Some(InternetIdentityInit {
-            doh_config: Some(Some(DohConfig {
-                reserved_domains: Some(vec![TEST_DOMAIN.into()]),
-                max_cache_age_secs: Some(3600),
-            })),
-            related_origins: Some(vec!["https://id.ai".into()]),
-            ..Default::default()
-        }),
-    )
-    .expect("upgrade enabling verified emails failed");
-    assert_eq!(
-        run_verified_doh_flow(&env, canister_id, principal, identity_number, work_email),
-        EmailChallengeStatus::RegistrationSucceeded
-    );
+    verify_work_email(&env, canister_id, principal, identity_number);
 
     let request = PrepareIcrc3AttributeRequest {
         identity_number,
@@ -413,7 +399,7 @@ fn should_keep_scoped_and_unscoped_choices_apart() {
             },
             AttributeSpec {
                 key: "email".to_string(),
-                value: Some(work_email.as_bytes().to_vec()),
+                value: Some(WORK_EMAIL.as_bytes().to_vec()),
                 omit_scope: true,
             },
         ],
@@ -443,7 +429,7 @@ fn should_keep_scoped_and_unscoped_choices_apart() {
             })
             .collect();
 
-    // A bare key is its own unscoped attribute name, so both flags read the same choice.
+    // A bare key is its own unscoped attribute name, so both fields read the same choice.
     assert_eq!(
         email_rows,
         vec![
@@ -451,19 +437,78 @@ fn should_keep_scoped_and_unscoped_choices_apart() {
                 GOOGLE_EMAIL.to_string(),
                 personal_email,
                 Some(AttributeMetadata {
-                    previously_shared: Some(true),
-                    previously_shared_unscoped: Some(false),
+                    previous_choice: Some(PreviousAttributeChoice::Shared),
+                    previous_choice_unscoped: None,
                 }),
             ),
             (
                 "email".to_string(),
-                work_email.to_string(),
+                WORK_EMAIL.to_string(),
                 Some(AttributeMetadata {
-                    previously_shared: Some(true),
-                    previously_shared_unscoped: Some(true),
+                    previous_choice: Some(PreviousAttributeChoice::Shared),
+                    previous_choice_unscoped: Some(PreviousAttributeChoice::Shared),
                 }),
             ),
-            ("verified_email".to_string(), work_email.to_string(), None),
+            ("verified_email".to_string(), WORK_EMAIL.to_string(), None),
         ]
+    );
+}
+
+#[test]
+fn should_report_no_choice_for_other_values_once_the_shared_one_is_removed() {
+    let (env, canister_id, principal, identity_number, _, _) =
+        setup_icrc3_test_env_with_fake_openid();
+    verify_work_email(&env, canister_id, principal, identity_number);
+    let request = PrepareIcrc3AttributeRequest {
+        identity_number,
+        origin: ORIGIN.to_string(),
+        unmapped_origin: None,
+        account_number: None,
+        attributes: vec![AttributeSpec {
+            key: "email".to_string(),
+            value: Some(WORK_EMAIL.as_bytes().to_vec()),
+            omit_scope: true,
+        }],
+        nonce: vec![0u8; 32],
+        declined_attributes: None,
+    };
+    api::prepare_icrc3_attributes(&env, canister_id, principal, request)
+        .expect("prepare_icrc3_attributes call failed")
+        .expect("sharing refused");
+    let list_email_metadata = || -> Vec<(String, Option<AttributeMetadata>)> {
+        let request = ListAvailableAttributesRequest {
+            identity_number,
+            attributes: None,
+            include_private_relay_emails: None,
+            origin: Some(ORIGIN.to_string()),
+            account_number: None,
+        };
+        api::list_available_attributes(&env, canister_id, principal, request)
+            .expect("list_available_attributes call failed")
+            .expect("listing refused")
+            .into_iter()
+            .filter(|(key, _, _)| key == GOOGLE_EMAIL || key == "email")
+            .map(|(key, _, metadata)| (key, metadata))
+            .collect()
+    };
+    let shared_metadata = AttributeMetadata {
+        previous_choice: Some(PreviousAttributeChoice::Shared),
+        previous_choice_unscoped: Some(PreviousAttributeChoice::Shared),
+    };
+    assert_eq!(
+        list_email_metadata(),
+        vec![
+            (GOOGLE_EMAIL.to_string(), None),
+            ("email".to_string(), Some(shared_metadata)),
+        ]
+    );
+
+    api::verified_email_remove(&env, canister_id, principal, identity_number, WORK_EMAIL)
+        .expect("verified_email_remove call failed")
+        .expect("removal refused");
+
+    assert_eq!(
+        list_email_metadata(),
+        vec![(GOOGLE_EMAIL.to_string(), None)]
     );
 }

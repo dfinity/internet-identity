@@ -22,7 +22,7 @@ const option = (
   displayValue: value,
   rawValue: bytes(value),
   omitScope,
-  previouslyShared: undefined,
+  previousChoice: undefined,
 });
 
 /**

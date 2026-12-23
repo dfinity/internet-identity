@@ -1050,9 +1050,13 @@ export const idlFactory = ({ IDL }) => {
     'identity_number' : IdentityNumber,
     'include_private_relay_emails' : IDL.Opt(IDL.Bool),
   });
+  const PreviousAttributeChoice = IDL.Variant({
+    'Shared' : IDL.Null,
+    'Declined' : IDL.Null,
+  });
   const AttributeMetadata = IDL.Record({
-    'previously_shared_unscoped' : IDL.Opt(IDL.Bool),
-    'previously_shared' : IDL.Opt(IDL.Bool),
+    'previous_choice' : IDL.Opt(PreviousAttributeChoice),
+    'previous_choice_unscoped' : IDL.Opt(PreviousAttributeChoice),
   });
   const ListAvailableAttributesResponse = IDL.Vec(
     IDL.Tuple(IDL.Text, IDL.Vec(IDL.Nat8), IDL.Opt(AttributeMetadata))

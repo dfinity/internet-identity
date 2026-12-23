@@ -97,9 +97,9 @@ const resolveKey = (
       displayValue: decoder.decode(rawValue),
       rawValue,
       omitScope,
-      previouslyShared: omitScope
-        ? metadata[0]?.previously_shared_unscoped[0]
-        : metadata[0]?.previously_shared[0],
+      previousChoice: omitScope
+        ? metadata[0]?.previous_choice_unscoped[0]
+        : metadata[0]?.previous_choice[0],
     };
   };
 

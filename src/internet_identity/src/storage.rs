@@ -2883,8 +2883,9 @@ impl<M: Memory + Clone> Storage<M> {
 
     /// Drops from `config`, which `anchor_number` stores at `origin`, the attribute choices of
     /// every account the account reference list `references` does not hold, so a choice never
-    /// outlives its account, and returns what is left. `records` are the account records the same write stores: an
-    /// account named by it derives its principal from its record before that is stored.
+    /// outlives its account, and returns what is left. `records` are the account records the
+    /// same write stores: an account named by it derives its principal from its record before
+    /// that is stored.
     fn drop_attribute_decisions_of_unlisted_accounts(
         &self,
         anchor_number: AnchorNumber,

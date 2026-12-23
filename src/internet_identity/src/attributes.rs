@@ -427,8 +427,9 @@ impl Anchor {
     /// - Computes the certified key: if `omit_scope` is true, uses just the attribute name
     ///   (e.g., `"email"`); otherwise uses the full key (e.g., `"openid:https://...:email"`).
     ///
-    /// Before signing, remembers for `account` at `origin` the certified values as shared
-    /// and `declined_attributes`, keys the app asked for that the user did not share, as
+    /// Certifies the attributes for sharing with the app at `origin`, so before signing it
+    /// remembers for `account` there the certified values as shared and
+    /// `declined_attributes`, keys the app asked for that the user did not share, as
     /// declined, at `issued_at_timestamp_ns`. A declined key with a scope the identity holds
     /// no linked account for is a `ValidationError`; failing to remember is an
     /// `InternalCanisterError`, and nothing is signed then.
@@ -629,7 +630,7 @@ impl Anchor {
         let seed = account.calculate_seed();
         let account_principal = delegation::canister_sig_principal(ic_cdk::id(), seed.to_vec());
         if let Err(err) = attribute_decisions::record_attribute_decisions(
-            self,
+            self.anchor_number(),
             &decisions_origin,
             account_principal,
             shared_values,

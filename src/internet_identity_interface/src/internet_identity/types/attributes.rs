@@ -651,9 +651,9 @@ pub struct PrepareIcrc3AttributeRequest {
     pub attributes: Vec<AttributeSpec>,
     pub nonce: Vec<u8>,
     /// Keys the app asked for, as it asked for them, that the user chose not to share,
-    /// remembered as declined for the account. Every attribute certified by the same call
-    /// is remembered as shared for the account under the key as the app asked for it,
-    /// whoever the caller.
+    /// remembered as declined for the account. The call certifies attributes for sharing
+    /// with the app at `origin`, so every attribute it certifies is remembered as shared
+    /// for the account under the key as the app asked for it, whoever the caller.
     pub declined_attributes: Option<Vec<String>>,
 }
 
@@ -903,17 +903,26 @@ pub struct ValidatedListAvailableAttributesRequest {
 /// The available attributes as `(key, value, metadata)` rows.
 pub type ListAvailableAttributesResponse = Vec<(String, Vec<u8>, Option<AttributeMetadata>)>;
 
+/// What the user chose for a listed attribute earlier, for one account at an app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
+pub enum PreviousAttributeChoice {
+    /// The user chose to share this value and it was certified for the app, which does not
+    /// say that the app received it.
+    Shared,
+    /// The user chose not to share the attribute.
+    Declined,
+}
+
 /// What II knows about one listed attribute for the account a listing names.
 #[derive(Clone, Debug, PartialEq, Eq, CandidType, Serialize, Deserialize)]
 pub struct AttributeMetadata {
-    /// The choice for this row's key: `Some(true)` where this value was shared with the
-    /// account, `Some(false)` where the user declined the key or shared another value for
-    /// it, `None` where the user made no choice for it.
-    pub previously_shared: Option<bool>,
+    /// The choice for this row's key, `None` where the user made none or shared another
+    /// value for it.
+    pub previous_choice: Option<PreviousAttributeChoice>,
     /// The choice for this row's unscoped attribute name (`email` for
     /// `openid:https://accounts.google.com:email`), which the app asks for to get the row
-    /// without its scope, with the same meaning as `previously_shared`.
-    pub previously_shared_unscoped: Option<bool>,
+    /// without its scope, with the same meaning as `previous_choice`.
+    pub previous_choice_unscoped: Option<PreviousAttributeChoice>,
 }
 
 impl TryFrom<ListAvailableAttributesRequest> for ValidatedListAvailableAttributesRequest {

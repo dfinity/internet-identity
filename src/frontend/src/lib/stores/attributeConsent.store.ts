@@ -1,3 +1,4 @@
+import type { PreviousAttributeChoice } from "$lib/generated/internet_identity_types";
 import { derived, type Readable, writable } from "svelte/store";
 
 /** A single available attribute option resolved from the canister. */
@@ -7,10 +8,9 @@ export interface AvailableAttribute {
   rawValue: Uint8Array;
   omitScope: boolean;
   /** What the user chose before for the key the app asked for (the attribute name where
-   *  `omitScope`, else `key`): `true` where this value was shared with the account,
-   *  `false` where the user declined that key or shared another value for it,
-   *  `undefined` where they never chose. */
-  previouslyShared: boolean | undefined;
+   *  `omitScope`, else `key`). `undefined` where they made no choice for it, or shared
+   *  another value. */
+  previousChoice: PreviousAttributeChoice | undefined;
 }
 
 /** Groups available attributes by their unscoped name for UI rendering.

@@ -429,23 +429,20 @@ export interface ArchiveInfo {
 }
 /**
  * What II knows about this attribute for the account given in the request. Absent
- * where the account made no earlier choice for the row's key or its unscoped attribute
- * name.
+ * where both fields would be.
  */
 export interface AttributeMetadata {
   /**
-   * The earlier choice for the row's unscoped attribute name (`email` for
-   * `openid:https://accounts.google.com:email`), which the app asks for to get the
-   * row without its scope. true, false and absent as for `previously_shared`, which
-   * it equals for an unscoped key.
+   * The earlier choice for the row's key, however long ago it was made. Absent where
+   * the user made none, or shared another value for the key.
    */
-  'previously_shared_unscoped' : [] | [boolean],
+  'previous_choice' : [] | [PreviousAttributeChoice],
   /**
-   * The earlier choice for the row's key. true: this value was shared with the
-   * account. false: the user declined the key, or shared another value for it.
-   * Absent: no earlier choice.
+   * The same for the row's unscoped attribute name (`email` for
+   * `openid:https://accounts.google.com:email`), which the app asks for to get the
+   * row without its scope. Equals `previous_choice` for an unscoped key.
    */
-  'previously_shared' : [] | [boolean],
+  'previous_choice_unscoped' : [] | [PreviousAttributeChoice],
 }
 /**
  * A specification of an attribute to be certified.
@@ -2398,7 +2395,8 @@ export interface PrepareIcrc3AttributeRequest {
   'unmapped_origin' : [] | [FrontendHostname],
   /**
    * Attribute keys the app asked for, as it asked for them, that the user chose not to
-   * share. II remembers them as declined for this account. Whoever the caller, II also
+   * share. II remembers them as declined for this account. This method certifies
+   * attributes for sharing with the app at `origin`, so whoever the caller, II also
    * remembers every attribute certified here as shared for this account, under the key
    * as the app asked for it: the attribute name where `omit_scope` is true, `key`
    * otherwise. A declined key whose scope the identity holds no linked account for is
@@ -2559,6 +2557,22 @@ export interface PreparedIdAlias {
   'issuer_id_alias_jwt' : string,
   'canister_sig_pk_der' : PublicKey,
 }
+/**
+ * What the user chose for an attribute earlier, for one account at an app.
+ */
+export type PreviousAttributeChoice = {
+    /**
+     * The user chose to share this value and II certified it for the app. Says nothing
+     * about whether the app received it.
+     */
+    'Shared' : null
+  } |
+  {
+    /**
+     * The user chose not to share the attribute.
+     */
+    'Declined' : null
+  };
 export type ProbeNotificationAppError = {
     /**
      * This browser points at no app, so there is nothing to wake.

@@ -288,7 +288,12 @@ describe("resolveAttributeGroups", () => {
         [
           `openid:${GOOGLE_ISSUER}:email`,
           bytes("user@google.com"),
-          [{ previously_shared: [false], previously_shared_unscoped: [true] }],
+          [
+            {
+              previous_choice: [{ Declined: null }],
+              previous_choice_unscoped: [{ Shared: null }],
+            },
+          ],
         ],
       ];
 
@@ -302,14 +307,14 @@ describe("resolveAttributeGroups", () => {
         expect.objectContaining({
           key: `openid:${GOOGLE_ISSUER}:email`,
           omitScope: false,
-          previouslyShared: false,
+          previousChoice: { Declined: null },
         }),
       ]);
       expect(bareGroups[0].options).toEqual([
         expect.objectContaining({
           key: `openid:${GOOGLE_ISSUER}:email`,
           omitScope: true,
-          previouslyShared: true,
+          previousChoice: { Shared: null },
         }),
       ]);
     });
@@ -461,7 +466,7 @@ describe("ssoDomainsOf", () => {
       displayValue: key,
       rawValue: new Uint8Array(),
       omitScope: false,
-      previouslyShared: undefined,
+      previousChoice: undefined,
     })),
   });
 
@@ -499,7 +504,7 @@ describe("discoverSsoNames", () => {
       displayValue: key,
       rawValue: new Uint8Array(),
       omitScope: false,
-      previouslyShared: undefined,
+      previousChoice: undefined,
     })),
   });
 
