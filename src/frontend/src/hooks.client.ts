@@ -51,6 +51,10 @@ const overrideFeatureFlags = () => {
 };
 
 export const init: ClientInit = async () => {
+  // TEMPORARY, added 2026-12-23: wipes the emails an earlier version kept here in plain
+  // text. Before the redirect below, since related origins kept their own. Remove once
+  // this is older than 6 months.
+  localStorage.removeItem("ii-last-shared-emails");
   await initGlobals();
   // Redirect related origins to the primary origin here, before any component
   // mounts, so it happens before the authorize layout establishes the ICRC-29
@@ -74,9 +78,6 @@ export const init: ClientInit = async () => {
   // Initialize them after globals so canister config can be used for defaults
   Object.values(featureFlags).forEach((flag) => flag.initialize());
   overrideFeatureFlags();
-  // TEMPORARY, added 2026-12-23: wipes the emails an earlier version kept here in plain
-  // text. Remove once this is older than 6 months.
-  localStorage.removeItem("ii-last-shared-emails");
   await Promise.all([
     localeStore.init(),
     sessionStore.init({ canisterId, agentOptions }),
