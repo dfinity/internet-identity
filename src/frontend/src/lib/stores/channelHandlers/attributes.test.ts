@@ -475,6 +475,10 @@ describe("isKnownAttributeKey", () => {
     "verified_email",
     `openid:${GOOGLE_ISSUER}:email`,
     `sso:${SSO_DOMAIN}:name`,
+    "openid:http://localhost:11105:email",
+    "sso:localhost:11107:email",
+    `openid:https://${"a".repeat(1016)}:email`,
+    `sso:${"a".repeat(253)}:email`,
   ])("knows %s", (key) => {
     expect(isKnownAttributeKey(key)).toBe(true);
   });
@@ -485,6 +489,16 @@ describe("isKnownAttributeKey", () => {
     "custom:email",
     "openid:email",
     ":email",
+    "openid::email",
+    "openid:accounts.google.com:email",
+    "openid:http://accounts.google.com:email",
+    `openid:${GOOGLE_ISSUER}?tenant=a:email`,
+    `openid:${GOOGLE_ISSUER}#a:email`,
+    `openid:https://${"a".repeat(1017)}:email`,
+    "sso::email",
+    "sso:dfinity org:email",
+    `sso:${"a".repeat(254)}:email`,
+    `sso:${"é".repeat(127)}:email`,
   ])("does not know %s", (key) => {
     expect(isKnownAttributeKey(key)).toBe(false);
   });

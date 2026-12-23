@@ -60,18 +60,48 @@ export const extractScope = (key: string): string | undefined => {
  *  `src/internet_identity_interface/src/internet_identity/types/attributes.rs`. */
 const KNOWN_ATTRIBUTE_NAMES = ["email", "name", "verified_email"];
 
-/** What the scopes the canister knows start with, mirroring `AttributeScope` in the same
- *  file. */
-const KNOWN_SCOPE_PREFIXES = ["openid:", "sso:"];
+/** What an OpenID issuer in a scope starts with, mirroring
+ *  `validate_openid_credential_issuer_identifier` in the same file. */
+const OPENID_ISSUER_PREFIXES = ["https://", "http://localhost:"];
 
-/** Whether the canister knows the name and the kind of scope of `key`. It refuses a whole
- *  request over one key it does not know. */
+/** Longest OpenID issuer in a scope, mirroring `OPENID_ISSUER_MAX_BYTES` in the same
+ *  file. */
+const MAX_OPENID_ISSUER_BYTES = 1024;
+
+/** Longest SSO domain in a scope, mirroring `SSO_DOMAIN_MAX_BYTES` in the same file. */
+const MAX_SSO_DOMAIN_BYTES = 253;
+
+const byteLengthOf = (text: string): number =>
+  new TextEncoder().encode(text).length;
+
+const isValidOpenIdIssuer = (issuer: string): boolean =>
+  OPENID_ISSUER_PREFIXES.some((prefix) => issuer.startsWith(prefix)) &&
+  !/[?#]/.test(issuer) &&
+  byteLengthOf(issuer) <= MAX_OPENID_ISSUER_BYTES;
+
+const isValidSsoDomain = (domain: string): boolean =>
+  domain.length > 0 &&
+  !/\p{White_Space}/u.test(domain) &&
+  byteLengthOf(domain) <= MAX_SSO_DOMAIN_BYTES;
+
+/** Whether the canister accepts `scope`, mirroring `AttributeScope` in the same file. */
+const isKnownScope = (scope: string): boolean => {
+  if (scope.startsWith("openid:")) {
+    return isValidOpenIdIssuer(scope.slice("openid:".length));
+  }
+  if (scope.startsWith("sso:")) {
+    return isValidSsoDomain(scope.slice("sso:".length));
+  }
+  return false;
+};
+
+/** Whether the canister accepts the name and the scope of `key`. It refuses a whole
+ *  request over one key it does not accept. */
 export const isKnownAttributeKey = (key: string): boolean => {
   const scope = extractScope(key);
   return (
     KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)) &&
-    (scope === undefined ||
-      KNOWN_SCOPE_PREFIXES.some((prefix) => scope.startsWith(prefix)))
+    (scope === undefined || isKnownScope(scope))
   );
 };
 
