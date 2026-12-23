@@ -357,6 +357,13 @@ const LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_ID: MemoryId =
 /// the canister.
 pub const MAX_ANCHOR_ACCOUNTS: u64 = 500;
 
+/// Apps one ICP Alerts install may have switched off, counted over every identity it serves.
+///
+/// They are stored in the install's one record, which every notification it delivers reads,
+/// and any number of identities can point at that record. Far above what the identities on
+/// one phone switch off.
+const MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP: usize = 1_000;
+
 const BUCKET_SIZE_IN_PAGES: u16 = 128;
 const MAX_MANAGED_MEMORY_SIZE: u64 = 256 * GB;
 const MAX_MANAGED_WASM_PAGES: u64 = MAX_MANAGED_MEMORY_SIZE / WASM_PAGE_SIZE_IN_BYTES;
@@ -1709,7 +1716,8 @@ impl<M: Memory + Clone> Storage<M> {
 
     /// Whether `taken_routes`, each an account by its principal and a frontend by the hash of
     /// its origin, hold every account `anchor_number` used at the app numbered
-    /// `application_number`, on the app's own origin and on each frontend they name.
+    /// `application_number`, on the app's own origin and on each frontend the identity
+    /// subscribed an installed web app of, on whichever device.
     pub fn are_all_routes_taken(
         &self,
         anchor_number: AnchorNumber,
@@ -1720,9 +1728,18 @@ impl<M: Memory + Clone> Storage<M> {
             return false;
         };
         let mut frontend_origin_hashes = BTreeSet::from([OriginSha256::from_origin(&origin)]);
+        let subscription_slots = self
+            .anchor_application_config(anchor_number, application_number)
+            .map(|config| config.pwa_webpush_subscription_slots())
+            .unwrap_or_default();
+        frontend_origin_hashes.extend(
+            subscription_slots
+                .into_iter()
+                .map(|(_, frontend_origin_hash, _)| frontend_origin_hash),
+        );
+
         let mut taken_account_routes = BTreeSet::new();
         for (account_principal, frontend_origin_hash) in taken_routes {
-            frontend_origin_hashes.insert(*frontend_origin_hash);
             let account_key = self
                 .lookup_account_with_principal(*account_principal)
                 .filter(|account_key| account_key.anchor_number == anchor_number);
@@ -1749,9 +1766,9 @@ impl<M: Memory + Clone> Storage<M> {
     /// `anchor_number` on the install `app_id` names.
     ///
     /// Switching off is refused where no browser of the identity points at the install or
-    /// the identity does not allow the app to notify it, so what an install holds is
-    /// bounded by the apps its identities allow. Switching on what is not off changes
-    /// nothing.
+    /// the identity does not allow the app to notify it, and where the install already has
+    /// [`MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP`] others off. Switching on what is not
+    /// off changes nothing.
     pub fn set_notification_app_application_muted(
         &mut self,
         app_id: NotificationAppId,
@@ -1771,6 +1788,15 @@ impl<M: Memory + Clone> Storage<M> {
         self.anchor_application_config(anchor_number, application_number)
             .filter(AnchorApplicationConfig::notifications_allowed)
             .ok_or(StorageError::ApplicationConfigNotFound { anchor_number })?;
+
+        if app.is_application_muted(anchor_number, application_number) {
+            return Ok(());
+        }
+        let num_muted_applications: usize =
+            app.muted_applications.values().map(BTreeSet::len).sum();
+        if num_muted_applications >= MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP {
+            return Err(StorageError::MutedApplicationLimitReached { app_id });
+        }
 
         app.muted_applications
             .entry(anchor_number)
@@ -5868,6 +5894,10 @@ pub enum StorageError {
     AccountLimitReached {
         anchor_number: AnchorNumber,
     },
+    /// The ICP Alerts install has as many apps switched off as it may.
+    MutedApplicationLimitReached {
+        app_id: NotificationAppId,
+    },
     /// The browser presenting itself could not be resolved to a registry entry.
     Browser(BrowserError),
     /// No application config to write: the identity has never signed in at the origin, so
@@ -6010,6 +6040,10 @@ impl fmt::Display for StorageError {
                 f,
                 "attempted to store an entry of size {space_required} \
                  which is larger then the max allowed entry size {space_available}"
+            ),
+            Self::MutedApplicationLimitReached { app_id } => write!(
+                f,
+                "notification app {app_id} already has as many apps switched off as it may"
             ),
             Self::AccountLimitReached { anchor_number } => write!(
                 f,
