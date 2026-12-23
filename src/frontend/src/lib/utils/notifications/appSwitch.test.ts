@@ -37,9 +37,19 @@ describe("isSwitchedOffIn", () => {
     );
   });
 
-  it("is false where only another app is switched off", () => {
+  it("is false where the app's own Home Screen app notifies instead", () => {
+    expect(isSwitchedOffIn(listing({ delivery: "own-app" }), ORIGIN)).toBe(
+      false,
+    );
+  });
+
+  it("is true for an app that is not listed", () => {
     expect(
-      isSwitchedOffIn(listing({ origin: "https://other.example" }), ORIGIN),
-    ).toBe(false);
+      isSwitchedOffIn(
+        listing({ origin: "https://other.example", isMuted: false }),
+        ORIGIN,
+      ),
+    ).toBe(true);
+    expect(isSwitchedOffIn([], ORIGIN)).toBe(true);
   });
 });
