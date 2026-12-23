@@ -972,7 +972,7 @@ test.describe("Continue as a last-used SSO identity", () => {
     const secondAuth = await secondAuthPromise;
 
     // The first authorize recorded a choice for both keys, so without unticking
-    // "Share same as before" the app would get them without the consent screen.
+    // "Share same details as before" the app would get them without the consent screen.
     await new AuthorizePage(secondAuth).uncheckShareAsBefore();
 
     // Continue re-runs the SSO ceremony; the first sign-in's IdP session is

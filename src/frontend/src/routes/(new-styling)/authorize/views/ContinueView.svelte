@@ -720,40 +720,37 @@
         </Tooltip>
       </div>
       <span class="text-text-tertiary mb-2 text-sm font-medium">
-        {$t`Session`}
-      </span>
-      <!-- How long the sign-in lasts before the user must sign in again,
-             capped at the duration the app requested (see `ceilingSeconds`). -->
-      <div
-        class="border-border-secondary bg-bg-primary flex h-13 flex-row items-center gap-3 rounded-xl border ps-4 pe-1.5"
-      >
-        <span class="text-text-secondary flex-1 text-sm">
-          {$t`Stay signed in for`}
-        </span>
-        <SessionDurationSelect
-          maxSeconds={ceilingSeconds}
-          bind:value={selectedTtlSeconds}
-          disabled={isBusy}
-          variant="tertiary"
-        />
-      </div>
-      <span class="text-text-tertiary mt-5 mb-2 text-sm font-medium">
-        {$t`Details`}
+        {$t`Options`}
       </span>
       <div
-        class="border-border-secondary bg-bg-primary flex h-13 flex-row items-center gap-3 rounded-xl border ps-4 pe-4"
+        class="border-border-secondary bg-bg-primary divide-border-tertiary flex flex-col divide-y rounded-xl border"
       >
-        <label
-          for="{id}-share-as-before"
-          class="text-text-secondary flex-1 cursor-pointer text-sm"
-        >
-          {$t`Share same as before`}
-        </label>
-        <Checkbox
-          id="{id}-share-as-before"
-          bind:checked={shouldShareAsBefore}
-          disabled={isAuthenticatingDefault}
-        />
+        <!-- How long the sign-in lasts before the user must sign in again,
+               capped at the duration the app requested (see `ceilingSeconds`). -->
+        <div class="flex h-13 flex-row items-center gap-3 ps-4 pe-1.5">
+          <span class="text-text-secondary flex-1 text-sm">
+            {$t`Stay signed in for`}
+          </span>
+          <SessionDurationSelect
+            maxSeconds={ceilingSeconds}
+            bind:value={selectedTtlSeconds}
+            disabled={isBusy}
+            variant="tertiary"
+          />
+        </div>
+        <div class="flex h-13 flex-row items-center gap-3 px-4">
+          <label
+            for="{id}-share-as-before"
+            class="text-text-secondary flex-1 cursor-pointer text-sm"
+          >
+            {$t`Share same details as before`}
+          </label>
+          <Checkbox
+            id="{id}-share-as-before"
+            bind:checked={shouldShareAsBefore}
+            disabled={isBusy}
+          />
+        </div>
       </div>
     </div>
   </div>
