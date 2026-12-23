@@ -110,6 +110,9 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   allow: (identityNumber: bigint, origin: string) => void;
   /** Whether {@link allow} was called for this app since the last time this was asked. */
   takeAllowed: (identityNumber: bigint, origin: string) => boolean;
+  /** Takes back every {@link allow} for the app at `origin`, whichever identity it is
+   *  from: the request it was for is answered. */
+  forgetAllowed: (origin: string) => void;
 } = {
   subscribe: declinesStore.subscribe,
   isDeclined: (identityNumber, origin) =>
@@ -150,4 +153,11 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   },
   takeAllowed: (identityNumber, origin) =>
     allowedApps.delete(allowedAppKey(identityNumber, origin)),
+  forgetAllowed: (origin) => {
+    for (const appKey of allowedApps) {
+      if (appKey.endsWith(` ${origin}`)) {
+        allowedApps.delete(appKey);
+      }
+    }
+  },
 };

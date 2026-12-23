@@ -207,6 +207,7 @@ const answerConsent = async (
     if (granted === "yielded") {
       return "yielded";
     }
+    notificationDeclinesStore.forgetAllowed(effectiveOrigin);
 
     await channel.send({
       jsonrpc: "2.0",
@@ -310,11 +311,6 @@ const askUntilSettled = async (
     }
     if (resolution.screen === "skip") {
       releaseScreen();
-      // Answered without it, so it must not answer a later request.
-      notificationDeclinesStore.takeAllowed(
-        authenticated.identityNumber,
-        effectiveOrigin,
-      );
       if (resolution.granted) {
         notificationDeclinesStore.forget(
           authenticated.identityNumber,
