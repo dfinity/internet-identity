@@ -79,6 +79,14 @@ export const expectAppList = async (page: Page): Promise<void> => {
   });
 };
 
+/** What the page is told when the user returns to the app: iOS keeps it alive across a
+ *  close, and the document it was left on becomes visible again. */
+export const comeBackTo = async (page: Page): Promise<void> => {
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+};
+
 /** Switches the only app in the list, and waits until the canister has taken it. */
 export const switchTheListedApp = async (
   page: Page,

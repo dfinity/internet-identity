@@ -14,6 +14,7 @@ import {
 } from "../../fixtures/notifications";
 import {
   addToHomeScreen,
+  comeBackTo,
   askToNotify,
   reportShown,
   expectAppList,
@@ -551,6 +552,15 @@ test.describe("notifications on a Home Screen app", () => {
     await app.page.reload();
     await expectAppList(app.page);
     await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // Coming back to it without a connection leaves the list up.
+    await app.context.setOffline(true);
+    await comeBackTo(app.page);
+    await expect(app.page.getByText("Unknown error")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+    await app.context.setOffline(false);
 
     await someoneElseSends("while the app was off");
 

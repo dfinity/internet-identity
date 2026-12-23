@@ -166,11 +166,33 @@
   };
 
   let isOpeningApps = $state(false);
+  /** What is loading the list of apps or launching again behind it, while its answer is
+   *  on its way. */
+  let currentLoad: AbortController | undefined;
+  /** How many switches the canister has yet to answer. */
+  let numPendingSwitches = 0;
+  /** A switch was refused because an identity is no longer served here, and the list has
+   *  yet to be read again. */
+  let isRefreshOwed = false;
+
+  /** Drops the answer of the load under way, and returns the controller of the one that
+   *  takes its place. */
+  const supersedeLoad = (): AbortController => {
+    currentLoad?.abort();
+    currentLoad = new AbortController();
+    return currentLoad;
+  };
 
   const openApps = async (identityNumbers: bigint[]) => {
     isOpeningApps = true;
+    const controller = supersedeLoad();
     try {
-      screen = await listApps(identityNumbers);
+      const listed = await listApps(identityNumbers);
+      if (!controller.signal.aborted) {
+        // The setup ends where its apps are listed.
+        setupUnderway = false;
+        screen = listed;
+      }
     } catch (error) {
       handleError(error);
     } finally {
@@ -178,24 +200,23 @@
     }
   };
 
-  /** The launch a return to the app started, while its answer is on its way. */
-  let refreshing: AbortController | undefined;
-  /** How many switches the canister has yet to answer. */
-  let numPendingSwitches = 0;
-
   /** Launches again behind what is on screen. The answer is dropped where the user has
    *  switched an app since: it may have been read before that switch was stored. */
-  const refresh = async () => {
+  const refresh = async (): Promise<void> => {
     if (numPendingSwitches > 0) {
       return;
     }
-    refreshing?.abort();
-    const controller = new AbortController();
-    refreshing = controller;
+    isRefreshOwed = false;
+    const controller = supersedeLoad();
     const landed = await launch();
-    if (!controller.signal.aborted) {
-      screen = landed;
+    if (controller.signal.aborted) {
+      return;
     }
+    if (landed.kind === "failed" && screen.kind === "apps") {
+      handleError(new Error(landed.reason));
+      return;
+    }
+    screen = landed;
   };
 
   /** Shown at once and taken back where the canister did not take it. */
@@ -217,21 +238,22 @@
         };
       }
     };
-    refreshing?.abort();
+    currentLoad?.abort();
     show(isMuted);
     numPendingSwitches += 1;
-    let isServed = true;
     try {
-      isServed =
-        (await switchApp(identityNumber, origin, isMuted)) === "switched";
+      const outcome = await switchApp(identityNumber, origin, isMuted);
+      if (outcome === "not-served") {
+        show(!isMuted);
+        isRefreshOwed = true;
+      }
     } catch (error) {
       show(!isMuted);
       handleError(error);
     } finally {
       numPendingSwitches -= 1;
     }
-    if (!isServed) {
-      show(!isMuted);
+    if (isRefreshOwed) {
       await refresh();
     }
   };
@@ -299,7 +321,7 @@
     };
     document.addEventListener("visibilitychange", settleAgain);
     return () => {
-      refreshing?.abort();
+      currentLoad?.abort();
       document.removeEventListener("visibilitychange", settleAgain);
     };
   });
