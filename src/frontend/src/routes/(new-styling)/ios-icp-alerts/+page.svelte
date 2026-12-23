@@ -166,8 +166,7 @@
   };
 
   let isOpeningApps = $state(false);
-  /** What is loading the list of apps or launching again behind it, while its answer is
-   *  on its way. */
+  /** What is loading the next screen, while its answer is on its way. */
   let currentLoad: AbortController | undefined;
   /** How many switches the canister has yet to answer. */
   let numPendingSwitches = 0;
@@ -175,23 +174,34 @@
    *  yet to be read again. */
   let isRefreshOwed = false;
 
-  /** Drops the answer of the load under way, and returns the controller of the one that
-   *  takes its place. */
-  const supersedeLoad = (): AbortController => {
+  /**
+   * Shows what `loadScreen` loads, unless another load or a switch took over meanwhile: an
+   * older answer may have been read before that switch was stored. Answers whether it is
+   * shown. A failure leaves the list of apps up.
+   */
+  const load = async (loadScreen: () => Promise<Screen>): Promise<boolean> => {
     currentLoad?.abort();
-    currentLoad = new AbortController();
-    return currentLoad;
+    const controller = new AbortController();
+    currentLoad = controller;
+    const loaded = await loadScreen();
+    if (controller.signal.aborted) {
+      return false;
+    }
+    if (loaded.kind === "failed" && screen.kind === "apps") {
+      handleError(new Error(loaded.reason));
+      return false;
+    }
+    screen = loaded;
+    isRefreshOwed = false;
+    return true;
   };
 
   const openApps = async (identityNumbers: bigint[]) => {
     isOpeningApps = true;
-    const controller = supersedeLoad();
     try {
-      const listed = await listApps(identityNumbers);
-      if (!controller.signal.aborted) {
+      if (await load(() => listApps(identityNumbers))) {
         // The setup ends where its apps are listed.
         setupUnderway = false;
-        screen = listed;
       }
     } catch (error) {
       handleError(error);
@@ -200,23 +210,11 @@
     }
   };
 
-  /** Launches again behind what is on screen. The answer is dropped where the user has
-   *  switched an app since: it may have been read before that switch was stored. */
+  /** Launches again behind what is on screen. */
   const refresh = async (): Promise<void> => {
-    if (numPendingSwitches > 0) {
-      return;
+    if (numPendingSwitches === 0) {
+      await load(launch);
     }
-    isRefreshOwed = false;
-    const controller = supersedeLoad();
-    const landed = await launch();
-    if (controller.signal.aborted) {
-      return;
-    }
-    if (landed.kind === "failed" && screen.kind === "apps") {
-      handleError(new Error(landed.reason));
-      return;
-    }
-    screen = landed;
   };
 
   /** Shown at once and taken back where the canister did not take it. */
@@ -279,7 +277,7 @@
       ) {
         return;
       }
-      screen = await launch();
+      await load(launch);
       if (screen.kind === "install" && screen.staleKey === true) {
         // The steps are about to be followed on a fragment nothing is waiting for.
         void offerAFreshInstall();
@@ -296,7 +294,7 @@
   const retryLaunch = async () => {
     screen = { kind: "working" };
     beginWaiting();
-    screen = await launch();
+    await load(launch);
   };
 
   /** iOS keeps a Home Screen app's page alive across a close, so coming back to it runs
@@ -356,7 +354,7 @@
         break;
     }
     try {
-      screen = await settleWithTheApp(permission).catch(failed);
+      await load(() => settleWithTheApp(permission).catch(failed));
     } finally {
       asking = false;
     }
@@ -371,7 +369,7 @@
     }
     screen = { kind: "working" };
     beginWaiting();
-    screen = await settleFromSettings().catch(failed);
+    await load(() => settleFromSettings().catch(failed));
   };
 
   // Only while the tab is waiting for an app to register, and only for the identity whose
