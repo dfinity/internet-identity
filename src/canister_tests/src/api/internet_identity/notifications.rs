@@ -15,10 +15,11 @@ use internet_identity_interface::internet_identity::types::{
     FrontendHostname, GetNotificationAppStatusRequest, GetNotificationDelegationRequest,
     GetNotificationDelegationResponse, GetNotificationError, GetNotificationRequest,
     GetNotificationResponse, GetWebPushSubscriptionStatusRequest, LinkNotificationAppError,
-    LinkNotificationAppRequest, LinkNotificationAppResponse, NotificationAppAnchorsRequest,
-    NotificationAppStatus, NotificationConsentGrantedRequest, NotificationDelegationError,
-    NotificationGrantConsentError, NotificationGrantConsentRequest, NotificationId,
-    NotificationRevokeConsentError, NotificationRevokeConsentRequest,
+    LinkNotificationAppRequest, LinkNotificationAppResponse, ListNotificationAppApplicationsError,
+    ListNotificationAppApplicationsRequest, NotificationAppAnchorsRequest,
+    NotificationAppApplications, NotificationAppStatus, NotificationConsentGrantedRequest,
+    NotificationDelegationError, NotificationGrantConsentError, NotificationGrantConsentRequest,
+    NotificationId, NotificationRevokeConsentError, NotificationRevokeConsentRequest,
     PrepareNotificationAppLinkError, PrepareNotificationAppLinkRequest,
     PrepareNotificationDelegationRequest, PrepareNotificationDelegationResponse,
     PrepareWebPushSubscriptionResponse, PrepareWebPushSubscriptionResult,
@@ -515,6 +516,23 @@ pub fn disable_notification_app(
         RawEffectivePrincipal::None,
         sender,
         "disable_notification_app",
+        (request,),
+    )
+    .map(|(x,)| x)
+}
+
+pub fn list_notification_app_applications(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    sender: Principal,
+    request: ListNotificationAppApplicationsRequest,
+) -> Result<Result<NotificationAppApplications, ListNotificationAppApplicationsError>, RejectResponse>
+{
+    query_candid_as(
+        env,
+        canister_id,
+        sender,
+        "list_notification_app_applications",
         (request,),
     )
     .map(|(x,)| x)

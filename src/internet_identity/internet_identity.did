@@ -2148,6 +2148,54 @@ type SetNotificationAppApplicationMutedError = variant {
     InternalCanisterError : text;
 };
 
+// Asks which apps may notify this identity in one ICP Alerts install.
+type ListNotificationAppApplicationsRequest = record {
+    anchor_number : UserNumber;
+};
+
+type ListNotificationAppApplicationsError = variant {
+    // The caller signs with no key this identity is signed in from, nor with that of an ICP
+    // Alerts install one of its browsers points at.
+    InvalidBrowserKey;
+    // No signed-in browser of the identity has ICP Alerts delivering through that key.
+    NoNotificationApp;
+    InternalCanisterError : text;
+};
+
+type NotificationAppApplications = record {
+    // What tells this identity apart from the others the same install notifies.
+    identity_name : opt text;
+    identity_created_at : opt Timestamp;
+    // Every app this identity allows to notify it.
+    applications : vec NotificationAppApplication;
+};
+
+type NotificationAppApplication = record {
+    // As list_applications spells it.
+    origin : FrontendHostname;
+    // When the app last had a notification queued for one of the identity's browsers, or
+    // null where it never has.
+    last_notified : opt Timestamp;
+    // Whether set_notification_app_application_muted switched it off here.
+    muted : bool;
+    delivery : NotificationAppApplicationDelivery;
+    // The devices of the app's installed web apps that notify this identity and are not
+    // known to be on another device than this ICP Alerts install. One of them may be on
+    // the same device, which is then notified twice.
+    unlinked_installed_apps : vec BrowserDescription;
+};
+
+// What notifies this identity for an app on the device of the ICP Alerts install.
+type NotificationAppApplicationDelivery = variant {
+    // ICP Alerts, unless the app is switched off, for at least some of the identity's
+    // accounts at the app.
+    NotificationApp;
+    // The app's own installed web app, for all of them.
+    InstalledApp;
+    // Nothing: the app turned its installed web app's notifications off.
+    InstalledAppDisabled;
+};
+
 // Asks which identities a Home Screen app delivers for, named by the app's own record.
 type NotificationAppAnchorsRequest = record {
     app_id : NotificationAppId;
@@ -3286,6 +3334,7 @@ service : (opt InternetIdentityInit) -> {
 
     // Called by the browser that points at ICP Alerts, or by ICP Alerts itself.
     set_notification_app_application_muted : (SetNotificationAppApplicationMutedRequest) -> (variant { Ok; Err : SetNotificationAppApplicationMutedError });
+    list_notification_app_applications : (ListNotificationAppApplicationsRequest) -> (variant { Ok : NotificationAppApplications; Err : ListNotificationAppApplicationsError }) query;
 
     // Called by the browser that the installed web app's link names. Links the entry
     // that registered the key to the caller's: an app's notification skips the caller's
