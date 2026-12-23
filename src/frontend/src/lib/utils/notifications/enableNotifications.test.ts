@@ -10,6 +10,7 @@ vi.mock("./pushSubscription", () => ({
 vi.mock("./notificationState", () => ({
   notificationsNeedInstallHere: vi.fn(() => false),
 }));
+vi.mock("./appSwitch", () => ({ switchAppOn: vi.fn() }));
 vi.mock("./deviceApp", () => ({ claimDeviceApp: vi.fn() }));
 vi.mock("$lib/utils/notifications/appStatus", () => ({
   browserAppStatus: vi.fn(),
@@ -29,6 +30,7 @@ import {
   browserAppStatus,
   type BrowserAppStatus,
 } from "$lib/utils/notifications/appStatus";
+import { switchAppOn } from "./appSwitch";
 import { claimDeviceApp } from "./deviceApp";
 import { turnOnAndProve } from "./turnOnAndProve";
 import { browserKeyActor } from "./browserActor";
@@ -311,7 +313,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("writes nothing where the app already delivers for this identity", async () => {
+  it("only switches the dapp on in the app where the rest is on already", async () => {
     appStatus.mockResolvedValue(appInfo(true));
     const { actor, grant } = actorAnswering(ok);
 
@@ -325,6 +327,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
       }),
     ).resolves.toEqual({ status: "enabled" });
 
+    expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
     expect(switchOn).not.toHaveBeenCalled();
     expect(grant).not.toHaveBeenCalled();
   });

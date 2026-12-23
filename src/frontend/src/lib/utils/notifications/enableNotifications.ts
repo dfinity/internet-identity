@@ -12,6 +12,7 @@ import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import { throwCanisterError } from "$lib/utils/utils";
 import { requestNotificationPermission } from "./pushSubscription";
 import { ensureRegisteredDevice } from "./subscribeDevice";
+import { switchAppOn } from "./appSwitch";
 import { claimDeviceApp } from "./deviceApp";
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
 import { turnOnAndProve } from "./turnOnAndProve";
@@ -138,7 +139,10 @@ const turnOnInApp = async ({
         // itself, and the steps are what is left to offer where it does not.
         return { status: "install-required" };
       }
-      if (!consented) {
+      if (consented) {
+        // Allowed before, so the user may have switched it off in the app since.
+        await switchAppOn(identityNumber, origin);
+      } else {
         await grantConsent({ identityNumber, origin, actor });
       }
       return { status: "enabled" };

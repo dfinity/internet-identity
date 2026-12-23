@@ -18,6 +18,7 @@ vi.mock("$lib/utils/notifications/appStatus", () => ({
   browserAppStatus: vi.fn(),
 }));
 vi.mock("./deviceApp", () => ({ deviceHasDonorIdentity: vi.fn() }));
+vi.mock("./appSwitch", () => ({ isAppSwitchedOff: vi.fn() }));
 vi.mock("./alreadyInstalled", () => ({ saidAlreadyInstalled: vi.fn() }));
 
 import type { ActorSubclass } from "@icp-sdk/core/agent";
@@ -40,6 +41,7 @@ import { browserAppStatus } from "$lib/utils/notifications/appStatus";
 import type { NotificationAppInfo } from "$lib/generated/internet_identity_types";
 import { deviceHasDonorIdentity } from "./deviceApp";
 import { saidAlreadyInstalled } from "./alreadyInstalled";
+import { isAppSwitchedOff } from "./appSwitch";
 import { recordPermission } from "./notificationDiagnostics";
 
 const ORIGIN = "https://app.example";
@@ -590,6 +592,7 @@ describe("where a Home Screen app delivers", () => {
   const appStatus = vi.mocked(browserAppStatus);
   const donor = vi.mocked(deviceHasDonorIdentity);
   const saidSo = vi.mocked(saidAlreadyInstalled);
+  const switchedOff = vi.mocked(isAppSwitchedOff);
 
   const actorGranting = (granted: boolean) =>
     ({
@@ -626,6 +629,7 @@ describe("where a Home Screen app delivers", () => {
     } as never);
     donor.mockResolvedValue(false);
     saidSo.mockResolvedValue(false);
+    switchedOff.mockResolvedValue(false);
   });
 
   afterEach(() => {
@@ -723,6 +727,18 @@ describe("where a Home Screen app delivers", () => {
       });
     });
 
+    it("asks where the user switched this dapp off in the app", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+      switchedOff.mockResolvedValue(true);
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "enable",
+        consented: true,
+        installFirst: false,
+      });
+      expect(switchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+    });
+
     it("offers the install where the app holds no subscription", async () => {
       appStatus.mockResolvedValue({
         kind: "app",
@@ -779,6 +795,12 @@ describe("where a Home Screen app delivers", () => {
         kind: "app",
         app: app({ enabled: false }),
       });
+      await expect(granted(true)).resolves.toBe(false);
+    });
+
+    it("is not granted where the user switched this dapp off in the app", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+      switchedOff.mockResolvedValue(true);
       await expect(granted(true)).resolves.toBe(false);
     });
 
