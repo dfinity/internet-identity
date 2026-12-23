@@ -15,6 +15,7 @@ import type {
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
 import { deviceHasDonorIdentity } from "./deviceApp";
 import { saidAlreadyInstalled } from "./alreadyInstalled";
+import { isAppSwitchedOff } from "./appSwitch";
 import { currentDeviceSubscription, isPushSupported } from "./pushSubscription";
 import { recordPermission } from "./notificationDiagnostics";
 import { browserAndSystem } from "$lib/utils/describeBrowser";
@@ -48,7 +49,8 @@ export interface AppDeviceState {
   source: "app";
   /** The app holds a push subscription, which being opened and allowed there leaves behind. */
   subscribed: boolean;
-  /** This identity has the app switched on. */
+  /** This identity has the app switched on, and has not switched off in it the app that
+   *  asks. */
   enabled: boolean;
 }
 
@@ -172,6 +174,22 @@ const unreadBrowserState: BrowserDeviceState = {
   registered: false,
 };
 
+/** {@link asAppState} for the app at `origin`, which the user may have switched off in an
+ *  app that otherwise delivers. Only an app that holds consent can be switched off. */
+const readAppState = async (
+  identityNumber: bigint,
+  origin: string,
+  app: NotificationAppInfo,
+  consented: boolean,
+): Promise<AppDeviceState> => {
+  const state = asAppState(app);
+  if (!consented || !deliversHere(state)) {
+    return state;
+  }
+  const isSwitchedOff = await isAppSwitchedOff(identityNumber, origin);
+  return { ...state, enabled: !isSwitchedOff };
+};
+
 export type OptInScreen = "enable" | "skip";
 
 /** Nothing to ask, so the answer is already known, or the question and what answering
@@ -229,7 +247,7 @@ export const resolveOptIn = async ({
 
   // Asked first: where delivery is the app's, this browser's own permission and subscription are beside the point.
   if (notificationsNeedInstallHere()) {
-    return resolveAppOptIn(identityNumber, await consent);
+    return resolveAppOptIn(identityNumber, origin, await consent);
   }
 
   const [consented, browserState] = await Promise.all([consent, browser]);
@@ -252,6 +270,7 @@ export const resolveOptIn = async ({
  *  allow rather than install, because the press can point this entry at the app. */
 const resolveAppOptIn = async (
   identityNumber: bigint,
+  origin: string,
   consented: boolean,
 ): Promise<OptInResolution> => {
   const status = await browserAppStatus(identityNumber);
@@ -297,7 +316,12 @@ const resolveAppOptIn = async (
       return { screen: "enable", state, consented, installFirst: true };
     }
     case "app": {
-      const state = asAppState(status.app);
+      const state = await readAppState(
+        identityNumber,
+        origin,
+        status.app,
+        consented,
+      );
       const screen = resolveOptInScreen(state, consented);
       return screen === "skip"
         ? { screen, granted: consented && deliversHere(state), state }
@@ -340,7 +364,7 @@ export const readGranted = async ({
 
   // Asked the same way the resolution asks it, or an app told yes on one screen would be told no on the next.
   if (notificationsNeedInstallHere()) {
-    return readAppGranted(identityNumber, consent);
+    return readAppGranted(identityNumber, origin, consent);
   }
 
   const [consented, browserState] = await Promise.all([
@@ -359,6 +383,7 @@ export const readGranted = async ({
 /** Must agree with the resolution on every answer the canister can give about this device. */
 const readAppGranted = async (
   identityNumber: bigint,
+  origin: string,
   consent: Promise<boolean>,
 ): Promise<boolean> => {
   const [consented, status] = await Promise.all([
@@ -367,7 +392,12 @@ const readAppGranted = async (
   ]);
   switch (status.kind) {
     case "app":
-      return consented && deliversHere(asAppState(status.app));
+      return (
+        consented &&
+        deliversHere(
+          await readAppState(identityNumber, origin, status.app, consented),
+        )
+      );
     case "no-app":
       // The same word the resolution reads: an app told yes on the way in must not be told no on the way out.
       return consented && (await saidAlreadyInstalled(identityNumber));

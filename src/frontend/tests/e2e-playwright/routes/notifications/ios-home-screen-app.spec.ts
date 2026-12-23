@@ -593,6 +593,62 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
+  test("are offered again by an app switched off in the list, and come back on Allow @slow", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await testApp.expectMayNotify();
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    const authenticate = continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    );
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage.getByRole("button", { name: "Not now" }).click();
+    });
+    await testApp.expectMayNotNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage
+        .getByRole("button", { name: "Allow", exact: true })
+        .click();
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).toBeChecked();
+
+    await joinTheRoomAndLeave(page);
+    await expectDelivery(
+      app,
+      relay,
+      "allowed again",
+      "nothing arrived after the app was allowed again",
+    );
+
+    await app.delete();
+    await relay.close();
+  });
+
   test("offer the install from settings once the app has been deleted", async ({
     browser,
     context,
