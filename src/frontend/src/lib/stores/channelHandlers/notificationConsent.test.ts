@@ -152,6 +152,10 @@ beforeEach(async () => {
     consented: false,
     installFirst: false,
   });
+  vi.mocked(readBrowserPushState).mockResolvedValue({
+    supported: true,
+    permission: "default",
+  });
   vi.mocked(readGranted).mockResolvedValue(true);
   vi.mocked(turnOnNotifications).mockResolvedValue({ status: "enabled" });
   vi.mocked(turnsOnWithoutPress).mockReturnValue(true);
@@ -809,6 +813,87 @@ describe("handleNotificationConsentRequest", () => {
         expect(opened).toHaveBeenCalledTimes(numScreens);
         expect(sent).toHaveLength(1);
         expect(sent[0].result).toEqual({ granted: false });
+      },
+    );
+
+    it.each([
+      {
+        during: "what was allowed on the consent screen is read back",
+        arrange: (switchIdentity: () => void) => {
+          vi.mocked(readGranted).mockImplementationOnce(() => {
+            switchIdentity();
+            return Promise.resolve(true);
+          });
+        },
+        numScreens: 1,
+      },
+      {
+        during: "what was allowed on the Continue screen is read back",
+        arrange: (switchIdentity: () => void) => {
+          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          vi.mocked(readGranted).mockImplementationOnce(() => {
+            switchIdentity();
+            return Promise.resolve(true);
+          });
+        },
+        numScreens: 0,
+      },
+      {
+        during: "notifications are turned on without a screen",
+        arrange: (switchIdentity: () => void) => {
+          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          vi.mocked(turnOnNotifications).mockImplementationOnce(() => {
+            switchIdentity();
+            return Promise.resolve({ status: "enabled" });
+          });
+        },
+        numScreens: 0,
+      },
+    ])(
+      "answers from the browser as it is now for the identity switched to while $during",
+      async ({ arrange, numScreens }) => {
+        const { authenticationStore } =
+          await import("$lib/stores/authentication.store");
+        // This identity may notify already, on a browser the first identity subscribes.
+        notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
+        vi.mocked(resolveOptIn).mockImplementation(async ({ browser }) => {
+          const isSubscribed = (await browser)?.endpoint !== undefined;
+          return isSubscribed
+            ? {
+                screen: "skip",
+                granted: true,
+                state: { source: "installed-app" },
+              }
+            : {
+                screen: "enable",
+                state: { source: "installed-app" },
+                consented: false,
+                installFirst: false,
+              };
+        });
+        arrange(() => {
+          vi.mocked(readBrowserPushState).mockResolvedValue({
+            supported: true,
+            permission: "granted",
+            endpoint: "https://push.example.com/subscription",
+          });
+          (authenticationStore as unknown as Writable<unknown>).set({
+            identityNumber: BigInt(20_000),
+            actor: {},
+          });
+        });
+        const { opened, unsubscribe } = countScreens();
+
+        const { sent } = await run({ settle: numScreens > 0 });
+
+        unsubscribe();
+        expect(sent).toHaveLength(1);
+        expect(sent[0].result).toEqual({ granted: true });
+        expect(opened).toHaveBeenCalledTimes(numScreens);
+        expect(readBrowserPushState).toHaveBeenCalledTimes(2);
+        expect(resolveOptIn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ identityNumber: BigInt(20_000) }),
+        );
       },
     );
 
