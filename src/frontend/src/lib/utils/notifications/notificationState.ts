@@ -49,8 +49,9 @@ export interface AppDeviceState {
   source: "app";
   /** The app holds a push subscription, which being opened and allowed there leaves behind. */
   subscribed: boolean;
-  /** This identity has the app switched on, and has not switched off in it the app that
-   *  asks. */
+  /** This identity has the app switched on, and the app that asks isn't switched off in it.
+   *  An app whose own Home Screen app notifies, or may notify, on this device doesn't count
+   *  as switched off. */
   enabled: boolean;
 }
 
