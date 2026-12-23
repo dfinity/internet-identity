@@ -469,8 +469,9 @@ export interface AttributeSpec {
    * can certify is left out, except an unscoped `email` or `verified_email` key
    * the account did not decline.
    * If the account made no such choice, a new value for the attribute was added
-   * after it, or the identity holds no email for an unscoped email key the
-   * account did not decline, the call fails with `ConsentRequired`.
+   * after it, the value it shared is no longer one this sign-in can certify, or
+   * the identity holds no email for an unscoped email key the account did not
+   * decline, the call fails with `ConsentRequired`.
    */
   'value' : [] | [Uint8Array | number[]],
   /**
@@ -2394,9 +2395,10 @@ export type PrepareIcrc3AttributeError = { 'AuthorizationError' : Principal } |
   {
     /**
      * An attribute without a `value` has no choice by this account within the past
-     * 30 days, a new value for it was added since, or it is an unscoped email key
-     * the identity holds no email for and the account did not decline: ask the
-     * user. Nothing was certified.
+     * 30 days, a new value for it was added since, the value the account shared is
+     * no longer one this sign-in can certify, or it is an unscoped email key the
+     * identity holds no email for and the account did not decline: ask the user.
+     * Nothing was certified.
      */
     'ConsentRequired' : null
   } |
