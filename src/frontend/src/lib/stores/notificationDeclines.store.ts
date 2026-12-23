@@ -52,6 +52,23 @@ export const isDeclinedIn = (
   return declinedAtMillis !== undefined && isRecent(declinedAtMillis);
 };
 
+/** `declines` without the ones that no longer answer, whichever identity they are from. */
+const withoutExpiredDeclines = (
+  declines: NotificationDeclines,
+): NotificationDeclines =>
+  Object.fromEntries(
+    Object.entries(declines)
+      .map(([identityNumber, declinedApps]) => [
+        identityNumber,
+        Object.fromEntries(
+          Object.entries(declinedApps).filter(([, declinedAtMillis]) =>
+            isRecent(declinedAtMillis),
+          ),
+        ),
+      ])
+      .filter(([, recentApps]) => Object.keys(recentApps).length > 0),
+  );
+
 const forgetDecline = (identityNumber: bigint, origin: string): void => {
   declinesStore.update((declines) => {
     const { [origin]: declinedAtMillis, ...otherApps } =
@@ -65,7 +82,7 @@ const forgetDecline = (identityNumber: bigint, origin: string): void => {
 
 export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   isDeclined: (identityNumber: bigint, origin: string) => boolean;
-  /** Keeps a "Not now", and drops the identity's ones that no longer answer. */
+  /** Keeps a "Not now", and drops every one that no longer answers. */
   decline: (identityNumber: bigint, origin: string) => void;
   forget: (identityNumber: bigint, origin: string) => void;
   /** The user ticked "Allow notifications" for the app they are signing in to. */
@@ -78,15 +95,11 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
     isDeclinedIn(get(declinesStore), identityNumber, origin),
   decline: (identityNumber, origin) => {
     declinesStore.update((declines) => {
-      const recentDeclines = Object.fromEntries(
-        Object.entries(declines[identityNumber.toString()] ?? {}).filter(
-          ([, declinedAtMillis]) => isRecent(declinedAtMillis),
-        ),
-      );
+      const recentDeclines = withoutExpiredDeclines(declines);
       return {
-        ...declines,
+        ...recentDeclines,
         [identityNumber.toString()]: {
-          ...recentDeclines,
+          ...recentDeclines[identityNumber.toString()],
           [origin]: Date.now(),
         },
       };

@@ -44,14 +44,16 @@ describe("notificationDeclinesStore", () => {
     expect(isDeclined(IDENTITY, APP)).toBe(false);
   });
 
-  it("drops the declines that no longer answer from storage", () => {
+  it("drops every identity's declines that no longer answer from storage", () => {
     decline(IDENTITY, APP);
+    decline(OTHER_IDENTITY, APP);
     vi.advanceTimersByTime(30 * DAY_MILLIS);
     decline(IDENTITY, OTHER_APP);
 
     const stored = localStorage.getItem("ii-notification-declines");
     expect(stored).toContain(OTHER_APP);
     expect(stored).not.toContain(APP);
+    expect(stored).not.toContain(OTHER_IDENTITY.toString());
   });
 
   it("forgets one app and leaves the others", () => {
