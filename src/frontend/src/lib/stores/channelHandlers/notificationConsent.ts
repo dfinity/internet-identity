@@ -261,13 +261,15 @@ const runConsentCeremony = async (
 const askUntilSettled = async (
   effectiveOrigin: string,
   isInstalledApp: boolean,
-  browser: Promise<BrowserPushState | undefined>,
+  probedBrowser: Promise<BrowserPushState | undefined>,
   /** Called as soon as this request will put nothing more on screen, which is
    *  before the answer is read back: the redirect is what belongs on screen for
    *  that, not the screen the user came from. */
   releaseScreen: () => void,
 ): Promise<boolean | "yielded"> => {
-  for (;;) {
+  // Read again for every identity after the first: turning notifications on for the one
+  // the user left can have subscribed this browser and registered the others on it.
+  for (let browser = probedBrowser; ; browser = readBrowserPushState()) {
     // Awaited for its ordering and not its value: the user has to have chosen an
     // identity before a screen can ask them about notifying it. A sign-in waiting
     // behind this takes the turn instead: it carries the app's requested session
