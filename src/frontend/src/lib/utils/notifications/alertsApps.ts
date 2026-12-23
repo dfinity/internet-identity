@@ -73,7 +73,10 @@ const deliveryFrom = (
   if ("InstalledApp" in delivery) {
     return "own-app";
   }
-  return "own-app-off";
+  if ("InstalledAppDisabled" in delivery) {
+    return "own-app-off";
+  }
+  return delivery satisfies never;
 };
 
 const appFrom = (
