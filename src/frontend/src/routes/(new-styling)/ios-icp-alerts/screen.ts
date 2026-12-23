@@ -1,5 +1,5 @@
-import { isCanisterError } from "$lib/utils/utils";
-import { browserAndSystem } from "$lib/utils/describeBrowser";
+import { isCanisterError, throwCanisterError } from "$lib/utils/utils";
+import { browserAndSystem, describeBrowser } from "$lib/utils/describeBrowser";
 import { ensureAppKey } from "$lib/utils/notifications/notificationAppKey";
 import { registerForAnyAnchor } from "$lib/utils/notifications/subscribeDevice";
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
@@ -10,6 +10,7 @@ import {
   type LinkToken,
 } from "$lib/utils/notifications/linkToken";
 import { recordAlreadyInstalled } from "$lib/utils/notifications/alreadyInstalled";
+import { readAlertsApps, type AlertsIdentity } from "./alertsApps";
 import { appKeyActor } from "./appKeyActor";
 import { linkWithToken, type LinkOutcome } from "./link";
 import {
@@ -39,8 +40,12 @@ export type Screen =
   | { kind: "ask" }
   /** The app, with the permission refused. Only iOS Settings can lift it. */
   | { kind: "blocked" }
-  /** Delivering; `inTheApp` is which document this is. */
-  | { kind: "ready"; inTheApp: boolean }
+  /** Delivering; `inTheApp` is which document this is. The app is the one that knows
+   *  which identities it delivers for. */
+  | { kind: "ready"; inTheApp: false }
+  | { kind: "ready"; inTheApp: true; identityNumbers: bigint[] }
+  /** The app, listing the apps that notify through it. */
+  | { kind: "apps"; identities: AlertsIdentity[] }
   /** The app, with no identity pointing at it. */
   | { kind: "orphaned" }
   /** The app, carrying a link it could not spend: a refused token, or an unreadable fragment. */
@@ -230,7 +235,35 @@ const settle = async (
     // Every identity pointing at this app has it switched off or is signed out; the app itself is intact.
     return { kind: "unlinked" };
   }
-  return { kind: "ready", inTheApp: true };
+  return { kind: "ready", inTheApp: true, identityNumbers: anchors };
+};
+
+/** The apps that notify each of `identityNumbers` through this app. */
+export const listApps = async (identityNumbers: bigint[]): Promise<Screen> => {
+  const [actor, thisDevice] = await Promise.all([
+    ensureAppKey().then(appKeyActor),
+    describeBrowser(),
+  ]);
+  return {
+    kind: "apps",
+    identities: await readAlertsApps(actor, identityNumbers, thisDevice),
+  };
+};
+
+/** Switches the app at `origin` off, or back on, for one identity on this device. */
+export const switchApp = async (
+  identityNumber: bigint,
+  origin: string,
+  isMuted: boolean,
+): Promise<void> => {
+  const actor = await appKeyActor(await ensureAppKey());
+  await actor
+    .set_notification_app_application_muted({
+      anchor_number: identityNumber,
+      origin,
+      muted: isMuted,
+    })
+    .then(throwCanisterError);
 };
 
 /** Settles against the canister as the app, for a permission the page has just read. */

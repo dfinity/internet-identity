@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -10,6 +9,7 @@
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
   import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
+  import { handleError } from "$lib/components/utils/error";
   import { isStandalone } from "./standalone";
   import {
     decodeLinkToken,
@@ -27,10 +27,14 @@
     insideTheApp,
     launchWillWrite,
     insideTheBrowser,
+    listApps,
     type Screen,
     settleFromSettings,
     settleWithTheApp,
+    switchApp,
   } from "./screen";
+  import { withAppMuted } from "./alertsApps";
+  import AlertsApps from "./AlertsApps.svelte";
   import { openInSafari } from "./openInSafari";
   import { watchForInstall } from "./watchInstall";
   import { watchProbe } from "$lib/utils/notifications/watchProbe";
@@ -73,6 +77,9 @@
    * draws the wait when one is.
    */
   let waitIsWorthDrawing = $state(false);
+  /** A launch with nothing to send lands on the list of apps, so its wait is shaped like
+   *  that and not like the setup screens. */
+  let isWaitForApps = $state(false);
   let waitBackstop: ReturnType<typeof setTimeout> | undefined;
   /** However fast it was meant to be: a blank page held longer than this says less than
    *  a skeleton does. */
@@ -81,8 +88,10 @@
   /** Asked again by every path that puts the page back into `working`. */
   const beginWaiting = () => {
     waitIsWorthDrawing = false;
+    isWaitForApps = false;
     clearTimeout(waitBackstop);
     void launchWillWrite(window.location.hash).then((willWrite) => {
+      isWaitForApps = !willWrite;
       if (willWrite) {
         waitIsWorthDrawing = true;
       }
@@ -143,7 +152,51 @@
     if (landed.kind === "stale-link" || landed.kind === "unusable-key") {
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
+    if (landed.kind === "ready" && landed.inTheApp && !setupUnderway) {
+      return await listApps(landed.identityNumbers).catch(failed);
+    }
     return landed;
+  };
+
+  let isOpeningApps = $state(false);
+
+  const openApps = async (identityNumbers: bigint[]) => {
+    isOpeningApps = true;
+    try {
+      screen = await listApps(identityNumbers);
+    } catch (error) {
+      handleError(error);
+    } finally {
+      isOpeningApps = false;
+    }
+  };
+
+  /** Shown at once and taken back where the canister did not take it. */
+  const handleSwitchApp = async (
+    identityNumber: bigint,
+    origin: string,
+    isMuted: boolean,
+  ) => {
+    const show = (isShownMuted: boolean) => {
+      if (screen.kind === "apps") {
+        screen = {
+          kind: "apps",
+          identities: withAppMuted(
+            screen.identities,
+            identityNumber,
+            origin,
+            isShownMuted,
+          ),
+        };
+      }
+    };
+    show(isMuted);
+    try {
+      await switchApp(identityNumber, origin, isMuted);
+    } catch (error) {
+      show(!isMuted);
+      handleError(error);
+    }
   };
 
   onMount(() => {
@@ -200,6 +253,10 @@
       // Mid-prompt there is an answer on its way that this would race.
       if (document.visibilityState !== "visible" || asking) {
         return;
+      }
+      // Coming back to a finished setup is opening the app like any other time.
+      if (screen.kind === "ready" || screen.kind === "apps") {
+        setupUnderway = false;
       }
       void (async () => {
         screen = await launch();
@@ -541,7 +598,19 @@
         <!-- `elsewhere` is on its way out of the page, so it waits here too.
              Shaped like the screen it is about to become, so settling moves nothing:
              centred around the notification in the app, bottom-aligned steps in a tab. -->
-        {#if inTheApp === true}
+        {#if inTheApp === true && isWaitForApps}
+          <div class="flex min-w-0 flex-1 flex-col items-stretch pt-7">
+            <div class="flex flex-col items-center gap-3 px-8">
+              <div class="skeleton h-8 w-1/2 rounded"></div>
+              <div class="skeleton h-6 w-full rounded"></div>
+            </div>
+            <div class="mt-8 flex flex-col gap-3">
+              {#each [0, 1, 2] as row (row)}
+                <div class="skeleton h-18 w-full rounded-3xl"></div>
+              {/each}
+            </div>
+          </div>
+        {:else if inTheApp === true}
           <div class="flex min-w-0 flex-1 flex-col items-stretch">
             <div class={centredBlock}>
               <div class="flex h-[396px] w-[330px] items-center justify-center">
@@ -707,7 +776,10 @@
             </button>
           </div>
         </div>
+      {:else if screen.kind === "apps"}
+        <AlertsApps identities={screen.identities} onSwitch={handleSwitchApp} />
       {:else if screen.kind === "ready" && screen.inTheApp}
+        {@const { identityNumbers } = screen}
         <div class="flex min-w-0 flex-1 flex-col items-stretch">
           <div class={centredBlock}>
             <NotificationMock
@@ -726,9 +798,15 @@
             </div>
           </div>
           <div class="{actionBlock} pb-24">
-            <button class="btn btn-primary btn-xl w-full" onclick={openTheHost}>
+            <button
+              class="btn btn-primary btn-xl w-full"
+              onclick={() => void openApps(identityNumbers)}
+              disabled={isOpeningApps}
+            >
+              {#if isOpeningApps}
+                <ProgressRing />
+              {/if}
               {$t`Manage apps`}
-              <ArrowUpRightIcon class="size-5 shrink-0" aria-hidden="true" />
             </button>
           </div>
         </div>

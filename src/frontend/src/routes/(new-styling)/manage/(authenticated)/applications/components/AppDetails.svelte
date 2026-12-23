@@ -3,7 +3,7 @@
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { t } from "$lib/stores/locale.store";
   import { originLabel } from "$lib/utils/urlUtils";
-  import AppLogo from "./AppLogo.svelte";
+  import AppLogo from "$lib/components/ui/AppLogo.svelte";
   import { appUrl } from "$lib/utils/urlUtils";
 
   interface Props {
