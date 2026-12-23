@@ -299,6 +299,11 @@ const askUntilSettled = async (
       isInstalledApp,
     });
     if (isIdentityChanged()) {
+      // Allowed for this request, which is now answered for another identity.
+      notificationDeclinesStore.takeAllowed(
+        authenticated.identityNumber,
+        effectiveOrigin,
+      );
       continue;
     }
     if (resolution.screen === "skip") {
@@ -357,7 +362,11 @@ const askUntilSettled = async (
       }
       if (isTurnedOn) {
         releaseScreen();
-        return await readUntilGranted(read);
+        const isGranted = await readUntilGranted(read);
+        if (isIdentityChanged()) {
+          continue;
+        }
+        return isGranted;
       }
     }
 
@@ -411,7 +420,12 @@ const askUntilSettled = async (
         effectiveOrigin,
       );
     }
-    return outcome === "enabled" ? await readUntilGranted(read) : await read();
+    const isGranted =
+      outcome === "enabled" ? await readUntilGranted(read) : await read();
+    if (isIdentityChanged()) {
+      continue;
+    }
+    return isGranted;
   }
 };
 

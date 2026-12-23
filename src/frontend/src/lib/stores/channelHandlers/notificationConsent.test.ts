@@ -157,6 +157,7 @@ beforeEach(async () => {
   vi.mocked(turnsOnWithoutPress).mockReturnValue(true);
   notificationConsentStore.clear();
   notificationDeclinesStore.forget(BigInt(10_000), ORIGIN);
+  notificationDeclinesStore.forget(BigInt(20_000), ORIGIN);
   notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN);
   (PUSH_NOTIFICATIONS as unknown as Writable<boolean>).set(true);
   const { authorizationPromptStore, authorizedStore } =
@@ -773,6 +774,65 @@ describe("handleNotificationConsentRequest", () => {
         expect.objectContaining({ identityNumber: BigInt(20_000) }),
       );
       expect(sent[0].result).toEqual({ granted: true });
+    });
+
+    it.each([
+      {
+        where: "on the Continue screen",
+        arrange: () => notificationDeclinesStore.allow(BigInt(10_000), ORIGIN),
+        numScreens: 0,
+      },
+      {
+        where: "on the consent screen",
+        arrange: () => undefined,
+        numScreens: 1,
+      },
+    ])(
+      "answers for the identity switched to while what was allowed $where is read back",
+      async ({ arrange, numScreens }) => {
+        const { authenticationStore } =
+          await import("$lib/stores/authentication.store");
+        notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
+        arrange();
+        vi.mocked(readGranted).mockImplementationOnce(() => {
+          (authenticationStore as unknown as Writable<unknown>).set({
+            identityNumber: BigInt(20_000),
+            actor: {},
+          });
+          return Promise.resolve(true);
+        });
+        const { opened, unsubscribe } = countScreens();
+
+        const { sent } = await run({ settle: numScreens > 0 });
+
+        unsubscribe();
+        expect(opened).toHaveBeenCalledTimes(numScreens);
+        expect(sent).toHaveLength(1);
+        expect(sent[0].result).toEqual({ granted: false });
+      },
+    );
+
+    it("does not keep what an identity allowed once the user switched to another", async () => {
+      const { authenticationStore } =
+        await import("$lib/stores/authentication.store");
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      vi.mocked(resolveOptIn).mockImplementationOnce(() => {
+        (authenticationStore as unknown as Writable<unknown>).set({
+          identityNumber: BigInt(20_000),
+          actor: {},
+        });
+        return Promise.resolve({
+          screen: "enable",
+          state: { source: "installed-app" },
+          consented: false,
+          installFirst: false,
+        });
+      });
+      await run();
+
+      expect(
+        notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN),
+      ).toBe(false);
     });
 
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
