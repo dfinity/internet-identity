@@ -63,8 +63,17 @@ export const turnOnAndProve = async (
     const timer = setTimeout(() => settle(false), PROBE_WAIT_MS);
   });
 
-  if (!answered) {
-    await disableApp(identityNumber);
+  if (answered) {
+    return true;
   }
-  return answered;
+
+  // `watchProbe` waits a whole interval after each reply, so its second poll falls due
+  // just after the wait ends and an answer that came after the first is only read here.
+  const finalStatus = await browserAppStatus(identityNumber);
+  if (finalStatus.kind === "app" && finalStatus.app.last_seen_ns > since) {
+    return true;
+  }
+
+  await disableApp(identityNumber);
+  return false;
 };
