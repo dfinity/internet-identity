@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lastUsedIdentitiesStore } from "./last-used-identities.store";
 import { notificationDeclinesStore } from "./notificationDeclines.store";
 
 vi.mock("$app/environment", () => ({ browser: true }));
@@ -7,6 +8,8 @@ const IDENTITY = BigInt(10_000);
 const OTHER_IDENTITY = BigInt(20_000);
 /** Its number starts with the digits of {@link IDENTITY}. */
 const LONGER_IDENTITY = BigInt(100_001);
+/** Signed in with 1-click SSO, which never adds it to the last used identities. */
+const UNTRACKED_IDENTITY = BigInt(30_000);
 const APP = "https://app.example.com";
 const OTHER_APP = "https://other.example.com";
 const DAY_MILLIS = 86_400_000;
@@ -14,9 +17,21 @@ const DAY_MILLIS = 86_400_000;
 const { isDeclined, decline, forget, forgetIdentity, allow, takeAllowed } =
   notificationDeclinesStore;
 
+const addToBrowser = (identityNumber: bigint) =>
+  lastUsedIdentitiesStore.addLastUsedIdentity({
+    identityNumber,
+    authMethod: { passkey: { credentialId: new Uint8Array() } },
+  });
+
+const removeFromBrowser = (identityNumber: bigint) => {
+  lastUsedIdentitiesStore.removeIdentity(identityNumber);
+  forgetIdentity(identityNumber);
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   for (const identityNumber of [IDENTITY, OTHER_IDENTITY, LONGER_IDENTITY]) {
+    addToBrowser(identityNumber);
     for (const origin of [APP, OTHER_APP]) {
       forget(identityNumber, origin);
       takeAllowed(identityNumber, origin);
@@ -78,6 +93,34 @@ describe("notificationDeclinesStore", () => {
     expect(isDeclined(IDENTITY, APP)).toBe(false);
     expect(isDeclined(IDENTITY, OTHER_APP)).toBe(false);
     expect(isDeclined(OTHER_IDENTITY, APP)).toBe(true);
+  });
+
+  it("keeps no decline of an identity removed while it was asked", () => {
+    removeFromBrowser(IDENTITY);
+
+    decline(IDENTITY, APP);
+    decline(OTHER_IDENTITY, APP);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+    expect(isDeclined(OTHER_IDENTITY, APP)).toBe(true);
+    expect(localStorage.getItem("ii-notification-declines")).not.toContain(
+      IDENTITY.toString(),
+    );
+  });
+
+  it("keeps a decline of an identity that was never a last used one", () => {
+    decline(UNTRACKED_IDENTITY, APP);
+
+    expect(isDeclined(UNTRACKED_IDENTITY, APP)).toBe(true);
+  });
+
+  it("keeps a decline of an identity added again after it was removed", () => {
+    removeFromBrowser(IDENTITY);
+    addToBrowser(IDENTITY);
+
+    decline(IDENTITY, APP);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(true);
   });
 
   it("takes back every app an identity was allowed on the Continue screen once it is forgotten", () => {

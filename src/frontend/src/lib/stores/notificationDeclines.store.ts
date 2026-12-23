@@ -9,6 +9,7 @@
 import { get, type Readable } from "svelte/store";
 import { z } from "zod";
 import { storeLocalStorageKey } from "$lib/constants/store.constants";
+import { lastUsedIdentitiesStore } from "./last-used-identities.store";
 import { writableStored } from "./writable.store";
 
 /** The stored form of {@link NotificationDeclines}. */
@@ -41,6 +42,17 @@ const allowedAppKeyPrefix = (identityNumber: bigint): string =>
 
 const allowedAppKey = (identityNumber: bigint, origin: string): string =>
   `${allowedAppKeyPrefix(identityNumber)}${origin}`;
+
+/** The identities removed from this browser since the page opened. */
+const removedIdentities = new Set<bigint>();
+
+/** Whether `identityNumber` was removed from this browser and not added again. Missing from
+ *  {@link lastUsedIdentitiesStore} is not enough: a 1-click SSO sign-in never adds its
+ *  identity there. */
+const isRemoved = (identityNumber: bigint): boolean =>
+  removedIdentities.has(identityNumber) &&
+  get(lastUsedIdentitiesStore).identities[identityNumber.toString()] ===
+    undefined;
 
 const isRecent = (declinedAtMillis: number): boolean =>
   Date.now() - declinedAtMillis < DECLINE_LIFETIME_MILLIS;
@@ -87,7 +99,8 @@ const forgetDecline = (identityNumber: bigint, origin: string): void => {
 export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   isDeclined: (identityNumber: bigint, origin: string) => boolean;
   /** Keeps a "Not now", which also takes back an {@link allow} no request has used yet,
-   *  and drops every one that no longer answers. */
+   *  and drops every one that no longer answers. One from an identity that was removed
+   *  while the question was open is not kept. */
   decline: (identityNumber: bigint, origin: string) => void;
   forget: (identityNumber: bigint, origin: string) => void;
   /** Forgets every "Not now" of an identity that is removed from this browser, and every
@@ -103,6 +116,9 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
     isDeclinedIn(get(declinesStore), identityNumber, origin),
   decline: (identityNumber, origin) => {
     allowedApps.delete(allowedAppKey(identityNumber, origin));
+    if (isRemoved(identityNumber)) {
+      return;
+    }
     declinesStore.update((declines) => {
       const recentDeclines = withoutExpiredDeclines(declines);
       return {
@@ -116,6 +132,7 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   },
   forget: forgetDecline,
   forgetIdentity: (identityNumber) => {
+    removedIdentities.add(identityNumber);
     declinesStore.update((declines) => {
       const { [identityNumber.toString()]: _, ...otherIdentities } = declines;
       return otherIdentities;
