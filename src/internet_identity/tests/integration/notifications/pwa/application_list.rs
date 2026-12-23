@@ -3,6 +3,7 @@
 
 use super::disable::{another_accounts_installed_app_session, disable};
 use super::same_device::{link, phone, shared_entry_phone, Phone};
+use super::suite::subscribe_suite_frontend;
 use super::switch_off::{
     alerts, install_alerts, install_with_alerts, safari, subscribe_browser, switch_off,
 };
@@ -384,5 +385,30 @@ fn should_say_the_linked_installed_web_app_is_disabled_whatever_the_installs_own
     assert_eq!(
         on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::InstalledAppDisabled
+    );
+}
+
+#[test]
+fn should_say_icp_alerts_delivers_while_a_frontend_is_only_installed_on_another_phone() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let phone = link(&env, phone);
+    let other_phone_session = sign_in(
+        &env,
+        phone.canister_id,
+        principal_1(),
+        session_request(phone.anchor, APP, &BrowserKey::new(OTHER_PHONE_SEED)),
+    );
+    assert_eq!(
+        on_phone(&env, &phone).delivery,
+        NotificationAppApplicationDelivery::InstalledApp
+    );
+
+    subscribe_suite_frontend(&env, phone.canister_id, session_of(&other_phone_session));
+
+    assert_eq!(
+        on_phone(&env, &phone).delivery,
+        NotificationAppApplicationDelivery::NotificationApp
     );
 }
