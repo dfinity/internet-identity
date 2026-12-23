@@ -21,7 +21,7 @@ The table below is a summary, and the frontmatter is the scope definition.
 | `security.md` | `src/**` | bounded resources, authorization, origins, delegations, leaks |
 | `backend.md` | canister crates, `src/canister_tests/**` | no trapping, state and `await`, layering, Rust style, clippy, PocketIC |
 | `candid-api.md` | `*.did`, interface crate, generated bindings | API evolution, shape, error design, bindings |
-| `stable-memory.md` | storage, state, upgrade tests | record formats, memory indices, migrations, upgrades |
+| `stable-memory.md` | storage, state, upgrade tests | record formats, storage cost, memory indices, migrations, upgrades |
 | `frontend.md` | `src/frontend/**` | design system, Svelte, async and errors, TypeScript, the `/authorize` state machine, accessibility |
 | `i18n-and-copy.md` | frontend sources, locales | translations, `<Trans>`/`$t`, UI copy |
 | `testing.md` | tests, Rust sources | where coverage goes, assertions that can fail |

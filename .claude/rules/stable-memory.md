@@ -26,6 +26,16 @@ A decoding mistake here traps every read of the affected records and can take si
 - `mem/check-storable-bound` A bounded `Storable` (`Bound::Bounded { max_size }`) can't grow past its bound, and `StorableAccountKey` and `StorableSessionHandle` already fill theirs. Before adding a field to a bounded type, compare its largest encoding with `max_size`. If it no longer fits, the change needs a new layout and a rebuild or migration of the map, not just an `Option`.
 - `mem/retire-keys` Retire a key with a `// #[n(k)] RETIRED, never reuse` comment. Never reuse a retired key for a new shape.
 
+## Storage cost
+
+Work this out before writing the code: the answer often moves a limit or changes the record.
+
+- `mem/worst-case-cost` For all newly stored data, calculate the most bytes one identity can make II store. Start from one entry at its largest: every field and key at its longest accepted length, plus the encoding overhead. Multiply it by the limit at every level above it, up to the identity: entries per account × accounts per app × apps per identity. Where one limit spans several levels (`MAX_ANCHOR_ACCOUNTS` counts across all apps), use it in place of the product of those levels. For data not stored per identity, go up to the whole canister.
+- `mem/name-every-limit` Take each factor from the constant that enforces it, and name that constant in the calculation. "Per X" in a limit says which level it covers and nothing about the levels above: 32 per account, with 1,500 accounts, is 48,000. A level no code limits makes the total unbounded: say so and add a limit, never fill in a typical number.
+- `mem/limit-the-total` Put a limit at the level whose total matters, usually the identity. Limits on the levels below it multiply, so they don't replace it.
+- `mem/largest-record` Calculate the largest single record too, since every write to any part of it decodes and encodes all of it.
+- `mem/count-only-new-data` Count only what the change adds, and give a typical identity's cost next to the worst case. Mark each number as calculated or measured.
+
 ## Memory indices and ids
 
 - `mem/memory-indices` Take the next unused memory index. Never reuse an abandoned one; leave it commented as abandoned (see the list in `storage.rs`).
