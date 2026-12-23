@@ -1376,9 +1376,9 @@ pub enum NotificationAppApplicationDelivery {
     /// ICP Alerts, unless the app is switched off, for at least some of the identity's
     /// accounts at the app.
     NotificationApp,
-    /// The app's own installed web app, for all of them.
+    /// Only the app's own installed web app, for all of them but the ones it turned off.
     InstalledApp,
-    /// Nothing: the app turned its installed web app's notifications off.
+    /// Nothing: the app turned its installed web app's notifications off for all of them.
     InstalledAppDisabled,
 }
 

@@ -2054,7 +2054,7 @@ export interface NotificationAppApplication {
  */
 export type NotificationAppApplicationDelivery = {
     /**
-     * Nothing: the app turned its installed web app's notifications off.
+     * Nothing: the app turned its installed web app's notifications off for all of them.
      */
     'InstalledAppDisabled' : null
   } |
@@ -2067,7 +2067,7 @@ export type NotificationAppApplicationDelivery = {
   } |
   {
     /**
-     * The app's own installed web app, for all of them.
+     * Only the app's own installed web app, for all of them but the ones it turned off.
      */
     'InstalledApp' : null
   };
