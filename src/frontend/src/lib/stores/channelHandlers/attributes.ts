@@ -564,8 +564,8 @@ const certifyAndSend = async (params: {
  * this app before, without the consent screen: every requested key goes to
  * `prepare_icrc3_attributes` without a value (an unscoped key with
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
- * `"ask"` where the user has to be asked: no earlier choice, a new value
- * since, or keys the canister can't answer this way. Resolves `"restart"`
+ * `"ask"` where the user has to be asked: no choice within the past 30 days,
+ * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
  * without answering when, by the time the answer is certified or has failed,
  * the authorized account is no longer `authorized` or the signed-in identity
  * number has changed, so a switch of identity mid-call never sends the

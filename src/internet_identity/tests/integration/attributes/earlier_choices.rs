@@ -20,7 +20,8 @@ use canister_tests::framework::{
     principal_2, time, ARCHIVE_WASM, II_WASM,
 };
 use internet_identity_interface::internet_identity::types::attributes::{
-    AttributeSpec, PrepareIcrc3AttributeError, PrepareIcrc3AttributeRequest,
+    AttributeMetadata, AttributeSpec, ListAvailableAttributesRequest, PrepareIcrc3AttributeError,
+    PrepareIcrc3AttributeRequest, PreviousAttributeChoice,
 };
 use internet_identity_interface::internet_identity::types::email_challenge::EmailChallengeStatus;
 use internet_identity_interface::internet_identity::types::icrc3::Icrc3Value;
@@ -178,7 +179,7 @@ fn should_require_consent_without_an_earlier_choice() {
 }
 
 #[test]
-fn should_require_consent_after_30_days() {
+fn should_require_consent_after_30_days_and_still_report_the_choice() {
     let env = canister_tests::framework::env();
     let caller = identity_that_shared_first_address(&env);
 
@@ -192,6 +193,27 @@ fn should_require_consent_after_30_days() {
     assert_eq!(
         caller.prepare(None, email_as_before(), vec![]),
         Err(PrepareIcrc3AttributeError::ConsentRequired)
+    );
+
+    let request = ListAvailableAttributesRequest {
+        identity_number: caller.identity_number,
+        attributes: Some(vec!["email".to_string()]),
+        include_private_relay_emails: None,
+        origin: Some(ORIGIN.to_string()),
+        account_number: None,
+    };
+    let shared = Some(PreviousAttributeChoice::Shared);
+    assert_eq!(
+        api::list_available_attributes(&env, caller.canister_id, caller.principal, request)
+            .expect("list_available_attributes call failed"),
+        Ok(vec![(
+            "email".to_string(),
+            FIRST_ADDRESS.as_bytes().to_vec(),
+            Some(AttributeMetadata {
+                previous_choice: shared,
+                previous_choice_unscoped: shared,
+            }),
+        )])
     );
 }
 

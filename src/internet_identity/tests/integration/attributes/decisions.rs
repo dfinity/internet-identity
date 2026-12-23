@@ -473,6 +473,7 @@ fn should_report_no_choice_for_other_values_once_the_shared_one_is_removed() {
         }],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(&env, canister_id, principal, request)
         .expect("prepare_icrc3_attributes call failed")
