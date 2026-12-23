@@ -825,6 +825,42 @@ test.describe("details shared as before", () => {
     ]);
   });
 
+  test("asks the identity switched to when the user chose to be asked", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(
+      authPage.getByRole("button", { name: "Switch identity" }),
+    ).toContainText(identities[1].name);
+    await new AuthorizePage(authPage).uncheckShareAsBefore();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await expect(
+      authPage.getByRole("button", { name: "Switch identity" }),
+    ).toContainText(identities[0].name);
+    await skipEmailButton(authPage).click();
+
+    await scriptedApp.response("attributes");
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
   test("asks the identity switched to while the earlier one's details are read", async ({
     identities,
     signInWithIdentity,
