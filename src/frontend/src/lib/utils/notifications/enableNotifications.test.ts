@@ -10,7 +10,10 @@ vi.mock("./pushSubscription", () => ({
 vi.mock("./notificationState", () => ({
   notificationsNeedInstallHere: vi.fn(() => false),
 }));
-vi.mock("./appSwitch", () => ({ switchAppOn: vi.fn() }));
+vi.mock("./appSwitch", () => ({
+  isAppSwitchedOff: vi.fn(() => Promise.resolve(true)),
+  switchAppOn: vi.fn(),
+}));
 vi.mock("./deviceApp", () => ({ claimDeviceApp: vi.fn() }));
 vi.mock("$lib/utils/notifications/appStatus", () => ({
   browserAppStatus: vi.fn(),
@@ -30,7 +33,7 @@ import {
   browserAppStatus,
   type BrowserAppStatus,
 } from "$lib/utils/notifications/appStatus";
-import { switchAppOn } from "./appSwitch";
+import { isAppSwitchedOff, switchAppOn } from "./appSwitch";
 import { claimDeviceApp } from "./deviceApp";
 import { turnOnAndProve } from "./turnOnAndProve";
 import { browserKeyActor } from "./browserActor";
@@ -266,6 +269,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     vi.clearAllMocks();
     // Reset, not clear: a queued one-shot answer outlives a clear and would answer the next case here.
     appStatus.mockReset();
+    vi.mocked(isAppSwitchedOff).mockResolvedValue(true);
     switchOn.mockResolvedValue(ok);
     browserActor.mockResolvedValue({
       enable_notification_app: switchOn,
@@ -348,6 +352,30 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
 
     expect(grant).toHaveBeenCalledTimes(1);
     expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+  });
+
+  it("leaves the dapp's switch alone where its own Home Screen app may notify instead", async () => {
+    appStatus.mockResolvedValue(appInfo(false));
+    prove.mockResolvedValue(true);
+    vi.mocked(isAppSwitchedOff).mockResolvedValue(false);
+    const { actor } = actorAnswering();
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState({ enabled: false }),
+        consented: true,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(isAppSwitchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+    expect(switchAppOn).not.toHaveBeenCalled();
+    // Read once ICP Alerts is on again: while it is off, it lists nothing.
+    expect(prove.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(isAppSwitchedOff).mock.invocationCallOrder[0],
+    );
   });
 
   /// Nothing is written on the way to the install: the link the install finishes with
