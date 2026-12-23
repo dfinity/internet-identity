@@ -1,7 +1,9 @@
 //! Switching one app off in ICP Alerts on one device: who may, what it stops, what it
 //! leaves alone, and when the app is switched back on by itself.
 
-use super::disable::{another_accounts_installed_app_session, prepare};
+use super::disable::{
+    another_accounts_installed_app_session, end_the_installed_apps_session, prepare,
+};
 use super::same_device::{link, link_status, linked_phone, phone, phone_with, Phone};
 use super::*;
 use candid::Principal;
@@ -493,4 +495,26 @@ fn should_switch_an_app_back_on_once_the_install_moves_to_the_entry_its_web_app_
     );
 
     assert_alerts_takes_over(&env, &phone);
+}
+
+#[test]
+fn should_switch_off_an_app_whose_linked_installed_web_app_is_no_longer_signed_in() {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    end_the_installed_apps_session(&env, &phone);
+    assert_eq!(
+        deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
+        vec![ALERTS_ENDPOINT]
+    );
+
+    assert_eq!(
+        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        Ok(())
+    );
+
+    assert_eq!(
+        send_refusal(&env, phone.canister_id, phone.account_principal, 2),
+        Some(NotAcceptedReason::NoChannel)
+    );
 }

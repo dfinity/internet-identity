@@ -707,28 +707,36 @@ fn set_notification_app_application_muted(
     let origin = ApplicationOrigin::try_from(origin.as_str())
         .map_err(SetNotificationAppApplicationMutedError::InternalCanisterError)?;
 
+    let now_ns = time();
+
     // A call by an install shows that it is still there.
     if let NotificationKey::App(app_id) = key {
         state::storage_borrow_mut(|storage| {
-            storage.stamp_notification_app_use(app_id, caller(), time())
+            storage.stamp_notification_app_use(app_id, caller(), now_ns)
         });
     }
-    notifications::application_switches::set_application_muted(anchor_number, key, origin, muted)
-        .map_err(|err| {
-            use SwitchApplicationError::*;
+    notifications::application_switches::set_application_muted(
+        anchor_number,
+        key,
+        origin,
+        muted,
+        now_ns,
+    )
+    .map_err(|err| {
+        use SwitchApplicationError::*;
 
-            match err {
-                NoNotificationApp => SetNotificationAppApplicationMutedError::NoNotificationApp,
-                ApplicationNotAllowed => {
-                    SetNotificationAppApplicationMutedError::InternalCanisterError(
-                        "the identity does not allow the app to notify it".to_string(),
-                    )
-                }
-                StorageError(err) => {
-                    SetNotificationAppApplicationMutedError::InternalCanisterError(err.to_string())
-                }
+        match err {
+            NoNotificationApp => SetNotificationAppApplicationMutedError::NoNotificationApp,
+            ApplicationNotAllowed => {
+                SetNotificationAppApplicationMutedError::InternalCanisterError(
+                    "the identity does not allow the app to notify it".to_string(),
+                )
             }
-        })
+            StorageError(err) => {
+                SetNotificationAppApplicationMutedError::InternalCanisterError(err.to_string())
+            }
+        }
+    })
 }
 
 /// The probe still inside its window on the record this entry points at.
