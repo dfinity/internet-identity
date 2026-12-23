@@ -4,7 +4,12 @@ import type {
   NotificationAppApplication,
   NotificationAppApplications,
 } from "$lib/generated/internet_identity_types";
-import { identityFrom, sortIdentities, withAppMuted } from "./alertsApps";
+import {
+  identityFrom,
+  originsSharingAName,
+  sortIdentities,
+  withAppMuted,
+} from "./alertsApps";
 
 const device = (
   os: BrowserDescription["os"],
@@ -156,5 +161,28 @@ describe("withAppMuted", () => {
       [false, false],
       [true, false],
     ]);
+  });
+});
+
+describe("originsSharingAName", () => {
+  it("finds the apps another one goes by the name of, whatever its capitals and spaces", () => {
+    expect(
+      originsSharingAName([
+        { origin: "https://wallet.example", name: "Wallet" },
+        { origin: "https://other.example", name: "Other" },
+        { origin: "https://look-alike.example", name: " wallet " },
+      ]),
+    ).toEqual(
+      new Set(["https://wallet.example", "https://look-alike.example"]),
+    );
+  });
+
+  it("finds none where every name is one app's own", () => {
+    expect(
+      originsSharingAName([
+        { origin: "https://wallet.example", name: "Wallet" },
+        { origin: "https://other.example", name: "Wallet Pro" },
+      ]),
+    ).toEqual(new Set());
   });
 });

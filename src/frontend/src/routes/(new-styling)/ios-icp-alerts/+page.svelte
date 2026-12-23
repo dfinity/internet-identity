@@ -153,7 +153,14 @@
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
     if (landed.kind === "ready" && landed.inTheApp && !setupUnderway) {
-      return await listApps(landed.identityNumbers).catch(failed);
+      try {
+        return await listApps(landed.identityNumbers);
+      } catch (error) {
+        // The setup is fine, so what is on screen stays, or the screen that offers the
+        // list again.
+        handleError(error);
+        return screen.kind === "apps" ? screen : landed;
+      }
     }
     return landed;
   };
@@ -168,6 +175,26 @@
       handleError(error);
     } finally {
       isOpeningApps = false;
+    }
+  };
+
+  /** The launch a return to the app started, while its answer is on its way. */
+  let refreshing: AbortController | undefined;
+  /** How many switches the canister has yet to answer. */
+  let numPendingSwitches = 0;
+
+  /** Launches again behind what is on screen. The answer is dropped where the user has
+   *  switched an app since: it may have been read before that switch was stored. */
+  const refresh = async () => {
+    if (numPendingSwitches > 0) {
+      return;
+    }
+    refreshing?.abort();
+    const controller = new AbortController();
+    refreshing = controller;
+    const landed = await launch();
+    if (!controller.signal.aborted) {
+      screen = landed;
     }
   };
 
@@ -190,12 +217,22 @@
         };
       }
     };
+    refreshing?.abort();
     show(isMuted);
+    numPendingSwitches += 1;
+    let isServed = true;
     try {
-      await switchApp(identityNumber, origin, isMuted);
+      isServed =
+        (await switchApp(identityNumber, origin, isMuted)) === "switched";
     } catch (error) {
       show(!isMuted);
       handleError(error);
+    } finally {
+      numPendingSwitches -= 1;
+    }
+    if (!isServed) {
+      show(!isMuted);
+      await refresh();
     }
   };
 
@@ -258,12 +295,13 @@
       if (screen.kind === "ready" || screen.kind === "apps") {
         setupUnderway = false;
       }
-      void (async () => {
-        screen = await launch();
-      })();
+      void refresh();
     };
     document.addEventListener("visibilitychange", settleAgain);
-    return () => document.removeEventListener("visibilitychange", settleAgain);
+    return () => {
+      refreshing?.abort();
+      document.removeEventListener("visibilitychange", settleAgain);
+    };
   });
 
   /** The press is answered in the button rather than by swapping the screen: the prompt

@@ -4,10 +4,16 @@
   import { formatRelative, t } from "$lib/stores/locale.store";
   import { Trans } from "$lib/components/locale";
   import Avatar from "$lib/components/ui/Avatar.svelte";
+  import { appUrl, originLabel } from "$lib/utils/urlUtils";
   import AlertsAppCard from "./AlertsAppCard.svelte";
   import GhostNotifications from "./GhostNotifications.svelte";
   import { NOTIFICATION_APP_NAME } from "./appName";
-  import type { AlertsIdentity } from "$lib/utils/notifications/alertsApps";
+  import { derived } from "svelte/store";
+  import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
+  import {
+    originsSharingAName,
+    type AlertsIdentity,
+  } from "$lib/utils/notifications/alertsApps";
 
   interface Props {
     identities: AlertsIdentity[];
@@ -22,13 +28,51 @@
 
   const hasPossibleDuplicate = $derived(
     identities.some(({ apps }) =>
-      apps.some(({ maybeNotifiesTwice }) => maybeNotifiesTwice),
+      apps.some(({ maybeNotifiesTwice, isMuted }) => {
+        return maybeNotifiesTwice && !isMuted;
+      }),
     ),
   );
 
-  const isNameShared = (name: string | undefined): boolean =>
-    name !== undefined &&
-    identities.filter((identity) => identity.name === name).length > 1;
+  const origins = $derived([
+    ...new Set(
+      identities.flatMap(({ apps }) => apps.map(({ origin }) => origin)),
+    ),
+  ]);
+  const sharedNameOrigins = $derived(
+    derived(
+      origins.map((origin) => getAppMetadataStore(origin)),
+      (metadata) =>
+        originsSharingAName(
+          origins.map((origin, index) => ({
+            origin,
+            name: metadata[index].name ?? originLabel(appUrl(origin)),
+          })),
+        ),
+    ),
+  );
+
+  const createdLabel = ({
+    createdAtMillis,
+  }: AlertsIdentity): string | undefined =>
+    createdAtMillis !== undefined
+      ? $t`Created ${$formatRelative(new Date(createdAtMillis), { style: "long" })}`
+      : undefined;
+
+  /** What tells `identity` apart from the others with its name: when it was created, or
+   *  its number where that reads the same for two of them. */
+  const distinctionOf = (identity: AlertsIdentity): string | undefined => {
+    const namesakes = identities.filter(({ name }) => name === identity.name);
+    if (identity.name === undefined || namesakes.length === 1) {
+      return undefined;
+    }
+    const labels = namesakes.map(createdLabel);
+    const isDistinct =
+      new Set(labels).size === labels.length && !labels.includes(undefined);
+    return isDistinct
+      ? createdLabel(identity)
+      : identity.identityNumber.toString();
+  };
 
   const heading =
     "text-text-primary text-[28px]/[34px] font-medium tracking-[-0.02em] text-balance";
@@ -67,7 +111,12 @@
       {#each identities as identity (identity.identityNumber)}
         {@const identityName =
           identity.name ?? identity.identityNumber.toString()}
-        <section aria-label={identityName}>
+        {@const distinction = distinctionOf(identity)}
+        <section
+          aria-label={distinction === undefined
+            ? identityName
+            : `${identityName}, ${distinction}`}
+        >
           {#if identities.length > 1}
             <h2
               class="text-text-primary mb-3 flex items-center gap-2.5 px-1.5 text-[15px]/5 font-semibold"
@@ -76,9 +125,9 @@
                 <UserIcon class="size-3.5" />
               </Avatar>
               <span class="min-w-0 truncate">{identityName}</span>
-              {#if isNameShared(identity.name) && identity.createdAtMillis !== undefined}
+              {#if distinction !== undefined}
                 <span class="text-text-tertiary shrink-0 text-sm font-normal">
-                  {$t`Created ${$formatRelative(new Date(identity.createdAtMillis), { style: "long" })}`}
+                  {distinction}
                 </span>
               {/if}
             </h2>
@@ -88,6 +137,7 @@
               <li>
                 <AlertsAppCard
                   {app}
+                  isNameShared={$sharedNameOrigins.has(app.origin)}
                   onSwitch={(isMuted) =>
                     onSwitch(identity.identityNumber, app.origin, isMuted)}
                 />

@@ -38,6 +38,24 @@ export interface AlertsIdentity {
   apps: AlertsApp[];
 }
 
+/** The origins of the `apps` whose name another one also goes by. An app chooses its own
+ *  name, so capitals and spaces around it tell none apart. */
+export const originsSharingAName = (
+  apps: { origin: string; name: string }[],
+): Set<string> => {
+  const comparable = (name: string) => name.trim().toLowerCase();
+  const names = apps.map(({ name }) => comparable(name));
+  return new Set(
+    apps
+      .filter(
+        ({ name }) =>
+          names.filter((otherName) => otherName === comparable(name)).length >
+          1,
+      )
+      .map(({ origin }) => origin),
+  );
+};
+
 const isSameVariant = (a: object, b: object): boolean =>
   Object.keys(a)[0] === Object.keys(b)[0];
 
