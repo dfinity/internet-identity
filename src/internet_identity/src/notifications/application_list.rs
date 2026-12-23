@@ -88,7 +88,8 @@ fn describe_application<M: Memory + Clone>(
         .into_iter()
         .map(|(browser_id, _, _)| browser_id)
         .collect();
-    let mut subscriptions_here = Vec::new();
+    let mut own_subscriptions = Vec::new();
+    let mut linked_subscriptions = Vec::new();
     let mut unlinked_installed_apps = Vec::new();
 
     for browser in install.anchor.browsers() {
@@ -102,15 +103,18 @@ fn describe_application<M: Memory + Clone>(
             browser,
             now_ns,
         );
-        if application_switches::is_on_the_device_of(browser, install.browser) {
-            subscriptions_here.extend(subscriptions);
+        if browser.id == install.browser.id {
+            own_subscriptions.extend(subscriptions);
+        } else if application_switches::is_on_the_device_of(browser, install.browser) {
+            linked_subscriptions.extend(subscriptions);
         } else if can_any_wake(&subscriptions)
-            && !is_linked_to_another_install(storage, install.anchor, browser, now_ns)
+            && !is_on_the_device_of_an_install(storage, install.anchor, browser, now_ns)
         {
             unlinked_installed_apps.push(browser.description.clone());
         }
     }
 
+    let subscriptions_here = merge_subscriptions(own_subscriptions, linked_subscriptions);
     NotificationAppApplication {
         delivery: find_delivery(
             storage,
@@ -127,25 +131,44 @@ fn describe_application<M: Memory + Clone>(
     }
 }
 
-/// Whether `browser` is linked to an entry of `anchor` that another ICP Alerts install still
-/// delivers through at `now_ns`, which puts it on another device. One linked to an entry
-/// nothing delivers through may be on any device: clearing a browser's data leaves such an
-/// entry behind.
-fn is_linked_to_another_install<M: Memory + Clone>(
+/// Whether `browser` is on the device of an ICP Alerts install of `anchor` that still
+/// delivers at `now_ns`: its own entry delivers through one, or the entry it is linked to
+/// does. One linked to an entry nothing delivers through may be on any device: clearing a
+/// browser's data leaves such an entry behind.
+fn is_on_the_device_of_an_install<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor: &Anchor,
     browser: &Browser,
     now_ns: Timestamp,
 ) -> bool {
-    let Some(linked_browser_id) = anchor.same_device_browser_of(browser.id) else {
-        return false;
-    };
+    let linked_browser_id = anchor.same_device_browser_of(browser.id);
     anchor
         .browsers()
         .iter()
-        .find(|other_browser| other_browser.id == linked_browser_id)
-        .and_then(|linked_browser| dispatch::routed_app(storage, linked_browser))
-        .is_some_and(|app| app.is_still_delivering(now_ns))
+        .filter(|other_browser| {
+            other_browser.id == browser.id || Some(other_browser.id) == linked_browser_id
+        })
+        .any(|install_browser| {
+            dispatch::routed_app(storage, install_browser)
+                .is_some_and(|app| app.is_still_delivering(now_ns))
+                && dispatch::routed_subscription(storage, install_browser, now_ns).is_some()
+        })
+}
+
+/// The subscriptions that deliver on a device whose install's entry holds
+/// `own_subscriptions` and whose linked entries hold `linked_subscriptions`. A linked one
+/// silences the entry's own for the same account and frontend, even once its app disabled it.
+fn merge_subscriptions(
+    mut own_subscriptions: Vec<InstalledAppSubscription>,
+    linked_subscriptions: Vec<InstalledAppSubscription>,
+) -> Vec<InstalledAppSubscription> {
+    let linked_routes: BTreeSet<(Principal, OriginSha256)> = linked_subscriptions
+        .iter()
+        .map(InstalledAppSubscription::route)
+        .collect();
+    own_subscriptions.retain(|subscription| !linked_routes.contains(&subscription.route()));
+    own_subscriptions.extend(linked_subscriptions);
+    own_subscriptions
 }
 
 fn can_any_wake(subscriptions: &[InstalledAppSubscription]) -> bool {
@@ -167,12 +190,7 @@ fn find_delivery<M: Memory + Clone>(
 
     let taken_routes: BTreeSet<(Principal, OriginSha256)> = subscriptions_here
         .iter()
-        .map(|subscription| {
-            (
-                subscription.account_principal,
-                subscription.frontend_origin_hash,
-            )
-        })
+        .map(InstalledAppSubscription::route)
         .collect();
     if !storage.are_all_routes_taken(anchor_number, application_number, &taken_routes) {
         return NotificationApp;

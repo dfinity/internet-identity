@@ -8,6 +8,7 @@
 
 use crate::authz_utils::NotificationKey;
 use crate::notifications::dispatch;
+use crate::notifications::dispatch::InstalledAppSubscription;
 use crate::origin::ApplicationOrigin;
 use crate::state::{storage_borrow, storage_borrow_mut};
 use crate::storage::anchor::{Anchor, Browser};
@@ -118,12 +119,7 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
             browser,
             now_ns,
         );
-        taken_routes.extend(subscriptions.iter().map(|subscription| {
-            (
-                subscription.account_principal,
-                subscription.frontend_origin_hash,
-            )
-        }));
+        taken_routes.extend(subscriptions.iter().map(InstalledAppSubscription::route));
     }
     storage.are_all_routes_taken(anchor_number, application_number, &config, &taken_routes)
 }
