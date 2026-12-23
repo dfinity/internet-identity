@@ -689,6 +689,39 @@ describe("handleNotificationConsentRequest", () => {
       );
     });
 
+    it("keeps it where the browser can't notify", async () => {
+      notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+      vi.mocked(resolveOptIn).mockResolvedValueOnce({
+        screen: "skip",
+        granted: false,
+        state: { source: "installed-app" },
+      });
+
+      const { sent } = await run({ settle: false });
+
+      expect(sent[0].result).toEqual({ granted: false });
+      expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
+        true,
+      );
+    });
+
+    it("does not keep what was allowed on the Continue screen for a later request", async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      vi.mocked(resolveOptIn).mockResolvedValueOnce({
+        screen: "skip",
+        granted: true,
+        state: { source: "installed-app" },
+      });
+      await run({ settle: false });
+      const { opened, unsubscribe } = countScreens();
+
+      await run();
+
+      unsubscribe();
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(turnOnNotifications).not.toHaveBeenCalled();
+    });
+
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
       const { opened, unsubscribe } = countScreens();
