@@ -127,8 +127,10 @@
     }
   };
 
-  /** The whole of what a launch does, which is also the whole of what retrying it is. */
-  const launch = async (): Promise<Screen> => {
+  /** The whole of what a launch does, which is also the whole of what retrying it is.
+   *  Throws where the apps cannot be listed again while their list is on screen. `signal`
+   *  is aborted once something newer took over, and nothing is reported after that. */
+  const launch = async (signal: AbortSignal): Promise<Screen> => {
     if (!isStandalone()) {
       return await insideTheBrowser(window.location.hash).catch(failed);
     }
@@ -156,10 +158,14 @@
       try {
         return await listApps(landed.identityNumbers);
       } catch (error) {
-        // The setup is fine, so what is on screen stays, or the screen that offers the
-        // list again.
-        handleError(error);
-        return screen.kind === "apps" ? screen : landed;
+        if (screen.kind === "apps") {
+          throw error;
+        }
+        // The setup is fine, so this is the screen that offers the list again.
+        if (!signal.aborted) {
+          handleError(error);
+        }
+        return landed;
       }
     }
     return landed;
@@ -177,13 +183,24 @@
   /**
    * Shows what `loadScreen` loads, unless another load or a switch took over meanwhile: an
    * older answer may have been read before that switch was stored. Answers whether it is
-   * shown. A failure leaves the list of apps up.
+   * shown. A load that throws leaves what is on screen up, and so does one that fails
+   * while that is the list of apps. Both leave a refresh that is owed still owed.
    */
-  const load = async (loadScreen: () => Promise<Screen>): Promise<boolean> => {
+  const load = async (
+    loadScreen: (signal: AbortSignal) => Promise<Screen>,
+  ): Promise<boolean> => {
     currentLoad?.abort();
     const controller = new AbortController();
     currentLoad = controller;
-    const loaded = await loadScreen();
+    let loaded: Screen;
+    try {
+      loaded = await loadScreen(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        handleError(error);
+      }
+      return false;
+    }
     if (controller.signal.aborted) {
       return false;
     }
@@ -203,8 +220,6 @@
         // The setup ends where its apps are listed.
         setupUnderway = false;
       }
-    } catch (error) {
-      handleError(error);
     } finally {
       isOpeningApps = false;
     }
