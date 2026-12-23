@@ -556,7 +556,7 @@ test.describe("notifications on a Home Screen app", () => {
     // Coming back to it without a connection leaves the list up.
     await app.context.setOffline(true);
     await comeBackTo(app.page);
-    await expect(app.page.getByText("Unknown error")).toBeVisible({
+    await expect(app.page.getByText("Unexpected error")).toBeVisible({
       timeout: 60_000,
     });
     await expect(app.page.getByRole("switch")).not.toBeChecked();
