@@ -15,6 +15,9 @@ import { test as cliTest } from "./cli";
 import { test as mcpTest } from "./mcp";
 import { test as testAppTest } from "./testApp";
 import { test as appleTest } from "./apple";
+import { test as authorizeScreensTest } from "./authorizeScreens";
+import { test as canisterCallsTest } from "./canisterCalls";
+import { test as scriptedAppTest } from "./scriptedApp";
 
 export const test = mergeTests(
   inertWorkaroundTest,
@@ -33,4 +36,7 @@ export const test = mergeTests(
   mcpTest,
   testAppTest,
   appleTest,
+  authorizeScreensTest,
+  canisterCallsTest,
+  scriptedAppTest,
 );

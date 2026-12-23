@@ -1,5 +1,7 @@
 import { test } from "../fixtures";
 import { expect } from "@playwright/test";
+import { skipEmailButton } from "../fixtures/authorizeScreens";
+import { attributesRequest, signInRequest } from "../fixtures/scriptedApp";
 import {
   addVirtualAuthenticator,
   authorize,
@@ -7,6 +9,7 @@ import {
   addCredentialToVirtualAuthenticator,
   createActorForCredential,
   createLegacyCredential,
+  showUpgradePanel,
   swapToLegacyOnlyIdentity,
 } from "../utils";
 
@@ -20,21 +23,7 @@ test("Can upgrade identity", async ({ page, identities }) => {
   );
   await swapToLegacyOnlyIdentity(actor, identities[0], legacyCredential);
 
-  // The dedicated upgrade panel on /authorize is gated by the
-  // GUIDED_UPGRADE feature flag, which only auto-enables when the page
-  // loads on a non-primary origin (legacy domain). Persisting the
-  // override in localStorage beats the domain-based default and gives
-  // every popup opened in this context a visible "Upgrade" entry.
-  await page.context().addInitScript(() => {
-    try {
-      window.localStorage.setItem(
-        "ii-localstorage-feature-flags__GUIDED_UPGRADE",
-        JSON.stringify(true),
-      );
-    } catch {
-      // localStorage may be locked in some test contexts.
-    }
-  });
+  await showUpgradePanel(page.context());
 
   // Verify identity can be upgraded multiple times via the dapp-driven
   // /authorize flow — the new canonical entry point for legacy users.
@@ -89,4 +78,57 @@ test("Can upgrade identity", async ({ page, identities }) => {
       await authPage.getByRole("button", { name: /Go to the app/ }).click();
     });
   }
+});
+
+test("holds the upgraded screen until the app's question is ready", async ({
+  page,
+  identities,
+  scriptedApp,
+  authorizeScreens,
+  holdCanisterCalls,
+}) => {
+  const legacyCredential = await createLegacyCredential(page);
+  const [identity] = identities;
+  const actor = await createActorForCredential(
+    identity.host,
+    identity.canisterId,
+    identity.credentials[0],
+  );
+  await swapToLegacyOnlyIdentity(actor, identity, legacyCredential);
+  await showUpgradePanel(page.context());
+
+  const reading = await holdCanisterCalls("list_available_attributes");
+  const authPage = await scriptedApp.open([
+    signInRequest(),
+    attributesRequest(["email"]),
+  ]);
+  const authenticatorId = await addVirtualAuthenticator(authPage);
+  await addCredentialToVirtualAuthenticator(
+    authPage,
+    authenticatorId,
+    legacyCredential,
+  );
+  await authPage.getByRole("button", { name: "Upgrade your identity" }).click();
+  const dialog = authPage.getByRole("dialog");
+  await dialog
+    .getByPlaceholder("Internet Identity number")
+    .fill(identity.identityNumber.toString());
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await dialog.getByLabel("Identity name").fill(identity.name);
+  await dialog.getByRole("button", { name: "Upgrade identity" }).click();
+  await authPage.getByRole("button", { name: /Go to the app/ }).click();
+
+  await reading.waitForCall();
+  await authorizeScreens.expectHeld(authPage);
+  reading.release();
+  await skipEmailButton(authPage).click();
+
+  await scriptedApp.response("sign-in");
+  await scriptedApp.response("attributes");
+  await authorizeScreens.expectShown(authPage, [
+    "sign-in methods",
+    "identity upgraded",
+    "email prompt",
+    "redirect",
+  ]);
 });
