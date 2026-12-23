@@ -112,7 +112,12 @@ fn describe_application<M: Memory + Clone>(
     }
 
     NotificationAppApplication {
-        delivery: find_delivery(storage, install.anchor, &origin, &subscriptions_here),
+        delivery: find_delivery(
+            storage,
+            anchor_number,
+            application_number,
+            &subscriptions_here,
+        ),
         origin,
         last_notified: config.last_notified_at_ns,
         muted: install
@@ -155,48 +160,27 @@ fn can_any_wake(subscriptions: &[InstalledAppSubscription]) -> bool {
         .any(|subscription| matches!(subscription.state, PathState::Wakes(_)))
 }
 
-/// What delivers the notifications of the app at `origin` on the device of the ICP Alerts install, where `subscriptions_here` are those of its
-/// installed web apps there. ICP Alerts does, unless they take every account the identity
-/// used at the app, on the app's own origin and on every frontend one was installed from.
+/// What delivers the notifications of the app numbered `application_number` on the device of
+/// the ICP Alerts install, where `subscriptions_here` are those of its installed web apps
+/// there. ICP Alerts does, unless they take all of them.
 fn find_delivery<M: Memory + Clone>(
     storage: &Storage<M>,
-    anchor: &Anchor,
-    origin: &FrontendHostname,
+    anchor_number: AnchorNumber,
+    application_number: ApplicationNumber,
     subscriptions_here: &[InstalledAppSubscription],
 ) -> NotificationAppApplicationDelivery {
     use NotificationAppApplicationDelivery::*;
 
-    if subscriptions_here.is_empty() {
-        return NotificationApp;
-    }
-    let taken_routes: BTreeSet<(Option<AccountNumber>, OriginSha256)> = subscriptions_here
+    let taken_routes: BTreeSet<(Principal, OriginSha256)> = subscriptions_here
         .iter()
-        .filter_map(|subscription| {
-            let account_number =
-                find_account_number(storage, anchor, subscription.account_principal)?;
-            Some((account_number, subscription.frontend_origin_hash))
+        .map(|subscription| {
+            (
+                subscription.account_principal,
+                subscription.frontend_origin_hash,
+            )
         })
         .collect();
-    let mut frontend_origin_hashes = BTreeSet::from([OriginSha256::from_origin(origin)]);
-    frontend_origin_hashes.extend(
-        subscriptions_here
-            .iter()
-            .map(|subscription| subscription.frontend_origin_hash),
-    );
-
-    let mut used_account_numbers = storage
-        .list_accounts(anchor.anchor_number(), origin)
-        .into_iter()
-        .filter(|account| account.last_used.is_some())
-        .map(|account| account.account_number)
-        .peekable();
-    let is_every_route_taken = used_account_numbers.peek().is_some()
-        && used_account_numbers.all(|account_number| {
-            frontend_origin_hashes.iter().all(|frontend_origin_hash| {
-                taken_routes.contains(&(account_number, *frontend_origin_hash))
-            })
-        });
-    if !is_every_route_taken {
+    if !storage.are_all_routes_taken(anchor_number, application_number, &taken_routes) {
         return NotificationApp;
     }
     if can_any_wake(subscriptions_here) {
@@ -204,16 +188,4 @@ fn find_delivery<M: Memory + Clone>(
     } else {
         InstalledAppDisabled
     }
-}
-
-/// The account of `anchor` that `account_principal` names, `None` inside for the default one.
-fn find_account_number<M: Memory + Clone>(
-    storage: &Storage<M>,
-    anchor: &Anchor,
-    account_principal: Principal,
-) -> Option<Option<AccountNumber>> {
-    storage
-        .lookup_account_with_principal(account_principal)
-        .filter(|account| account.anchor_number == anchor.anchor_number())
-        .map(|account| account.account_number)
 }
