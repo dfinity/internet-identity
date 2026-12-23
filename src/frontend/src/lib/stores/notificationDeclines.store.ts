@@ -1,0 +1,96 @@
+/**
+ * The apps each identity said "Not now" to on this browser.
+ *
+ * An app may ask to notify at every sign-in, so a "Not now" is kept for a while and
+ * answers the app without asking the user again. The Continue screen offers "Allow
+ * notifications" for such an app, which is how the user changes their mind. That choice is
+ * kept in memory only: it answers the request the user is signing in for.
+ */
+import { get, type Readable } from "svelte/store";
+import { storeLocalStorageKey } from "$lib/constants/store.constants";
+import { writableStored } from "./writable.store";
+
+/** When an app was declined, in milliseconds since the epoch, by identity number and then
+ *  by the app's origin. */
+export type NotificationDeclines = {
+  [identityNumber: string]: { [origin: string]: number };
+};
+
+/** How long a "Not now" answers for the user: as long as details they shared with an app
+ *  are shared again without asking. */
+export const DECLINE_LIFETIME_MILLIS = 30 * 24 * 60 * 60 * 1000;
+
+const declinesStore = writableStored<NotificationDeclines>({
+  key: storeLocalStorageKey.NotificationDeclines,
+  defaultValue: {},
+  version: 1,
+});
+
+/** The apps allowed on the Continue screen whose request has yet to be answered. */
+const allowedApps = new Set<string>();
+
+const allowedAppKey = (identityNumber: bigint, origin: string): string =>
+  `${identityNumber} ${origin}`;
+
+const isRecent = (declinedAtMillis: number): boolean =>
+  Date.now() - declinedAtMillis < DECLINE_LIFETIME_MILLIS;
+
+/** Whether `declines` holds a "Not now" from `identityNumber` to the app at `origin` that
+ *  still answers for them. */
+export const isDeclinedIn = (
+  declines: NotificationDeclines,
+  identityNumber: bigint,
+  origin: string,
+): boolean => {
+  const declinedAtMillis = declines[identityNumber.toString()]?.[origin];
+  return declinedAtMillis !== undefined && isRecent(declinedAtMillis);
+};
+
+const forgetDecline = (identityNumber: bigint, origin: string): void => {
+  declinesStore.update((declines) => {
+    const { [origin]: declinedAtMillis, ...otherApps } =
+      declines[identityNumber.toString()] ?? {};
+    if (declinedAtMillis === undefined) {
+      return declines;
+    }
+    return { ...declines, [identityNumber.toString()]: otherApps };
+  });
+};
+
+export const notificationDeclinesStore: Readable<NotificationDeclines> & {
+  isDeclined: (identityNumber: bigint, origin: string) => boolean;
+  /** Keeps a "Not now", and drops the identity's ones that no longer answer. */
+  decline: (identityNumber: bigint, origin: string) => void;
+  forget: (identityNumber: bigint, origin: string) => void;
+  /** The user ticked "Allow notifications" for the app they are signing in to. */
+  allow: (identityNumber: bigint, origin: string) => void;
+  /** Whether {@link allow} was called for this app since the last time this was asked. */
+  takeAllowed: (identityNumber: bigint, origin: string) => boolean;
+} = {
+  subscribe: declinesStore.subscribe,
+  isDeclined: (identityNumber, origin) =>
+    isDeclinedIn(get(declinesStore), identityNumber, origin),
+  decline: (identityNumber, origin) => {
+    declinesStore.update((declines) => {
+      const recentDeclines = Object.fromEntries(
+        Object.entries(declines[identityNumber.toString()] ?? {}).filter(
+          ([, declinedAtMillis]) => isRecent(declinedAtMillis),
+        ),
+      );
+      return {
+        ...declines,
+        [identityNumber.toString()]: {
+          ...recentDeclines,
+          [origin]: Date.now(),
+        },
+      };
+    });
+  },
+  forget: forgetDecline,
+  allow: (identityNumber, origin) => {
+    forgetDecline(identityNumber, origin);
+    allowedApps.add(allowedAppKey(identityNumber, origin));
+  },
+  takeAllowed: (identityNumber, origin) =>
+    allowedApps.delete(allowedAppKey(identityNumber, origin)),
+};

@@ -35,6 +35,11 @@ export type EnableNotificationsResult =
       reason: string;
     };
 
+/** Whether {@link turnOnNotifications} can run for `device` outside a press: only the
+ *  browser's own permission prompt needs one. */
+export const turnsOnWithoutPress = (device: DeviceNotificationState): boolean =>
+  device.source !== "browser" || device.permission === "granted";
+
 export const turnOnNotifications = async ({
   identityNumber,
   origin,

@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
+  allowNotificationsAndContinue,
   armPushNotifications,
   liftPermissionInSettings,
   promptCount,
@@ -81,14 +82,9 @@ test.describe("notification consent", () => {
     await testApp.expectMayNotNotify();
   });
 
-  /**
-   * "Not now" ends this request and nothing more.
-   *
-   * It used to quiet the app for a fortnight, which meant a user who meant "not
-   * right now" was not asked again for two weeks, and an app that asked got an
-   * answer no one had been shown. Remembering a no is the app's job.
-   */
-  test("an app that asks again after a refusal is asked again", async ({
+  /** The app may ask at every sign-in, so a "Not now" answers for the user until they
+   *  change their mind on the Continue screen. */
+  test('an app told "Not now" is told no until the user allows it on the Continue screen @slow', async ({
     context,
     testApp,
     identities,
@@ -110,14 +106,51 @@ test.describe("notification consent", () => {
     });
     await testApp.expectMayNotNotify();
 
+    // Nothing is pressed after Continue: the window closing is the app being answered.
+    await testApp.askToNotify(authenticate);
+    await testApp.expectMayNotNotify();
+
+    // The browser's prompt needs a press of its own, so the question opens for it.
     await testApp.askToNotify(async (authPage: Page) => {
-      await authenticate(authPage);
-      // Asked again rather than answered from what the last one said.
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await allowNotificationsAndContinue(authPage);
       await authPage
         .getByRole("button", { name: "Allow", exact: true })
         .click();
     });
+    await testApp.expectMayNotify();
+  });
 
+  test("an app allowed on the Continue screen is told yes with no screen where the browser already may notify @slow", async ({
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    await armPushNotifications(context);
+    const authenticate = continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    );
+
+    await testApp.open();
+    await testApp.signIn(authenticate);
+    await testApp.waitUntilSignedIn();
+
+    await testApp.askToNotify(async (authPage: Page) => {
+      await authenticate(authPage);
+      const notNow = authPage.getByRole("button", { name: "Not now" });
+      await expect(notNow).toBeVisible();
+      await liftPermissionInSettings(authPage);
+      await notNow.click();
+    });
+    await testApp.expectMayNotNotify();
+
+    // Nothing is pressed after Continue: the window closing is the flow finishing.
+    await testApp.askToNotify(async (authPage: Page) => {
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await allowNotificationsAndContinue(authPage);
+    });
     await testApp.expectMayNotify();
   });
 

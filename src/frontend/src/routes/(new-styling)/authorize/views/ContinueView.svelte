@@ -41,7 +41,11 @@
   import AccessLevelSelector from "$lib/components/ui/AccessLevelSelector.svelte";
   import type { AccessLevel } from "$lib/utils/accessLevel";
   import { accessLevelStore } from "$lib/stores/access-level.store";
-  import { READ_ONLY_MODE } from "$lib/state/featureFlags";
+  import { PUSH_NOTIFICATIONS, READ_ONLY_MODE } from "$lib/state/featureFlags";
+  import {
+    isDeclinedIn,
+    notificationDeclinesStore,
+  } from "$lib/stores/notificationDeclines.store";
   import Dialog from "$lib/components/ui/Dialog.svelte";
   import EditAccount from "$lib/components/views/EditAccount.svelte";
   import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
@@ -281,6 +285,17 @@
   const selectedIdentityNumber = $derived(
     $lastUsedIdentitiesStore.selected!.identityNumber,
   );
+  // An app the user said "Not now" to is not asked about, so this is where they change
+  // their mind.
+  const areNotificationsDeclined = $derived(
+    $PUSH_NOTIFICATIONS &&
+      isDeclinedIn(
+        $notificationDeclinesStore,
+        selectedIdentityNumber,
+        effectiveOrigin,
+      ),
+  );
+  let shouldAllowNotifications = $state(false);
   // Read from IndexedDB when the identity is selected (`undefined` until then,
   // `null` when there is none), so a press knows whether it needs a sign-in
   // without awaiting: Safari blocks a pop-up opened after an `await`.
@@ -302,6 +317,7 @@
     defaultAccountNumber = null;
     selectedAccountNumber = null;
     shouldShareAsBefore = true;
+    shouldAllowNotifications = false;
     accounts = undefined;
     storedSessionActor = undefined;
     const controller = new AbortController();
@@ -367,6 +383,12 @@
         effectiveOrigin,
         { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
       );
+      if (shouldAllowNotifications && $authenticationStore !== undefined) {
+        notificationDeclinesStore.allow(
+          $authenticationStore.identityNumber,
+          effectiveOrigin,
+        );
+      }
       onAuthorize(
         Promise.resolve(accountNumber),
         effectiveAccessLevel,
@@ -751,6 +773,21 @@
             disabled={isBusy}
           />
         </div>
+        {#if areNotificationsDeclined || shouldAllowNotifications}
+          <div class="flex h-13 flex-row items-center gap-3 px-4">
+            <label
+              for="{id}-allow-notifications"
+              class="text-text-secondary flex-1 cursor-pointer text-sm"
+            >
+              {$t`Allow notifications`}
+            </label>
+            <Checkbox
+              id="{id}-allow-notifications"
+              bind:checked={shouldAllowNotifications}
+              disabled={isBusy}
+            />
+          </div>
+        {/if}
       </div>
     </div>
   </div>

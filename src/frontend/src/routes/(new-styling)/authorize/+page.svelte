@@ -751,7 +751,7 @@
         disabledInstalledApps={context.disabledInstalledApps}
         isTurnedOn={context.isTurnedOn}
         isHeld={screen.isHeld}
-        onDone={() => notificationConsentStore.settle(context)}
+        onDone={(outcome) => notificationConsentStore.settle(context, outcome)}
       />
     {/key}
   {/if}

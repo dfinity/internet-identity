@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notificationDeclinesStore } from "./notificationDeclines.store";
+
+vi.mock("$app/environment", () => ({ browser: true }));
+
+const IDENTITY = BigInt(10_000);
+const OTHER_IDENTITY = BigInt(20_000);
+const APP = "https://app.example.com";
+const OTHER_APP = "https://other.example.com";
+const DAY_MILLIS = 86_400_000;
+
+const { isDeclined, decline, forget, allow, takeAllowed } =
+  notificationDeclinesStore;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  for (const identityNumber of [IDENTITY, OTHER_IDENTITY]) {
+    for (const origin of [APP, OTHER_APP]) {
+      forget(identityNumber, origin);
+      takeAllowed(identityNumber, origin);
+    }
+  }
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("notificationDeclinesStore", () => {
+  it("keeps a decline for that identity and app only", () => {
+    decline(IDENTITY, APP);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(true);
+    expect(isDeclined(IDENTITY, OTHER_APP)).toBe(false);
+    expect(isDeclined(OTHER_IDENTITY, APP)).toBe(false);
+  });
+
+  it("keeps a decline for 30 days", () => {
+    decline(IDENTITY, APP);
+
+    vi.advanceTimersByTime(30 * DAY_MILLIS - 1);
+    expect(isDeclined(IDENTITY, APP)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+  });
+
+  it("drops the declines that no longer answer from storage", () => {
+    decline(IDENTITY, APP);
+    vi.advanceTimersByTime(30 * DAY_MILLIS);
+    decline(IDENTITY, OTHER_APP);
+
+    const stored = localStorage.getItem("ii-notification-declines");
+    expect(stored).toContain(OTHER_APP);
+    expect(stored).not.toContain(APP);
+  });
+
+  it("forgets one app and leaves the others", () => {
+    decline(IDENTITY, APP);
+    decline(IDENTITY, OTHER_APP);
+
+    forget(IDENTITY, APP);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+    expect(isDeclined(IDENTITY, OTHER_APP)).toBe(true);
+  });
+
+  it("answers one request for an app allowed on the Continue screen", () => {
+    decline(IDENTITY, APP);
+
+    allow(IDENTITY, APP);
+
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(OTHER_IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(IDENTITY, OTHER_APP)).toBe(false);
+    expect(takeAllowed(IDENTITY, APP)).toBe(true);
+    expect(takeAllowed(IDENTITY, APP)).toBe(false);
+  });
+});
