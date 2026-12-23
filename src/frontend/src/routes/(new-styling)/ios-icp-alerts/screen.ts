@@ -1,3 +1,4 @@
+import type { SetNotificationAppApplicationMutedError } from "$lib/generated/internet_identity_types";
 import { isCanisterError, throwCanisterError } from "$lib/utils/utils";
 import { browserAndSystem, describeBrowser } from "$lib/utils/describeBrowser";
 import { ensureAppKey } from "$lib/utils/notifications/notificationAppKey";
@@ -253,20 +254,36 @@ export const listApps = async (identityNumbers: bigint[]): Promise<Screen> => {
   };
 };
 
-/** Switches the app at `origin` off, or back on, for one identity on this device. */
+/** Switches the app at `origin` off, or back on, for one identity on this device.
+ *  `not-served` where ICP Alerts no longer notifies the identity here, because it signed
+ *  out or switched ICP Alerts off since the apps were listed. */
 export const switchApp = async (
   identityNumber: bigint,
   origin: string,
   isMuted: boolean,
-): Promise<void> => {
+): Promise<"switched" | "not-served"> => {
   const actor = await appKeyActor(await ensureAppKey());
-  await actor
-    .set_notification_app_application_muted({
-      anchor_number: identityNumber,
-      origin,
-      muted: isMuted,
-    })
-    .then(throwCanisterError);
+  try {
+    await actor
+      .set_notification_app_application_muted({
+        anchor_number: identityNumber,
+        origin,
+        muted: isMuted,
+      })
+      .then(throwCanisterError);
+    return "switched";
+  } catch (error) {
+    if (isCanisterError<SetNotificationAppApplicationMutedError>(error)) {
+      switch (error.type) {
+        case "NoNotificationApp":
+        case "InvalidBrowserKey":
+          return "not-served";
+        case "InternalCanisterError":
+          throw error;
+      }
+    }
+    throw error;
+  }
 };
 
 /** Settles against the canister as the app, for a permission the page has just read. */

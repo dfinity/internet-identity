@@ -9,13 +9,16 @@
 
   interface Props {
     app: AlertsApp;
+    /** Another app in the list goes by the same name, so this one shows its hostname. */
+    isNameShared: boolean;
     onSwitch: (isMuted: boolean) => Promise<void>;
   }
 
-  const { app, onSwitch }: Props = $props();
+  const { app, isNameShared, onSwitch }: Props = $props();
 
   const metadataStore = $derived(getAppMetadataStore(app.origin));
-  const name = $derived($metadataStore.name ?? originLabel(appUrl(app.origin)));
+  const hostname = $derived(originLabel(appUrl(app.origin)));
+  const name = $derived($metadataStore.name ?? hostname);
   const isOff = $derived(app.isMuted || app.delivery === "own-app-off");
   const isDuplicate = $derived(app.maybeNotifiesTwice && !app.isMuted);
 
@@ -48,6 +51,9 @@
     >
       {name}
     </span>
+    {#if isNameShared}
+      <span class="text-text-tertiary truncate text-sm/[19px]">{hostname}</span>
+    {/if}
     <span
       class={[
         "text-sm/[19px]",
@@ -75,7 +81,7 @@
       checked={!app.isMuted}
       disabled={isSwitching}
       onchange={() => void handleSwitch()}
-      aria-label={name}
+      aria-label={isNameShared ? `${name}, ${hostname}` : name}
     />
   {/if}
 </div>
