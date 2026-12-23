@@ -289,6 +289,21 @@ export const discoverSsoConfig = async (
       return toResult(status.Resolved);
     }
 
+    if (
+      "Failed" in status &&
+      status.Failed.retry_after[0] !== undefined &&
+      !anonymousAgent.hasSyncedTime()
+    ) {
+      // A failed sync leaves the agent's time difference at 0, so
+      // `retry_after` is then read as if the browser clock were the IC's.
+      await waitUntil(
+        deadlineMillis,
+        signal,
+        anonymousAgent.syncTime({ canisterId }),
+      );
+      throwIfAborted(signal);
+    }
+
     const pendingGapMillis = Math.min(
       discoverSsoCallCount * PENDING_GAP_STEP_MILLIS,
       MAX_PENDING_GAP_MILLIS,
@@ -296,16 +311,6 @@ export const discoverSsoConfig = async (
     let resumeAtMillis = Date.now() + pendingGapMillis;
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
-      if (retryAfterNs !== undefined && !anonymousAgent.hasSyncedTime()) {
-        // A failed sync leaves the agent's time difference at 0, so
-        // `retry_after` is then read as if the browser clock were the IC's.
-        await waitUntil(
-          deadlineMillis,
-          signal,
-          anonymousAgent.syncTime({ canisterId }),
-        );
-        throwIfAborted(signal);
-      }
       const retryAfterMillis =
         retryAfterNs !== undefined
           ? nanosToMillis(retryAfterNs) - anonymousAgent.getTimeDiffMsecs()

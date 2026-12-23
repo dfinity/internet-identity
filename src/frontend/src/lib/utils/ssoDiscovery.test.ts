@@ -409,6 +409,31 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
+    it("fails with the retry time, not a timeout, when the time sync stalls past the 30-second budget", async () => {
+      vi.useFakeTimers();
+      vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);
+      vi.mocked(anonymousAgent.syncTime).mockReturnValue(
+        new Promise<void>(() => {}),
+      );
+      const retryAfterMillis = Date.now() + 10_000;
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue(
+        failedUntil(retryAfterMillis),
+      );
+
+      const errorPromise = discoverSsoConfig("dfinity.org").catch(
+        (e: unknown) => e,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const error = await errorPromise;
+
+      expect(error).toBeInstanceOf(DomainNotConfiguredError);
+      if (error instanceof DomainNotConfiguredError) {
+        expect(error.reason).toBe("failed");
+        expect(error.retryAfter).toEqual(new Date(retryAfterMillis));
+      }
+      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
+    });
+
     it("fails at once with the retry time when a Failed status's retry_after lies past the 30-second budget", async () => {
       vi.useFakeTimers();
       const retryAfterMillis = Date.now() + 30_001;
