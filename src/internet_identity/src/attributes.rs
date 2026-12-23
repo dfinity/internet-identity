@@ -455,7 +455,7 @@ impl Anchor {
         sso_session_expiry_ns: Option<u64>,
         declined_attributes: Vec<AttributeKey>,
     ) -> Result<Vec<u8>, PrepareIcrc3AttributeError> {
-        let problems = attribute_decisions::declined_attribute_problems(self, &declined_attributes);
+        let problems = attribute_decisions::check_declined_attributes(self, &declined_attributes);
         if !problems.is_empty() {
             return Err(PrepareIcrc3AttributeError::ValidationError { problems });
         }

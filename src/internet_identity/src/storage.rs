@@ -2821,15 +2821,15 @@ impl<M: Memory + Clone> Storage<M> {
 
         // A write that leaves the config alone but adds or drops an account still keeps
         // the stored choices to the accounts it leaves behind.
-        let config = match config {
+        let config_to_store = match config {
             None if accounts_changed => self
                 .anchor_application_config(anchor_number, application_number)
                 .filter(|stored_config| stored_config.attribute_decisions.is_some()),
             config => config,
         };
-        let config = config
+        let pruned_config = config_to_store
             .map(|config| {
-                self.with_attribute_decisions_of_listed_accounts(
+                self.drop_attribute_decisions_of_unlisted_accounts(
                     anchor_number,
                     &origin,
                     &references,
@@ -2840,7 +2840,7 @@ impl<M: Memory + Clone> Storage<M> {
             .transpose()?;
 
         Ok(ValidatedAccountReferenceListWrite {
-            written: Some((writes, config.clone())),
+            written: Some((writes, pruned_config.clone())),
             origin,
             application_number: Some(application_number),
             application: Self::application_write(
@@ -2857,7 +2857,7 @@ impl<M: Memory + Clone> Storage<M> {
             ),
             list,
             records,
-            config,
+            config: pruned_config,
             deltas,
             principal_salt,
             accounts_changed,
@@ -2869,11 +2869,11 @@ impl<M: Memory + Clone> Storage<M> {
         })
     }
 
-    /// `config`, which `anchor_number` stores at `origin`, holding attribute choices only
-    /// for the accounts the account reference list `references` holds, so a choice never
-    /// outlives its account. `records` are the account records the same write stores: an
+    /// Drops from `config`, which `anchor_number` stores at `origin`, the attribute choices of
+    /// every account the account reference list `references` does not hold, so a choice never
+    /// outlives its account, and returns what is left. `records` are the account records the same write stores: an
     /// account named by it derives its principal from its record before that is stored.
-    fn with_attribute_decisions_of_listed_accounts(
+    fn drop_attribute_decisions_of_unlisted_accounts(
         &self,
         anchor_number: AnchorNumber,
         origin: &FrontendHostname,

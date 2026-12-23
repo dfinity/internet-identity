@@ -3956,7 +3956,7 @@ mod attribute_sharing {
             sso_session_domain,
             include_private_relay_emails,
         );
-        Ok(attribute_decisions::with_attribute_metadata(
+        Ok(attribute_decisions::add_attribute_metadata(
             anchor.anchor_number(),
             rows,
             decisions_account,

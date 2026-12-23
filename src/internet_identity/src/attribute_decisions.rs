@@ -52,7 +52,7 @@ pub struct AttributeDecision {
 
 /// The problems with `declined_attributes`, keys an app asked for that the user did not
 /// share: one per key whose scope `anchor` holds no linked account for.
-pub fn declined_attribute_problems(
+pub fn check_declined_attributes(
     anchor: &Anchor,
     declined_attributes: &[AttributeKey],
 ) -> Vec<String> {
@@ -111,8 +111,10 @@ pub fn record_attribute_decisions(
             );
         }
 
-        config
-            .set_attribute_decisions(account_principal, bounded_decisions(anchor, decisions, now));
+        config.set_attribute_decisions(
+            account_principal,
+            keep_newest_decisions(anchor, decisions, now),
+        );
         storage.write_anchor_application_config(anchor_number, origin, config, now)
     })
 }
@@ -120,7 +122,7 @@ pub fn record_attribute_decisions(
 /// `decisions`, less the ones older than [`ATTRIBUTE_DECISION_RETENTION_NS`] at `now`, the
 /// ones whose key `anchor` no longer holds a scope or a shared value for, and the oldest
 /// beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`].
-fn bounded_decisions(
+fn keep_newest_decisions(
     anchor: &Anchor,
     decisions: BTreeMap<String, AttributeDecision>,
     now: Timestamp,
@@ -212,7 +214,7 @@ fn current_value_hashes(anchor: &Anchor, key: &AttributeKey) -> BTreeSet<[u8; 32
 /// neither choice has no metadata. Choices older than [`ATTRIBUTE_DECISION_RETENTION_NS`]
 /// at `now` count as none. No row has metadata where `decisions_account` is `None` or names
 /// no account of `anchor_number`.
-pub fn with_attribute_metadata(
+pub fn add_attribute_metadata(
     anchor_number: AnchorNumber,
     rows: Vec<(String, Vec<u8>)>,
     decisions_account: Option<AttributeDecisionsAccount>,
@@ -353,7 +355,7 @@ mod tests {
             ("favorite_color".to_string(), declined(NOW_NS)),
         ]);
 
-        let kept_keys: Vec<String> = bounded_decisions(&anchor, decisions, NOW_NS)
+        let kept_keys: Vec<String> = keep_newest_decisions(&anchor, decisions, NOW_NS)
             .into_keys()
             .collect();
 
@@ -377,7 +379,7 @@ mod tests {
         }
         assert_eq!(decisions.len(), 33);
 
-        let kept_decisions = bounded_decisions(&anchor, decisions, NOW_NS);
+        let kept_decisions = keep_newest_decisions(&anchor, decisions, NOW_NS);
 
         assert_eq!(kept_decisions.len(), 32);
         assert!(!kept_decisions.contains_key("sso:d10.example:verified_email"));
