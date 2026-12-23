@@ -121,7 +121,7 @@ pub(super) fn linked_phone_with(
     link(env, phone_with(env, subscribe_installed_apps))
 }
 
-fn link(env: &PocketIc, phone: Phone) -> Phone {
+pub(super) fn link(env: &PocketIc, phone: Phone) -> Phone {
     prepare_link(env, &phone);
     assert_eq!(claim(env, &phone, safari(), &link_key()), Ok(()));
     phone
@@ -160,7 +160,7 @@ fn claim(
     .expect("claim rejected")
 }
 
-fn link_status(env: &PocketIc, phone: &Phone) -> SameDeviceLinkStatus {
+pub(super) fn link_status(env: &PocketIc, phone: &Phone) -> SameDeviceLinkStatus {
     app_get_same_device_link_status(env, phone.canister_id, phone.pwa)
         .expect("status rejected")
         .expect("status refused")
