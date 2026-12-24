@@ -1,9 +1,12 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
-import { ECDSAKeyIdentity } from "@icp-sdk/core/identity";
-import { get } from "svelte/store";
-import type { JsonRequest } from "$lib/utils/transport/utils";
-import { channelErrorStore, channelStore } from "$lib/stores/channelStore";
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
+import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
+import { Principal } from "@icp-sdk/core/principal";
+import { get, type Writable } from "svelte/store";
+import type { AuthorizationFlow } from "$lib/stores/authorization.store";
+import type { channelRequestHandlers } from "$lib/stores/channelStore";
+import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -11,49 +14,399 @@ vi.mock("$lib/globals", async () => {
     agentOptions: {},
     canisterId: Principal.fromText("rwlgt-iiaaa-aaaaa-aaaaa-cai"),
     backendCanisterConfig: { openid_configs: [] },
-    frontendCanisterConfig: { related_origins: [], dev_csp: [] },
+    frontendCanisterConfig: {
+      related_origins: [],
+      dev_csp: [],
+      // Legacy attributes are only served to listed apps, or to any app in development.
+      fetch_root_key: [true],
+    },
     getPrimaryOrigin: () => undefined,
     getConfiguredFeatureFlag: () => undefined,
     notificationsEnabled: () => true,
   };
 });
+vi.mock("$lib/stores/authentication.store", async () => {
+  const { writable } = await import("svelte/store");
+  return { authenticationStore: writable<unknown>(undefined) };
+});
 
-it("shows an error where an app has more than 100 sign-ins waiting", async () => {
+const APP_ORIGIN = "https://app.example.com";
+const ISSUER = "https://accounts.example.com";
+const SSO_DOMAIN = "example.org";
+const IDENTITY_NUMBER = BigInt(10_000);
+const NONCE = btoa("n".repeat(32));
+
+const REGULAR: AuthorizationFlow = { type: "regular" };
+const ONE_CLICK_OPENID: AuthorizationFlow = {
+  type: "1-click-openid",
+  issuer: ISSUER,
+};
+const ONE_CLICK_SSO: AuthorizationFlow = {
+  type: "1-click-sso",
+  domain: SSO_DOMAIN,
+};
+const EVERY_FLOW = [REGULAR, ONE_CLICK_OPENID, ONE_CLICK_SSO];
+
+/** The questions an app's request can put to the user. */
+type Question = "attributes" | "notifications";
+
+/** A request that one handler takes, for the order tests below. */
+interface OrderCase {
+  method: string;
+  params?: JsonRequest["params"];
+  /** The kinds of sign-in at which the handler takes this request. */
+  flows: AuthorizationFlow[];
+  /** The question the user has to answer first. */
+  question?: Question;
+}
+
+/** An app's public key, base64 DER encoded. */
+const APP_PUBLIC_KEY = btoa(
+  String.fromCharCode(
+    ...new Uint8Array(
+      (await ECDSAKeyIdentity.generate()).getPublicKey().toDer(),
+    ),
+  ),
+);
+
+/** One entry for every handler of the channel, so a handler without one doesn't type
+ *  check. */
+const ORDER_CASES: Record<keyof typeof channelRequestHandlers, OrderCase> = {
+  supportedStandards: {
+    method: "icrc25_supported_standards",
+    flows: EVERY_FLOW,
+  },
+  permissions: { method: "icrc25_permissions", flows: EVERY_FLOW },
+  delegation: {
+    method: "icrc34_delegation",
+    params: { publicKey: APP_PUBLIC_KEY },
+    flows: EVERY_FLOW,
+  },
+  sessionDelegation: {
+    method: "ii_session_delegation",
+    params: { sessionPublicKey: APP_PUBLIC_KEY },
+    flows: EVERY_FLOW,
+  },
+  notificationConsent: {
+    method: "ii_notification_consent",
+    params: { installedApp: true },
+    flows: EVERY_FLOW,
+    question: "notifications",
+  },
+  legacyAttributes: {
+    method: "ii_attributes",
+    params: { attributes: [`openid:${ISSUER}:email`] },
+    flows: [ONE_CLICK_OPENID],
+  },
+  oneClickOpenIdAttributes: {
+    method: "ii-icrc3-attributes",
+    params: { keys: [`openid:${ISSUER}:email`], nonce: NONCE },
+    flows: [ONE_CLICK_OPENID],
+  },
+  oneClickSsoAttributes: {
+    method: "ii-icrc3-attributes",
+    params: { keys: [`sso:${SSO_DOMAIN}:email`], nonce: NONCE },
+    flows: [ONE_CLICK_SSO],
+  },
+  consentAttributes: {
+    method: "ii-icrc3-attributes",
+    params: { keys: ["email"], nonce: NONCE },
+    flows: EVERY_FLOW,
+    question: "attributes",
+  },
+};
+
+/** An order case with the name of its handler, which is also the id of its request. */
+type NamedCase = OrderCase & { name: string };
+
+const NAMED_CASES: NamedCase[] = Object.entries(ORDER_CASES).map(
+  ([name, orderCase]) => ({ name, ...orderCase }),
+);
+
+const casesAt = (flow: AuthorizationFlow): NamedCase[] =>
+  NAMED_CASES.filter(({ flows }) => flows.includes(flow));
+
+const requestOf = ({ name, method, params }: NamedCase): JsonRequest => ({
+  jsonrpc: "2.0",
+  id: name,
+  method,
+  params,
+});
+
+/** Answers for the canister as `IDENTITY_NUMBER`, which has an email address at every
+ *  provider and has not allowed notifications. */
+const createActor = async () => {
+  const canisterKey = await ECDSAKeyIdentity.generate();
+  const expiresAtMillis = Date.now() + 60 * 60 * 1000;
+  const expiration = BigInt(expiresAtMillis) * BigInt(1_000_000);
+  const chain = await DelegationChain.create(
+    canisterKey,
+    canisterKey.getPublicKey(),
+    new Date(expiresAtMillis),
+  );
+  const user_key = new Uint8Array(chain.publicKey);
+  const signed_delegation = {
+    delegation: {
+      pubkey: new Uint8Array(chain.delegations[0].delegation.pubkey),
+      expiration,
+      targets: [],
+      permissions: [],
+    },
+    signature: new Uint8Array(chain.delegations[0].signature),
+  };
+  const email = new TextEncoder().encode("user@example.com");
+  const respondWith = (value: unknown) => () => Promise.resolve({ Ok: value });
+
+  return {
+    prepare_account_delegation: respondWith({ user_key, expiration }),
+    get_account_delegation: respondWith(signed_delegation),
+    prepare_account_session: respondWith({
+      user_key,
+      expiration,
+      session_id: BigInt(1),
+      account_principal: Principal.anonymous(),
+      browser_id: BigInt(1),
+    }),
+    get_account_session: respondWith({ signed_delegation }),
+    notification_consent_granted: () => Promise.resolve(false),
+    prepare_attributes: respondWith({
+      attributes: [],
+      issued_at_timestamp_ns: BigInt(0),
+    }),
+    get_attributes: respondWith({
+      certified_attributes: [],
+      expires_at_timestamp_ns: expiration,
+    }),
+    list_available_attributes: respondWith(
+      [`openid:${ISSUER}:email`, `sso:${SSO_DOMAIN}:email`].map((key) => [
+        key,
+        email,
+        [],
+      ]),
+    ),
+    identity_info: respondWith({
+      email_recovery: [],
+      verified_emails: [],
+      openid_credentials: [],
+    }),
+    prepare_icrc3_attributes: respondWith({ message: new Uint8Array(1) }),
+    get_icrc3_attributes: respondWith({ signature: new Uint8Array(1) }),
+  };
+};
+
+/** Loads the `/authorize` modules anew, as opening the page does, with a window of the
+ *  app next to it. */
+const openPage = async () => {
+  vi.resetModules();
+  const { channelErrorStore, channelStore } =
+    await import("$lib/stores/channelStore");
+  const { authorizationStore } =
+    await import("$lib/stores/authorization.store");
+  const { authorizeScreenStore } =
+    await import("$lib/stores/authorizeScreen.store");
+  const { attributeConsentStore } =
+    await import("$lib/stores/attributeConsent.store");
+  const { notificationConsentStore } =
+    await import("$lib/stores/notificationConsent.store");
+  const { authenticationStore } =
+    await import("$lib/stores/authentication.store");
+  const { default: featureFlags } = await import("$lib/state/featureFlags");
+  featureFlags.PUSH_NOTIFICATIONS.set(true);
+  const signedInStore = authenticationStore as unknown as Writable<unknown>;
+  signedInStore.set(undefined);
+
   const appWindow = document.body.appendChild(
     document.createElement("iframe"),
   ).contentWindow;
   if (appWindow === null) {
     throw new Error("The window of the app has no content");
   }
-  vi.spyOn(appWindow, "postMessage").mockImplementation(() => {});
-  const sendRequest = (request: JsonRequest) =>
+  const responses: JsonResponse[] = [];
+  vi.spyOn(appWindow, "postMessage").mockImplementation(
+    (response: JsonResponse) => {
+      if (response.id !== "heartbeat") {
+        responses.push(response);
+      }
+    },
+  );
+  const send = (request: JsonRequest) =>
     window.dispatchEvent(
       new MessageEvent("message", {
         data: request,
-        origin: "https://app.example.com",
+        origin: APP_ORIGIN,
         source: appWindow,
       }),
     );
-  channelStore.establish();
-  sendRequest({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
-  await vi.waitFor(() => expect(get(channelStore)).toBeDefined());
-  const appIdentity = await ECDSAKeyIdentity.generate();
-  const publicKey = btoa(
-    String.fromCharCode(...new Uint8Array(appIdentity.getPublicKey().toDer())),
+
+  const errors: string[] = [];
+  channelErrorStore.subscribe((error) => {
+    if (error !== undefined) {
+      errors.push(error);
+    }
+  });
+
+  return {
+    responses,
+    errors,
+    send,
+    connect: () => {
+      channelStore.establish();
+      send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
+    },
+    isConnected: () => get(channelStore) !== undefined,
+    /** Signs in and continues to the app, as the user does at a sign-in of kind `flow`. */
+    continueToApp: async (flow: AuthorizationFlow) => {
+      authorizationStore.setFlow(flow);
+      signedInStore.set({
+        identityNumber: IDENTITY_NUMBER,
+        identity: new AnonymousIdentity(),
+        actor: await createActor(),
+        authMethod: { passkey: { credentialId: new Uint8Array() } },
+      });
+      authorizationStore.authorize(
+        Promise.resolve(undefined),
+        "full-access",
+        undefined,
+        false,
+      );
+    },
+    /** Answers every question except `unansweredQuestion` as soon as it can be
+     *  answered, and returns the ones that were asked. */
+    answerQuestions: (unansweredQuestion?: Question) => {
+      const questions: Question[] = [];
+      authorizeScreenStore.subscribe((screen) => {
+        if (
+          screen.isHeld ||
+          (screen.type !== "attributes" && screen.type !== "notifications") ||
+          (screen.type === "attributes" && screen.isLoading)
+        ) {
+          return;
+        }
+        questions.push(screen.type);
+        if (screen.type === unansweredQuestion) {
+          return;
+        }
+        if (screen.type === "attributes") {
+          attributeConsentStore.setConsent({
+            attributes: [],
+            offeredAttributes: [],
+          });
+        } else {
+          notificationConsentStore.settle(screen.context);
+        }
+      });
+      return questions;
+    },
+  };
+};
+
+/** Resolves once `responses` holds a response to each of `cases`, and checks that there
+ *  is exactly one for each and that it is not an error. */
+const expectOneResultEach = async (
+  responses: JsonResponse[],
+  cases: NamedCase[],
+) => {
+  await vi.waitFor(() => {
+    expect(new Set(responses.map(({ id }) => id)).size).toBe(cases.length);
+  });
+  expect(
+    responses.map((response) => [response.id, "result" in response]).sort(),
+  ).toEqual(cases.map(({ name }) => [name, true]).sort());
+};
+
+const questionsOf = (cases: NamedCase[]) =>
+  cases.flatMap(({ question }) => question ?? []).sort();
+
+describe("the order of an app's requests", () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  describe.each(NAMED_CASES)("$name", (orderCase) => {
+    it.each(orderCase.flows)(
+      "is answered once at a $type sign-in, sent before or after every other request",
+      async (flow) => {
+        const otherCases = casesAt(flow).filter(
+          ({ name }) => name !== orderCase.name,
+        );
+        for (const cases of [
+          [orderCase, ...otherCases],
+          [...otherCases, orderCase],
+        ]) {
+          const page = await openPage();
+          const questions = page.answerQuestions();
+
+          page.connect();
+          cases.map(requestOf).forEach(page.send);
+          await page.continueToApp(flow);
+
+          await expectOneResultEach(page.responses, cases);
+          expect(questions.sort()).toEqual(questionsOf(cases));
+          expect(page.errors).toEqual([]);
+        }
+      },
+    );
+  });
+
+  it.each(EVERY_FLOW)(
+    "is followed at a $type sign-in when each request is sent after the last answer",
+    async (flow) => {
+      const cases = casesAt(flow);
+      const page = await openPage();
+      const questions = page.answerQuestions();
+      page.connect();
+      await page.continueToApp(flow);
+
+      for (const [index, orderCase] of cases.entries()) {
+        page.send(requestOf(orderCase));
+        await expectOneResultEach(page.responses, cases.slice(0, index + 1));
+      }
+
+      expect(questions.sort()).toEqual(questionsOf(cases));
+      expect(page.errors).toEqual([]);
+    },
   );
+
+  it.each(["attributes", "notifications"] as const)(
+    "lets only requests that need no sign-in be answered while the %s question is open",
+    async (question) => {
+      const page = await openPage();
+      const questions = page.answerQuestions(question);
+      const isStateless = ({ method }: NamedCase) =>
+        method.startsWith("icrc25_");
+      const statelessCases = NAMED_CASES.filter(isStateless);
+      page.connect();
+      casesAt(REGULAR)
+        .filter((orderCase) => !isStateless(orderCase))
+        .map(requestOf)
+        .forEach(page.send);
+      await page.continueToApp(REGULAR);
+      await vi.waitFor(() => expect(questions).toContain(question));
+
+      statelessCases.map(requestOf).forEach(page.send);
+
+      await expectOneResultEach(page.responses, statelessCases);
+    },
+  );
+});
+
+it("shows an error where an app has more than 100 sign-ins waiting", async () => {
+  const page = await openPage();
+  page.connect();
   const requestSignIn = (id: number) =>
-    sendRequest({
+    page.send({
       jsonrpc: "2.0",
       id,
       method: "icrc34_delegation",
-      params: { publicKey },
+      params: { publicKey: APP_PUBLIC_KEY },
     });
 
   for (let id = 1; id <= 100; id++) {
     requestSignIn(id);
   }
-  expect(get(channelErrorStore)).toBeUndefined();
+  await vi.waitFor(() => expect(page.isConnected()).toBe(true));
+  expect(page.errors).toEqual([]);
 
   requestSignIn(101);
-  expect(get(channelErrorStore)).toBe("invalid-request");
+  expect(page.errors).toEqual(["invalid-request"]);
 });

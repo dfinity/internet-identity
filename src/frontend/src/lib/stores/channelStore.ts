@@ -11,13 +11,17 @@
  *  - Exposing error and idle state for the UI to react to.
  */
 import { derived, get, type Readable, writable } from "svelte/store";
-import type { ChannelOptions, Transport } from "$lib/utils/transport/utils";
+import type {
+  Channel,
+  ChannelOptions,
+  JsonRequest,
+  Transport,
+} from "$lib/utils/transport/utils";
 import { PostMessageTransport } from "$lib/utils/transport/postMessage";
 import { PostMessageUnsupportedError } from "$lib/utils/transport/postMessage";
 import { LegacyTransport } from "$lib/utils/transport/legacy";
 import { UrlTransport } from "$lib/utils/transport/url";
 import { frontendCanisterConfig, getPrimaryOrigin } from "$lib/globals";
-import type { Channel } from "$lib/utils/transport/utils";
 import {
   handleSupportedStandards,
   handlePermissions,
@@ -82,6 +86,32 @@ const getTransports = (): Transport[] => {
 };
 
 // ---------------------------------------------------------------------------
+// Request handlers
+// ---------------------------------------------------------------------------
+
+/** Makes the listener that takes the requests of one kind from `channel` and ignores
+ *  all others. `onError` puts the page in its error state. */
+type RequestHandler = (
+  channel: Channel,
+  onError: (error: ChannelError) => void,
+) => (request: JsonRequest) => void | Promise<void>;
+
+/** Every request handler, in the order they listen in. Requests that arrived before
+ *  them reach the first handler, then the next, so handlers and not the app decide the
+ *  order those are taken in. */
+export const channelRequestHandlers = {
+  supportedStandards: handleSupportedStandards,
+  permissions: handlePermissions,
+  delegation: handleDelegationRequest,
+  sessionDelegation: handleSessionDelegationRequest,
+  notificationConsent: handleNotificationConsentRequest,
+  legacyAttributes: handleLegacyAttributes,
+  oneClickOpenIdAttributes: handleIcrc3OneClickOpenIdAttributes,
+  oneClickSsoAttributes: handleIcrc3OneClickSsoAttributes,
+  consentAttributes: handleIcrc3ConsentAttributes,
+} satisfies Record<string, RequestHandler>;
+
+// ---------------------------------------------------------------------------
 // Stores
 // ---------------------------------------------------------------------------
 
@@ -106,18 +136,8 @@ export const channelStore: ChannelStore = {
 
       const onError = (error: ChannelError) => channelErrorStore.set(error);
 
-      const requestHandlers = [
-        handleSupportedStandards(channel),
-        handlePermissions(channel),
-        handleDelegationRequest(channel, onError),
-        handleSessionDelegationRequest(channel, onError),
-        handleNotificationConsentRequest(channel, onError),
-        handleLegacyAttributes(channel, onError),
-        handleIcrc3OneClickOpenIdAttributes(channel, onError),
-        handleIcrc3OneClickSsoAttributes(channel, onError),
-        handleIcrc3ConsentAttributes(channel, onError),
-      ];
-      for (const handleRequest of requestHandlers) {
+      for (const makeListener of Object.values(channelRequestHandlers)) {
+        const handleRequest = makeListener(channel, onError);
         channel.addEventListener("request", (request) => {
           if (!isRequestLimitExceeded()) {
             void handleRequest(request);
