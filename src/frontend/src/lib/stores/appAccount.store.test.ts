@@ -36,8 +36,8 @@ const loadPage = async () => {
     await import("$lib/stores/authentication.store");
   // Mocked as a plain writable above, which outlives a module reset; only its real type
   // is in scope here.
-  const signedIn = authenticationStore as unknown as Writable<unknown>;
-  signedIn.set(undefined);
+  const signedInStore = authenticationStore as unknown as Writable<unknown>;
+  signedInStore.set(undefined);
   const { purgeAppSessions, rememberAppAccount } =
     await import("$lib/stores/app-session.store");
   await Promise.all(
@@ -54,7 +54,7 @@ const loadPage = async () => {
     authorizationStore,
     /** Signs in and authorizes the identity `identityNumber`. */
     authorizeAs: (identityNumber: bigint) => {
-      signedIn.set({ identityNumber, identity: new AnonymousIdentity() });
+      signedInStore.set({ identityNumber, identity: new AnonymousIdentity() });
       authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     },
     setHint: (hint: string | undefined, isOneClick = false) =>
@@ -223,21 +223,25 @@ describe("selectAppAccount", () => {
         identityNumber: LAST_USED_IDENTITY,
         accountNumber: BigInt(8),
       };
-      const refreshAs = (identityNumber: bigint, accountNumbers: bigint[]) =>
+      const refreshAccountAs = (
+        identityNumber: bigint,
+        accountNumbers: bigint[],
+      ) =>
         app.refreshAppAccount(
           {
             identityNumber,
             actor: {
               get_accounts: () =>
                 Promise.resolve({
-                  Ok: [[], ...accountNumbers.map((number) => [number])].map(
-                    (account_number) => ({
-                      name: [],
-                      origin: ORIGIN,
-                      account_number,
-                      last_used: [],
-                    }),
-                  ),
+                  Ok: [
+                    [],
+                    ...accountNumbers.map((accountNumber) => [accountNumber]),
+                  ].map((account_number) => ({
+                    name: [],
+                    origin: ORIGIN,
+                    account_number,
+                    last_used: [],
+                  })),
                 }),
             } as unknown as ActorSubclass<_SERVICE>,
           },
@@ -246,12 +250,12 @@ describe("selectAppAccount", () => {
 
       app.pickAppAccount(pickedAccount);
 
-      expect(await refreshAs(KNOWN_IDENTITY, [])).toEqual(appAccount);
-      expect(await refreshAs(LAST_USED_IDENTITY, [BigInt(8)])).toEqual(
+      expect(await refreshAccountAs(KNOWN_IDENTITY, [])).toEqual(appAccount);
+      expect(await refreshAccountAs(LAST_USED_IDENTITY, [BigInt(8)])).toEqual(
         pickedAccount,
       );
       expect(get(app.appAccountStore)).toEqual(appAccount);
-      expect(await refreshAs(LAST_USED_IDENTITY, [])).toBeUndefined();
+      expect(await refreshAccountAs(LAST_USED_IDENTITY, [])).toBeUndefined();
     },
   );
 

@@ -6,6 +6,7 @@ export const storeLocalStorageKey = {
   McpLocalServerNotice: "ii-mcp-local-server-notice",
 } as const;
 
+/** The `sessionStorage` keys of the stores, whose values last as long as the tab. */
 export const storeSessionStorageKey = {
   SignedInAccounts: "ii-signed-in-accounts",
 } as const;
