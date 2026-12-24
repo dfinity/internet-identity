@@ -16,6 +16,7 @@ import {
   sessionSignInRequest,
   signInRequest,
   standardsRequest,
+  withDerivationOrigin,
 } from "../../fixtures/scriptedApp";
 import {
   readSessionPublicKey,
@@ -1840,6 +1841,19 @@ test.describe("an app that hints at its user", () => {
       "notifications",
       "redirect",
     ]);
+  });
+
+  test("shows an error for details asked for an origin the app may not use", async ({
+    allowAlternativeOrigins,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    await allowAlternativeOrigins([]);
+    const authPage = await scriptedApp.open([
+      withDerivationOrigin(attributesRequest(["email"])),
+    ]);
+
+    await authorizeScreens.expectShown(authPage, ["error"]);
   });
 });
 

@@ -828,6 +828,22 @@ describe("the order of an app's requests", () => {
     expect(questions).toEqual(["attributes"]);
   });
 
+  it("asks for details asked for alone where no account of the app is known", async () => {
+    const page = await openPage();
+    const questions = page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await vi.waitFor(() => expect(page.requestOrigin()).toBe(APP_ORIGIN));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(questions).toEqual(["attributes"]);
+  });
+
   it("answers every request where a request handler is loaded before the channel", async () => {
     const page = await openPage(
       () => import("$lib/stores/channelHandlers/attributes"),

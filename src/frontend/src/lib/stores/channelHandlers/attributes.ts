@@ -42,10 +42,7 @@ import {
   authorizedIdentityStore,
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
-import {
-  appAccountStore,
-  selectAppAccount,
-} from "$lib/stores/appAccount.store";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import {
   type Question,
@@ -1002,11 +999,15 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     const question = receiveQuestion("attributes");
     try {
-      await openScreensWithoutSignIn({
+      const isVerified = await openScreensWithoutSignIn({
         channel,
         question,
         derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
       });
+      if (!isVerified) {
+        onError("unverified-origin");
+        return;
+      }
 
       // A request one of the 1-click handlers takes asks nothing, so it leaves before
       // it would wait behind another request's question.
@@ -1040,12 +1041,13 @@ export const handleIcrc3ConsentAttributes =
   };
 
 /**
- * Opens the sign-in screens for a window that asks only for attributes, where it is
- * known which account the app is using. A window with another request is opened by that
- * one. A 1-click window shows those screens only once its sign-in was canceled or failed,
- * and reads the app's account for the origin set here, known or not. A silent window opens
- * nothing: it only finds the account for a 1-click sign-in that succeeded.
- * An unverified `derivationOrigin` is reported once the attributes are read for it.
+ * Opens the sign-in screens for a window that asks only for attributes, on the account
+ * the app is using where that is known. A window with a sign-in is opened by that one. A
+ * 1-click window shows those screens only once its sign-in was canceled or failed, and
+ * reads the app's account for the origin set here. A silent window opens nothing: it only
+ * finds the account for a 1-click sign-in that succeeded.
+ * Resolves `false` where the app may not use `derivationOrigin` and no other request
+ * opened the window, which would leave the failure unreported.
  */
 const openScreensWithoutSignIn = async ({
   channel,
@@ -1055,15 +1057,15 @@ const openScreensWithoutSignIn = async ({
   channel: Channel;
   question: Question;
   derivationOrigin: string | undefined;
-}): Promise<void> => {
+}): Promise<boolean> => {
   const { prompt, isOneClick } = get(authorizationPromptStore);
   if (prompt === "none") {
     if (isOneClick !== true) {
-      return;
+      return true;
     }
     const flow = await waitForSettledFlow();
     if (flow.type === "regular") {
-      return;
+      return true;
     }
   }
 
@@ -1071,27 +1073,28 @@ const openScreensWithoutSignIn = async ({
     question.isSignInPending() ||
     get(authorizationStore)?.effectiveOrigin !== undefined;
   if (isOpened()) {
-    return;
+    return true;
   }
 
   const validationResult = await validateDerivationOrigin({
     requestOrigin: channel.origin,
     derivationOrigin,
   });
-  if (isOpened() || validationResult.result === "invalid") {
-    return;
+  if (isOpened()) {
+    return true;
+  }
+  if (validationResult.result === "invalid") {
+    return false;
   }
 
   const effectiveOrigin = remapToLegacyDomain(
     derivationOrigin ?? channel.origin,
   );
   await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
-  if (
-    !isOpened() &&
-    (isOneClick === true || get(appAccountStore) !== undefined)
-  ) {
+  if (!isOpened()) {
     authorizationStore.setRequestOrigin(effectiveOrigin);
   }
+  return true;
 };
 
 /**
