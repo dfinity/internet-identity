@@ -197,7 +197,8 @@
   let currentLoad: AbortController | undefined;
   /** How many switches the canister has yet to answer. */
   let numPendingSwitches = 0;
-  /** A switch was refused because the list is outdated, and it has yet to be read again. */
+  /** The list has yet to be read again: a switch was refused because it is outdated, or the
+   *  user came back while one was pending. */
   let isRefreshOwed = false;
 
   /**
@@ -247,9 +248,11 @@
 
   /** Launches again behind what is on screen. */
   const refresh = async (): Promise<void> => {
-    if (numPendingSwitches === 0) {
-      await load(launch);
+    if (numPendingSwitches > 0) {
+      isRefreshOwed = true;
+      return;
     }
+    await load(launch);
   };
 
   /** Shown at once and taken back where the canister did not take it. */
