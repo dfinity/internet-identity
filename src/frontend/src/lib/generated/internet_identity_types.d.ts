@@ -2925,11 +2925,12 @@ export type SetNotificationAppApplicationMutedError = {
      */
     'InvalidBrowserKey' : null
   } |
+  { 'InternalCanisterError' : string } |
   {
     /**
-     * Also where the identity does not allow the app to be switched off to notify it.
+     * The identity has not allowed this app to notify it. Switching it back on is never refused for that.
      */
-    'InternalCanisterError' : string
+    'NotificationsNotAllowed' : null
   };
 /**
  * Switches one app off, or back on, for this identity in one ICP Alerts install. The

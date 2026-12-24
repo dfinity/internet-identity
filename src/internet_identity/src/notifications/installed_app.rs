@@ -7,7 +7,7 @@ use candid::Principal;
 use internet_identity_interface::internet_identity::types::{
     AnchorNumber, ApplicationNumber, NotificationId, Timestamp,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub use internet_identity_interface::internet_identity::types::NotificationAppId;
 
@@ -27,11 +27,6 @@ pub struct NotificationApp {
     pub webpush_subscription: Option<WebPushSubscription>,
     /// The last time an entry asked this app to prove it is still installed.
     pub pending_probe: Option<PendingProbe>,
-    /// The apps each identity switched off on this install, by the number of the
-    /// application. An identity that switched none off has no entry. Storage keeps an app
-    /// here only while the identity's browser points at this record and the identity
-    /// allows the app to notify it.
-    pub muted_applications: BTreeMap<AnchorNumber, BTreeSet<ApplicationNumber>>,
 }
 
 /// How long a record has to answer a probe before it counts as gone.
@@ -53,18 +48,6 @@ pub struct PendingProbe {
 }
 
 impl NotificationApp {
-    /// Whether `anchor_number` switched the app numbered `application_number` off on this
-    /// install.
-    pub fn is_application_muted(
-        &self,
-        anchor_number: AnchorNumber,
-        application_number: ApplicationNumber,
-    ) -> bool {
-        self.muted_applications
-            .get(&anchor_number)
-            .is_some_and(|application_numbers| application_numbers.contains(&application_number))
-    }
-
     /// The probe still inside its window, which a second ask is handed back instead of
     /// sending another to the same address.
     pub fn outstanding_probe(&self, now_ns: Timestamp) -> Option<NotificationId> {
@@ -116,7 +99,7 @@ impl NotificationApp {
 
 /// What a browser holds about a Home Screen app: an install it has handed a key to, or
 /// the record it ended up pointing at. Never both.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NotificationAppRef {
     /// An install this browser started. The principal is the one-shot key it put in the
     /// URL fragment, and the only caller that may complete the link.
@@ -130,6 +113,9 @@ pub enum NotificationAppRef {
         app_id: NotificationAppId,
         /// The subscription is the app's and is shared, so turning off never removes it.
         enabled: bool,
+        /// The apps this identity switched off on that install. Storage keeps an app here
+        /// only while the identity allows it to notify.
+        muted_applications: BTreeSet<ApplicationNumber>,
     },
 }
 
@@ -159,6 +145,17 @@ impl NotificationAppRef {
             NotificationAppRef::Linked { enabled, .. } => *enabled,
         }
     }
+
+    /// Whether this identity switched the app numbered `application_number` off on the
+    /// install this browser points at.
+    pub fn is_application_muted(&self, application_number: ApplicationNumber) -> bool {
+        match self {
+            NotificationAppRef::Pending { .. } => false,
+            NotificationAppRef::Linked {
+                muted_applications, ..
+            } => muted_applications.contains(&application_number),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -177,7 +174,6 @@ mod probe_tests {
                 notification_id: 7,
                 asked_at_ns,
             }),
-            muted_applications: BTreeMap::new(),
         }
     }
 

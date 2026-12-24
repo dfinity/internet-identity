@@ -235,10 +235,10 @@ fn should_refuse_to_switch_off_only_an_app_the_identity_does_not_allow(
     let (canister_id, anchor, _) = install_with_alerts(&env);
     revoke_consent(&env, canister_id, principal_1(), anchor, APP.into())?.expect("revoke refused");
 
-    assert!(matches!(
+    assert_eq!(
         try_switch(&env, canister_id, alerts(), anchor, true),
-        Err(SetNotificationAppApplicationMutedError::InternalCanisterError(_))
-    ));
+        Err(SetNotificationAppApplicationMutedError::NotificationsNotAllowed)
+    );
     assert_eq!(
         try_switch(&env, canister_id, alerts(), anchor, false),
         Ok(())
