@@ -115,15 +115,15 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   takeDeclinedOnce: (identityNumber: bigint, origin: string) => boolean;
   forget: (identityNumber: bigint, origin: string) => void;
   /** Forgets every "Not now" of an identity that is removed from this browser, and every
-   *  {@link allow} of it no request has used yet. */
+   *  {@link allow} and {@link declineOnce} of it no request has used yet. */
   forgetIdentity: (identityNumber: bigint) => void;
   /** The user ticked "Allow notifications" for the app they are signing in to. */
   allow: (identityNumber: bigint, origin: string) => void;
   /** Whether {@link allow} was called for this app since the last time this was asked. */
   takeAllowed: (identityNumber: bigint, origin: string) => boolean;
-  /** Takes back every {@link allow} for the app at `origin`, whichever identity it is
-   *  from: the request it was for is answered. */
-  forgetAllowed: (origin: string) => void;
+  /** Takes back every {@link allow} and {@link declineOnce} for the app at `origin`,
+   *  whichever identity it is from: the request it was for is answered. */
+  forgetPendingAnswers: (origin: string) => void;
 } = {
   subscribe: declinesStore.subscribe,
   isDeclined: (identityNumber, origin) =>
@@ -157,9 +157,11 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       return otherIdentities;
     });
     const keyPrefix = allowedAppKeyPrefix(identityNumber);
-    for (const appKey of allowedApps) {
-      if (appKey.startsWith(keyPrefix)) {
-        allowedApps.delete(appKey);
+    for (const pendingApps of [allowedApps, appsDeclinedOnce]) {
+      for (const appKey of pendingApps) {
+        if (appKey.startsWith(keyPrefix)) {
+          pendingApps.delete(appKey);
+        }
       }
     }
   },
@@ -169,10 +171,12 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   },
   takeAllowed: (identityNumber, origin) =>
     allowedApps.delete(allowedAppKey(identityNumber, origin)),
-  forgetAllowed: (origin) => {
-    for (const appKey of allowedApps) {
-      if (appKey.endsWith(` ${origin}`)) {
-        allowedApps.delete(appKey);
+  forgetPendingAnswers: (origin) => {
+    for (const pendingApps of [allowedApps, appsDeclinedOnce]) {
+      for (const appKey of pendingApps) {
+        if (appKey.endsWith(` ${origin}`)) {
+          pendingApps.delete(appKey);
+        }
       }
     }
   },

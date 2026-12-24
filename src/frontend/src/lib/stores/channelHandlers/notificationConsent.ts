@@ -193,7 +193,7 @@ const answerConsent = async (
       derivationOrigin: params.icrc95DerivationOrigin,
     });
     if (validation.result === "invalid") {
-      notificationDeclinesStore.forgetAllowed(effectiveOrigin);
+      notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
       onError("unverified-origin");
       return "answered";
     }
@@ -208,7 +208,7 @@ const answerConsent = async (
     if (granted === "yielded") {
       return "yielded";
     }
-    notificationDeclinesStore.forgetAllowed(effectiveOrigin);
+    notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
 
     await channel.send({
       jsonrpc: "2.0",
@@ -218,7 +218,7 @@ const answerConsent = async (
     return "answered";
   } catch (error) {
     console.error(error);
-    notificationDeclinesStore.forgetAllowed(effectiveOrigin);
+    notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
     onError("notification-consent-failed");
     return "answered";
   }
