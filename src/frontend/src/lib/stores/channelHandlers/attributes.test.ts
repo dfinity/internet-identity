@@ -11,7 +11,7 @@ import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
 import type { Channel, JsonResponse } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import { get, type Writable } from "svelte/store";
+import type { Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
 vi.mock("$lib/stores/authentication.store", async () => {
@@ -751,7 +751,8 @@ describe("silent ii-icrc3-attributes requests", () => {
   };
 
   /** Hands a request with `params` to the consent handler on a page opened with
-   *  `prompt=none`, with stores of its own. */
+   *  `prompt=none`, with stores of its own. `consentContexts` and `screenClaims` list
+   *  every value their stores held, starting with the one before the request. */
   const requestSilently = async ({
     params,
     isOneClickSignIn,
@@ -768,6 +769,10 @@ describe("silent ii-icrc3-attributes requests", () => {
       await import("$lib/stores/pendingScreen.store");
     const { handleIcrc3ConsentAttributes } = await import("./attributes");
     authorizationPromptStore.set({ prompt: "none", isOneClickSignIn });
+    const consentContexts: unknown[] = [];
+    attributeConsentStore.subscribe((context) => consentContexts.push(context));
+    const screenClaims: boolean[] = [];
+    pendingScreenStore.subscribe((isClaimed) => screenClaims.push(isClaimed));
     const responses: JsonResponse[] = [];
     const errors: string[] = [];
     const channel: Channel = {
@@ -794,13 +799,13 @@ describe("silent ii-icrc3-attributes requests", () => {
       handling,
       responses,
       errors,
-      isAskingOrHolding: () =>
-        get(attributeConsentStore) !== undefined || get(pendingScreenStore),
+      consentContexts,
+      screenClaims,
     };
   };
 
   it("are refused at once, without a screen", async () => {
-    const { handling, responses, errors, isAskingOrHolding } =
+    const { handling, responses, errors, consentContexts, screenClaims } =
       await requestSilently({
         params: { keys: [GOOGLE_EMAIL_KEY] },
         isOneClickSignIn: false,
@@ -810,7 +815,8 @@ describe("silent ii-icrc3-attributes requests", () => {
 
     expect(responses).toEqual([INTERACTION_REQUIRED]);
     expect(errors).toEqual([]);
-    expect(isAskingOrHolding()).toBe(false);
+    expect(consentContexts).toEqual([undefined]);
+    expect(screenClaims).toEqual([false]);
   });
 
   it("are told apart from malformed ones, which show no error either", async () => {
@@ -833,7 +839,8 @@ describe("silent ii-icrc3-attributes requests", () => {
       handling,
       responses,
       errors,
-      isAskingOrHolding,
+      consentContexts,
+      screenClaims,
     } = await requestSilently({
       params: { keys: ["name"] },
       isOneClickSignIn: true,
@@ -844,7 +851,8 @@ describe("silent ii-icrc3-attributes requests", () => {
 
     expect(responses).toEqual([INTERACTION_REQUIRED]);
     expect(errors).toEqual([]);
-    expect(isAskingOrHolding()).toBe(false);
+    expect(consentContexts).toEqual([undefined]);
+    expect(screenClaims).toEqual([false]);
   });
 
   it("are left to the 1-click handler for the details it shares by itself", async () => {
