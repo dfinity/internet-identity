@@ -21,7 +21,7 @@ use internet_identity_interface::internet_identity::types::{
 use std::time::Duration;
 
 /// `session` disables its installed web app of [`APP`]'s own origin.
-fn disable_as(
+pub(super) fn disable_as(
     env: &PocketIc,
     canister_id: CanisterId,
     session: Principal,
