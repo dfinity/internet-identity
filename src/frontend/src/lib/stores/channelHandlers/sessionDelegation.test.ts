@@ -542,6 +542,44 @@ describe("a session the canister no longer holds", () => {
   });
 });
 
+describe("who a silent sign-in was for", () => {
+  it.each([
+    { transport: "redirect", isAnsweredByRedirect: true },
+    { transport: "window", isAnsweredByRedirect: false },
+  ])(
+    "is remembered over the $transport transport: $isAnsweredByRedirect",
+    async ({ isAnsweredByRedirect }) => {
+      sessionStorage.clear();
+      await purgeAppSessions(BigInt(10_000));
+      await purgeAppSessions(BigInt(10_001));
+      await storedSession(BigInt(10_000));
+      const { authorizationPromptStore } =
+        await import("$lib/stores/authorization.store");
+      authorizationPromptStore.set({ prompt: "none" });
+      const { channel, sent } = channelWith();
+
+      await handleSessionDelegationRequest(
+        { ...channel, isAnsweredByRedirect },
+        vi.fn(),
+      )({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ii_session_delegation",
+        params: { sessionPublicKey: await appKey() },
+      });
+
+      expect(sent[0]).toMatchObject({ result: {} });
+      const storedAccounts = JSON.parse(
+        sessionStorage.getItem("ii-signed-in-accounts") ?? "{}",
+      );
+      expect(storedAccounts[ORIGIN]?.identityNumber).toBe(
+        isAnsweredByRedirect ? "10000" : undefined,
+      );
+      authorizationPromptStore.set({});
+    },
+  );
+});
+
 describe("silent requests never paint", () => {
   const promptStore = async () =>
     (await import("$lib/stores/authorization.store")).authorizationPromptStore;

@@ -47,7 +47,10 @@ import {
 import type { AccountSessionError } from "$lib/generated/internet_identity_types";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
-import { selectAppAccount } from "$lib/stores/appAccount.store";
+import {
+  rememberSignedInAccount,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { repairNotificationPath } from "$lib/stores/channelHandlers/notificationRepair";
 import { MIN_REMAINING_LIFETIME_MS } from "$lib/stores/channelHandlers/credentialLifetime";
@@ -278,6 +281,12 @@ export const handleSessionDelegationRequest =
             usable.record,
             params.sessionPublicKey,
           );
+          if (channel.isAnsweredByRedirect) {
+            rememberSignedInAccount(effectiveOrigin, {
+              identityNumber: usable.identityNumber,
+              accountNumber: usable.accountNumber,
+            });
+          }
           await channel.send({
             jsonrpc: "2.0",
             id: requestId,
