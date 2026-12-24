@@ -222,10 +222,12 @@ const openPage = async () => {
     throw new Error("The window of the app has no content");
   }
   const responses: JsonResponse[] = [];
+  const steps: string[] = [];
   vi.spyOn(appWindow, "postMessage").mockImplementation(
     (response: JsonResponse) => {
       if (response.id !== "heartbeat") {
         responses.push(response);
+        steps.push(`answer ${response.id}`);
       }
     },
   );
@@ -248,6 +250,8 @@ const openPage = async () => {
   return {
     responses,
     errors,
+    /** The canister calls and the answers to the app, in the order they were made. */
+    steps,
     send,
     connect: () => {
       channelStore.establish();
@@ -264,12 +268,17 @@ const openPage = async () => {
       signedInStore.set({
         identityNumber: IDENTITY_NUMBER,
         identity: new AnonymousIdentity(),
-        actor: {
-          ...(await createActor()),
-          ...(failingMethod !== undefined && {
-            [failingMethod]: () => Promise.reject(new Error("refused")),
-          }),
-        },
+        actor: Object.fromEntries(
+          Object.entries(await createActor()).map(([method, call]) => [
+            method,
+            () => {
+              steps.push(method);
+              return method === failingMethod
+                ? Promise.reject(new Error("refused"))
+                : call();
+            },
+          ]),
+        ),
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
       authorizationStore.authorize(
@@ -448,6 +457,116 @@ describe("the order of an app's requests", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(page.errors).toEqual(["unverified-origin"]);
+      expect(page.responses).toEqual([]);
+    },
+  );
+
+  const mint = ["prepare_account_delegation", "get_account_delegation"];
+  const readDetails = ["identity_info", "list_available_attributes"];
+  const signDetails = ["prepare_icrc3_attributes", "get_icrc3_attributes"];
+  const stepsOfRequests: {
+    flow: AuthorizationFlow;
+    names: (keyof typeof ORDER_CASES)[];
+    steps: string[];
+  }[] = [
+    {
+      flow: REGULAR,
+      names: ["delegation"],
+      steps: [...mint, "answer delegation"],
+    },
+    {
+      flow: REGULAR,
+      names: ["sessionDelegation"],
+      steps: [
+        "prepare_account_session",
+        "get_account_session",
+        "answer sessionDelegation",
+      ],
+    },
+    {
+      flow: REGULAR,
+      names: ["delegation", "notificationConsent"],
+      steps: [...mint, "answer delegation", "answer notificationConsent"],
+    },
+    {
+      flow: REGULAR,
+      names: ["delegation", "consentAttributes"],
+      steps: [
+        ...readDetails,
+        ...mint,
+        ...signDetails,
+        "answer delegation",
+        "answer consentAttributes",
+      ],
+    },
+    {
+      flow: REGULAR,
+      names: ["delegation", "consentAttributes", "notificationConsent"],
+      steps: [
+        ...readDetails,
+        ...mint,
+        ...signDetails,
+        "answer delegation",
+        "answer consentAttributes",
+        "answer notificationConsent",
+      ],
+    },
+    {
+      flow: ONE_CLICK_OPENID,
+      names: ["delegation"],
+      steps: [...mint, "answer delegation"],
+    },
+    {
+      flow: ONE_CLICK_OPENID,
+      names: ["delegation", "oneClickOpenIdAttributes"],
+      steps: [
+        ...mint,
+        "list_available_attributes",
+        ...signDetails,
+        "answer delegation",
+        "answer oneClickOpenIdAttributes",
+      ],
+    },
+  ];
+  it.each(stepsOfRequests)(
+    "takes the calls it needs in order at a $flow.type sign-in: $names",
+    async ({ flow, names, steps }) => {
+      const page = await openPage();
+      page.answerQuestions();
+      page.connect();
+      names
+        .map((name) => requestOf({ name, ...ORDER_CASES[name] }))
+        .forEach(page.send);
+
+      await page.continueToApp(flow);
+      await vi.waitFor(() => expect(page.responses).toHaveLength(names.length));
+
+      // Reads of the consent to notify are left out: the notification check gives up on
+      // them after a while, so how many there are depends on time.
+      expect(
+        page.steps.filter((step) => step !== "notification_consent_granted"),
+      ).toEqual(steps);
+    },
+  );
+
+  it.each([
+    { flow: REGULAR, name: "consentAttributes" },
+    { flow: ONE_CLICK_OPENID, name: "oneClickOpenIdAttributes" },
+    { flow: ONE_CLICK_SSO, name: "oneClickSsoAttributes" },
+  ] as const)(
+    "sends no sign-in of kind $flow.type where its details can't be signed",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.answerQuestions();
+      page.connect();
+      page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      page.send(requestOf({ name: "delegation", ...ORDER_CASES.delegation }));
+
+      await page.continueToApp(flow, "prepare_icrc3_attributes");
+      await vi.waitFor(() => expect(page.errors).not.toEqual([]));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(page.errors).toEqual(["attributes-failed"]);
       expect(page.responses).toEqual([]);
     },
   );

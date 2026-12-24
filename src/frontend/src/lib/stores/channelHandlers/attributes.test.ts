@@ -1,14 +1,21 @@
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
+  handleIcrc3OneClickOpenIdAttributes,
   isKnownAttributeKey,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
 import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import { attributeConsentStore } from "$lib/stores/attributeConsent.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
+import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
+import { waitForStore } from "$lib/utils/utils";
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
+import { Principal } from "@icp-sdk/core/principal";
 import type { Channel } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import type { Writable } from "svelte/store";
@@ -740,4 +747,181 @@ describe("handleIcrc3ConsentAttributes", () => {
     expect(actor.list_available_attributes).not.toHaveBeenCalled();
     expect(channel.send).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { openFor: "2 minutes", openForMillis: 2 * 60_000, numCertified: 1 },
+    { openFor: "longer", openForMillis: 2 * 60_000 + 1, numCertified: 2 },
+  ])(
+    "certifies the earlier choices $numCertified times where another question is open for $openFor",
+    async ({ openForMillis, numCertified }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const actor = {
+        prepare_icrc3_attributes: vi.fn(() =>
+          Promise.resolve({
+            Ok: {
+              message: bytes(
+                `message ${actor.prepare_icrc3_attributes.mock.calls.length}`,
+              ),
+            },
+          }),
+        ),
+        get_icrc3_attributes: vi.fn(() =>
+          Promise.resolve({ Ok: { signature: bytes("signature") } }),
+        ),
+      };
+      const identity = new AnonymousIdentity();
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber: BigInt(10_000),
+        identity,
+        actor,
+      });
+      authorizationStore.setFlow({ type: "regular" });
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ii-icrc3-attributes",
+        params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+      });
+      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      const { authorized } = await waitForStore(authorizedIdentityStore);
+      await signIn.waitForAnswers(authorized);
+
+      vi.setSystemTime(Date.now() + openForMillis);
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(actor.prepare_icrc3_attributes).toHaveBeenCalledTimes(
+        numCertified,
+      );
+      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          data: btoa(`message ${numCertified}`),
+          signature: btoa("signature"),
+        },
+      });
+    },
+  );
+
+  const oneClickSignIn = {
+    name: "a 1-click sign-in",
+    handleRequest: handleIcrc3OneClickOpenIdAttributes,
+    flow: { type: "1-click-openid", issuer: GOOGLE_ISSUER },
+  } as const;
+  const consentScreen = {
+    name: "the consent screen",
+    handleRequest: handleIcrc3ConsentAttributes,
+    flow: { type: "regular" },
+  } as const;
+  const signed = {
+    outcome: "is signed",
+    response: { Ok: { message: bytes("earlier") } },
+  };
+  const failed = {
+    outcome: "fails to be signed",
+    response: { Err: { AuthorizationError: Principal.anonymous() } },
+  };
+  it.each([
+    { ...oneClickSignIn, ...signed },
+    { ...oneClickSignIn, ...failed },
+    { ...consentScreen, ...signed },
+    { ...consentScreen, ...failed },
+  ])(
+    "asks the identity switched to where what $name shares $outcome after the switch",
+    async ({ handleRequest, flow, response }) => {
+      const signInAs = async (
+        identityNumber: bigint,
+        prepare: () => Promise<unknown>,
+        shouldShareAsBefore: boolean,
+      ) => {
+        const actor = {
+          prepare_icrc3_attributes: vi.fn(prepare),
+          get_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { signature: bytes("signature") } }),
+          list_available_attributes: () =>
+            Promise.resolve({ Ok: fullyAvailable }),
+          identity_info: () =>
+            Promise.resolve({
+              Ok: {
+                email_recovery: [],
+                verified_emails: [],
+                openid_credentials: [],
+              },
+            }),
+        };
+        (authenticationStore as unknown as Writable<unknown>).set({
+          identityNumber,
+          identity: new AnonymousIdentity(),
+          actor,
+        });
+        authorizationStore.authorize(
+          Promise.resolve(undefined),
+          "full-access",
+          undefined,
+          shouldShareAsBefore,
+        );
+        const { authorized } = await waitForStore(authorizedIdentityStore);
+        return { actor, authorized };
+      };
+      let finishSigning: () => void = () => {};
+      const signing = new Promise<unknown>((resolve) => {
+        finishSigning = () => resolve(response);
+      });
+      const earlier = await signInAs(BigInt(10_000), () => signing, false);
+      authorizationStore.setFlow(flow);
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = handleRequest(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ii-icrc3-attributes",
+        params: {
+          keys: [`openid:${GOOGLE_ISSUER}:email`],
+          nonce: btoa("n".repeat(32)),
+        },
+      });
+
+      void signIn.waitForSettledAnswers(earlier.authorized);
+      await vi.waitFor(() => {
+        attributeConsentStore.setConsent({
+          attributes: [],
+          offeredAttributes: [],
+        });
+        expect(earlier.actor.prepare_icrc3_attributes).toHaveBeenCalled();
+      });
+      const latest = await signInAs(
+        BigInt(10_001),
+        () => Promise.resolve({ Ok: { message: bytes("latest") } }),
+        true,
+      );
+      finishSigning();
+      await signIn.waitForSettledAnswers(latest.authorized);
+      expect(channel.send).not.toHaveBeenCalled();
+      signIn.markSent();
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { data: btoa("latest"), signature: btoa("signature") },
+      });
+    },
+  );
 });

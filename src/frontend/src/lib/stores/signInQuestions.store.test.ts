@@ -150,6 +150,25 @@ describe("an answer", () => {
     await expect(outcome).resolves.toBe("released");
   });
 
+  it("is made once nothing else has to be asked, and the sign-in waits for it", async () => {
+    const attributes = app.receiveQuestion("attributes");
+    const notifications = app.receiveQuestion("notifications");
+    const signIn = app.receiveSignIn();
+    const authorized = app.authorizeAs(BigInt(10_000));
+    const readiness = attributes.waitForSignIn(authorized);
+    expect(await isSettled(signIn.waitForAnswers(authorized))).toBe(false);
+    expect(await isSettled(readiness)).toBe(false);
+
+    void notifications.settle(authorized);
+    expect(await isSettled(signIn.waitForAnswers(authorized))).toBe(true);
+    const settledAnswers = signIn.waitForSettledAnswers(authorized);
+    expect(await readiness).toBe("ready");
+    expect(await isSettled(settledAnswers)).toBe(false);
+
+    void attributes.settle(authorized);
+    expect(await isSettled(settledAnswers)).toBe(true);
+  });
+
   it("stays held for a second sign-in once the first is sent", async () => {
     const question = app.receiveQuestion("attributes");
     const firstSignIn = app.receiveSignIn();
@@ -182,6 +201,16 @@ describe("an answer", () => {
     const authorized = app.authorizeAs(BigInt(10_000));
 
     await expect(question.settle(authorized)).resolves.toBe("released");
+  });
+
+  it("is dropped when the question is asked again", async () => {
+    const question = app.receiveQuestion("attributes");
+    const signIn = app.receiveSignIn();
+    const authorized = app.authorizeAs(BigInt(10_000));
+    void question.settle(authorized);
+
+    expect(await isSettled(question.waitForTurn())).toBe(true);
+    expect(await isSettled(signIn.waitForAnswers(authorized))).toBe(false);
   });
 
   it("is asked for again when the user switches before the sign-in is sent", async () => {

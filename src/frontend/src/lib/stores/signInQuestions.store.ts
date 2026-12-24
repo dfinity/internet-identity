@@ -12,7 +12,9 @@
  * takes the questions received until its notification check is done, so what an app sends
  * together is treated the same in every order.
  *
- * Answers go out once the sign-in they hold is sent, so never where it fails.
+ * An answer that takes a call to the canister is made once every question is answered, and
+ * the sign-in waits for it. Answers go out once the sign-in they hold is sent. So the app
+ * gets neither where one of the two fails.
  */
 import { derived, get, type Readable, writable } from "svelte/store";
 import {
@@ -37,6 +39,8 @@ interface QuestionState {
   kind: QuestionKind;
   /** The authorization the user answered as. Another one asks again. */
   answeredAs: Authorized | undefined;
+  /** The authorization the answer to the app is made for. */
+  settledAs: Authorized | undefined;
 }
 
 /** A sign-in of the app that has not been sent. */
@@ -49,6 +53,9 @@ interface SignInState {
   notificationsReadyAs: Authorized | undefined;
   /** The app the notification check asked about for that authorization. */
   checkedOrigin: string | undefined;
+  /** The authorization every question is answered as, once the sign-in only waits for
+   *  the answers to be made. */
+  readyAs: Authorized | undefined;
 }
 
 /** Everything the app asked for in this window and still waits for. */
@@ -131,7 +138,8 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
 
 /** What the handler of a question uses to ask it in turn and to release its answer. */
 export interface Question {
-  /** Resolves once the question may be asked, or rejects once `signal` is aborted. */
+  /** Resolves once the question may be asked, and drops an answer given before. Rejects
+   *  once `signal` is aborted. */
   waitForTurn: (signal?: AbortSignal) => Promise<void>;
   /** Resolves once a question asked as `authorized` may no longer be: the user switched
    *  identity, or a sign-in that has to go first arrived. Rejects once `signal` is
@@ -147,8 +155,13 @@ export interface Question {
   /** Whether the sign-in this question holds asked about notifications for `origin`
    *  already, through its notification check. */
   isAskedByCheck: (origin: string) => boolean;
-  /** Reports that the user answered as `authorized`, and resolves once the answer may go
-   *  to the app: `"released"`, or `"switched"` where the user switched identity first and
+  /** Reports that the user answered as `authorized`, and resolves once the answer to the
+   *  app may be made: `"ready"` once nothing else has to be asked before the sign-in goes
+   *  out, or `"switched"` where the user switched identity first and has to be asked
+   *  again. */
+  waitForSignIn: (authorized: Authorized) => Promise<"ready" | "switched">;
+  /** Reports that the answer for `authorized` is made, and resolves once it may go to the
+   *  app: `"released"`, or `"switched"` where the user switched identity first and
    *  has to be asked again. */
   settle: (authorized: Authorized) => Promise<"released" | "switched">;
   /** Gives the question up, or does nothing where its answer was released. */
@@ -157,7 +170,11 @@ export interface Question {
 
 /** Takes in a question the moment its request is received. */
 export const receiveQuestion = (kind: QuestionKind): Question => {
-  const question: QuestionState = { kind, answeredAs: undefined };
+  const question: QuestionState = {
+    kind,
+    answeredAs: undefined,
+    settledAs: undefined,
+  };
   requestsInternal.update((requests) => {
     requests.signIns
       .filter(({ isTakingQuestions }) => isTakingQuestions)
@@ -175,8 +192,28 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
       });
       return { ...requests, questions: requests.questions.filter(isKept) };
     });
+  /** Resolves once `isDone`, with whether the user switched away from `authorized`. */
+  const waitUnlessSwitched = (
+    authorized: Authorized,
+    isDone: (requests: Requests) => boolean,
+  ): Promise<"done" | "switched"> =>
+    waitForStore(requestsStore, (requests) => {
+      // Managing another identity signs in as that one for a moment, and then puts this
+      // authorization back.
+      if (requests.authorized === undefined) {
+        return undefined;
+      }
+      if (requests.authorized !== authorized) {
+        return "switched";
+      }
+      return isDone(requests) ? "done" : undefined;
+    });
+  const holds = ({ questions }: SignInState) => questions.includes(question);
   return {
     waitForTurn: async (signal) => {
+      question.answeredAs = undefined;
+      question.settledAs = undefined;
+      requestsInternal.update((requests) => ({ ...requests }));
       // Another question can take the turn between the store's change and this resuming.
       while (!hasTurn(get(requestsStore), question)) {
         await waitForStore(
@@ -200,28 +237,28 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
         ({ questions, checkedOrigin }) =>
           questions.includes(question) && checkedOrigin === origin,
       ),
-    settle: async (authorized) => {
+    waitForSignIn: async (authorized) => {
       question.answeredAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
-      const outcome = await waitForStore(requestsStore, (requests) => {
-        // Managing another identity signs in as that one for a moment, and then puts
-        // this authorization back.
-        if (requests.authorized === undefined) {
-          return undefined;
-        }
-        if (requests.authorized !== authorized) {
-          return "switched" as const;
-        }
-        return requests.signIns.some(({ questions }) =>
-          questions.includes(question),
-        )
-          ? undefined
-          : ("released" as const);
+      const outcome = await waitUnlessSwitched(authorized, ({ signIns }) => {
+        const signIn = signIns.find(holds);
+        return signIn === undefined || signIn.readyAs === authorized;
       });
-      if (outcome === "released") {
-        close();
+      return outcome === "switched" ? outcome : "ready";
+    },
+    settle: async (authorized) => {
+      question.answeredAs = authorized;
+      question.settledAs = authorized;
+      requestsInternal.update((requests) => ({ ...requests }));
+      const outcome = await waitUnlessSwitched(
+        authorized,
+        ({ signIns }) => !signIns.some(holds),
+      );
+      if (outcome === "switched") {
+        return outcome;
       }
-      return outcome;
+      close();
+      return "released";
     },
     close,
   };
@@ -236,6 +273,9 @@ export interface SignIn {
     authorized: Authorized,
     kind?: QuestionKind,
   ) => Promise<void>;
+  /** Lets the answers of this sign-in's questions be made for `authorized`, and resolves
+   *  once they are, or once the user is no longer authorized as that. */
+  waitForSettledAnswers: (authorized: Authorized) => Promise<void>;
   hasUnansweredQuestions: () => boolean;
   /** Lets this sign-in's notification questions be asked as `authorized`, with the app
    *  the notification check asked about already, if it did. */
@@ -255,6 +295,7 @@ export const receiveSignIn = (): SignIn => {
     isTakingQuestions: true,
     notificationsReadyAs: undefined,
     checkedOrigin: undefined,
+    readyAs: undefined,
   };
   requestsInternal.update((requests) => ({
     ...requests,
@@ -278,6 +319,20 @@ export const receiveSignIn = (): SignIn => {
                   (question) => kind === undefined || question.kind === kind,
                 )
                 .every((question) => isAnswered(requests, question)))) ||
+          undefined,
+      );
+    },
+    waitForSettledAnswers: async (authorized) => {
+      signIn.readyAs = authorized;
+      requestsInternal.update((requests) => ({ ...requests }));
+      await waitForStore(
+        requestsStore,
+        (requests) =>
+          (!requests.hasFailedRequest &&
+            (requests.authorized !== authorized ||
+              signIn.questions.every(
+                ({ settledAs }) => settledAs === authorized,
+              ))) ||
           undefined,
       );
     },

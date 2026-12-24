@@ -1100,6 +1100,42 @@ test.describe("requests that fail", () => {
       "error",
     ]);
   });
+
+  test("does not sign in when the details the user shares can't be signed", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+    const signing = await holdCanisterCalls("prepare_icrc3_attributes");
+    await skipEmailButton(authPage).click();
+    await declineNotificationsButton(authPage).click();
+    await signing.waitForCall();
+    signing.refuse();
+
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "notifications",
+      "redirect",
+      "error",
+    ]);
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("attributes");
+    await scriptedApp.expectUnanswered("notifications");
+  });
 });
 
 test.describe("switching identity", () => {
