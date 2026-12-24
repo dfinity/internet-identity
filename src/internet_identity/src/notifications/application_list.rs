@@ -37,8 +37,8 @@ pub(crate) fn list_applications<M: Memory + Clone>(
     key: NotificationKey,
     now_ns: Timestamp,
 ) -> Option<NotificationAppApplications> {
-    let (browser, app_id) = application_switches::find_delivering_app(anchor, key)?;
-    storage.notification_app(app_id)?;
+    let (browser, _) = application_switches::find_delivering_app(anchor, key)
+        .filter(|(_, app_id)| storage.notification_app(*app_id).is_some())?;
     let install = Install { anchor, browser };
 
     let mut applications = Vec::new();
