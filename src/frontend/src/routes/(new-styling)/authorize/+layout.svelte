@@ -243,12 +243,22 @@
   const handleManageIdentity = async (): Promise<void> => {
     isIdentityPopoverOpen = false;
     if (selectedIdentity === undefined) return;
+    const authenticated = $authenticationStore;
     try {
       isAuthenticating = true;
       await manageHandoff.start("/manage", selectedIdentity);
     } catch (error) {
       handleError(error);
     } finally {
+      // Managing another identity than the one authorized for the app, such as after a
+      // 1-click sign-in, doesn't sign the app in as that one.
+      if (
+        $authorizedStore !== undefined &&
+        authenticated !== undefined &&
+        $authenticationStore?.identity !== authenticated.identity
+      ) {
+        await authenticationStore.set(authenticated);
+      }
       isAuthenticating = false;
     }
   };
