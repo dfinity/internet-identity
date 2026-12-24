@@ -618,6 +618,9 @@
       }
 
       if (nameChanged) {
+        const isAppAccount =
+          appAccount !== undefined &&
+          isEditAccountDialogVisibleForNumber === appAccount.accountNumber;
         accounts[index] = await authenticated.actor
           .update_account(
             authenticated.identityNumber,
@@ -629,6 +632,13 @@
 
         if (isEditAccountDialogVisibleForNumber === defaultAccountNumber) {
           defaultAccountNumber = accounts[index].account_number[0];
+        }
+        // The primary account gets a number with its first name.
+        if (isAppAccount) {
+          pickAppAccount({
+            identityNumber: selectedIdentityNumber,
+            accountNumber: accounts[index].account_number[0],
+          });
         }
       }
 
