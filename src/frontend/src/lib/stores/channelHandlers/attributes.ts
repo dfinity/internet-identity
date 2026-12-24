@@ -725,8 +725,16 @@ const shareAsBefore = async (params: {
 const waitForOneClickIdentity = async (
   question: Question,
 ): Promise<AuthorizedIdentity | "switched"> => {
-  await question.waitForTurn();
-  const authorizedIdentity = await waitForStore(authorizedIdentityStore);
+  const flowSwitch = waitForStore(authorizationStore, (ctx) =>
+    ctx?.flow?.type === "regular" ? ("switched" as const) : undefined,
+  );
+  const authorizedIdentity = await Promise.race([
+    flowSwitch,
+    question.waitForTurn().then(() => waitForStore(authorizedIdentityStore)),
+  ]);
+  if (authorizedIdentity === "switched") {
+    return "switched";
+  }
   const outcome = await question.settle(authorizedIdentity.authorized);
   return outcome === "switched" ? "switched" : authorizedIdentity;
 };
