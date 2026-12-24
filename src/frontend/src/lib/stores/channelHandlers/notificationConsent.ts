@@ -273,18 +273,31 @@ const askUntilReleased = async ({
     }
     releaseScreen();
 
-    if ((await question.settle(authorized)) === "switched") {
+    if ((await question.waitForSignIn(authorized)) === "switched") {
       continue;
     }
     // What the app is told is both halves: the consent this identity holds, and a
     // browser that delivers.
-    return resolution.screen === "skip"
-      ? resolution.granted
-      : readGranted({
-          identityNumber,
-          origin: effectiveOrigin,
-          actor,
-          isInstalledApp,
-        });
+    const granted =
+      resolution.screen === "skip"
+        ? resolution.granted
+        : await readGranted({
+            identityNumber,
+            origin: effectiveOrigin,
+            actor,
+            isInstalledApp,
+          }).catch((error: unknown) => {
+            // A failure for an identity the user has left is not this question's.
+            if (isSuperseded(authorizedIdentity)) {
+              return undefined;
+            }
+            throw error;
+          });
+    if (
+      granted !== undefined &&
+      (await question.settle(authorized)) === "released"
+    ) {
+      return granted;
+    }
   }
 };

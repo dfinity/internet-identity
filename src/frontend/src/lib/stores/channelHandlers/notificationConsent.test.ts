@@ -285,7 +285,7 @@ describe("handleNotificationConsentRequest", () => {
 
   /** Allowing needs the browser that a session sign-in registers as it mints, so the
    *  screen waits for that, and the answer for the sign-in itself. */
-  it("asks once the sign-in it holds has minted, and answers once that goes out", async () => {
+  it("asks once the sign-in it holds has minted, and reads the answer before that goes out", async () => {
     const authorized = await waitForStore(authorizedStore);
     const consent = run({ settle: false });
     const signIn = receiveSignIn();
@@ -298,9 +298,49 @@ describe("handleNotificationConsentRequest", () => {
     await signIn.waitForAnswers(authorized);
     expect(readGranted).not.toHaveBeenCalled();
 
+    await signIn.waitForSettledAnswers(authorized);
+    expect(readGranted).toHaveBeenCalledTimes(1);
+
     signIn.markSent();
     const { sent } = await consent;
     expect(sent[0].result).toEqual({ granted: true });
+  });
+
+  it("reports an answer that can't be read before the sign-in goes out", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run();
+
+    signIn.letNotificationsAsk(authorized, undefined);
+    await signIn.waitForAnswers(authorized);
+    void signIn.waitForSettledAnswers(authorized);
+
+    const { sent, errors } = await consent;
+    signIn.markSent();
+    expect(errors).toEqual(["notification-consent-failed"]);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks the identity switched to where the earlier one's answer then can't be read", async () => {
+    let failRead = () => {};
+    vi.mocked(readGranted).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failRead = () => reject(new Error("unreachable"));
+      }),
+    );
+    const consent = run();
+    await vi.waitFor(() => expect(readGranted).toHaveBeenCalledTimes(1));
+
+    await signInAs(BigInt(20_000), {});
+    failRead();
+    const context = await waitForStore(notificationConsentStore);
+    expect(context.identityNumber).toBe(BigInt(20_000));
+    notificationConsentStore.settle(context);
+
+    const { sent, errors } = await consent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
   });
 
   it("closes an open screen for a sign-in that arrives after it", async () => {
