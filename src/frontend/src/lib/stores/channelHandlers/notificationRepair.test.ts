@@ -469,6 +469,33 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
     ).toBe(false);
   });
 
+  it('asks nothing while a "Not now" is remembered', async () => {
+    notificationDeclinesStore.decline(IDENTITY_NUMBER, "https://app.example");
+
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    expect(get(notificationConsentStore)).toBeUndefined();
+    await expect(repaired).resolves.toBe("done");
+  });
+
+  it('forgets a "Not now" of another sign-in once notifications are allowed', async () => {
+    notificationDeclinesStore.decline(IDENTITY_NUMBER, "https://app.example");
+    authorizationStore.setFlow({ type: "1-click-sso", domain: "sso.example" });
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "enabled");
+
+    await expect(repaired).resolves.toBe("asked");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
+  });
+
   it.each([
     { type: "1-click-openid", issuer: "https://issuer.example" },
     { type: "1-click-sso", domain: "sso.example" },
