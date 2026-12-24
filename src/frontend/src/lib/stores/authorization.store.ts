@@ -78,9 +78,9 @@ export const authorizationStore = {
   setRequestOrigin: (effectiveOrigin: string): void => {
     contextInternal.update((context) => ({ ...context, effectiveOrigin }));
   },
-  /** Called by the UI as soon as the auth method is chosen — lets consumers
-   *  react to the flow type (e.g. OpenID vs passkey) without waiting for
-   *  the whole authorization to complete. */
+  /** Called by the UI as soon as it knows how the user signs in: at once on the regular
+   *  screens, and for a 1-click sign-in once that has succeeded, or as regular once it
+   *  has failed. Requests that depend on the flow wait for it. */
   setFlow: (flow: AuthorizationFlow): void => {
     contextInternal.update((context) => ({ ...context, flow }));
   },

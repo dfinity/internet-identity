@@ -447,6 +447,60 @@ test.describe("1-click sign-ins", () => {
       ]);
     });
   }
+
+  test("continues on the regular screens after a failed 1-click sign-in", async ({
+    openIdUsers,
+    signInWithOpenId,
+    signInWithOpenIdPopup,
+    attributeConsentView,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const [user] = openIdUsers;
+    const signingIn = await holdCanisterCalls("openid_prepare_delegation");
+    const authPage = await scriptedApp.open(
+      [signInRequest(), attributesRequest([`openid:${user.issuer.url}:email`])],
+      {
+        query: { openid: user.issuer.url },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      },
+    );
+    await signingIn.waitForCall();
+    signingIn.refuse();
+    const providerButton = authPage.getByRole("button", {
+      name: user.issuer.name,
+    });
+    await expect(providerButton).toBeVisible({ timeout: 15_000 });
+    signingIn.passLaterCalls();
+
+    await authPage.context().clearCookies();
+    await signInWithOpenIdPopup(
+      authPage,
+      () => providerButton.click(),
+      user.id,
+    );
+    await authPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Sign up", exact: true })
+      .click();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    const consent = attributeConsentView(authPage);
+    await consent.waitForVisible();
+    await consent.continue();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "redirect",
+      "sign-in methods",
+      "account picker",
+      "attributes",
+      "redirect",
+    ]);
+  });
 });
 
 test.describe("requests that fail", () => {

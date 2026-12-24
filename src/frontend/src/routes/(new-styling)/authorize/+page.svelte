@@ -203,12 +203,14 @@
         return;
       }
       ssoNormalLogin = undefined;
+      fallBackToRegularFlow();
       handleError(e);
     }
   };
 
   const handleSsoNormalLoginCancel = () => {
     ssoNormalLogin = undefined;
+    fallBackToRegularFlow();
   };
   const handleAuthorize = (
     accountNumber: Promise<bigint | undefined>,
@@ -432,7 +434,6 @@
         client_id: aud ?? "",
         seed_jwks: [],
       };
-      authorizationStore.setFlow({ type: "1-click-sso", domain: ssoDomain });
     } else {
       config = findConfig(
         iss,
@@ -446,10 +447,6 @@
         fallBackToRegularFlow();
         return;
       }
-      authorizationStore.setFlow({
-        type: "1-click-openid",
-        issuer: config.issuer,
-      });
     }
 
     directOpenIdFunnel.addProperties({ openid_issuer: config.issuer });
@@ -509,6 +506,11 @@
         throw e;
       }
     }
+    authorizationStore.setFlow(
+      ssoDomain !== null
+        ? { type: "1-click-sso", domain: ssoDomain }
+        : { type: "1-click-openid", issuer: config.issuer },
+    );
     // 1-click OpenID flow: no access-level toggle, always full access.
     authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     directOpenIdFunnel.trigger(DirectOpenIdEvents.RedirectToApp);
@@ -528,8 +530,7 @@
     } else if (data.flow === "sso-init") {
       startSso(data.domain, data.derivationOrigin);
     } else if (data.flow === "openid-resume") {
-      // resumeOpenId sets the flow once the JWT (and thus the issuer)
-      // has been decoded.
+      // resumeOpenId sets the flow once its sign-in has succeeded or failed.
       resumeOpenId().catch((error) => {
         // Bring the regular UI back rather than leaving the redirect animation
         // up for a resume that has already failed.

@@ -543,7 +543,8 @@ const certifyAndSend = async (params: {
  * 1-click OpenID flow and every requested key is in that issuer's
  * auto-approve allowlist (no consent UI needed).
  *
- * Waits for the authorization flow — set eagerly by the authorize page.
+ * Waits for the authorization flow, which the authorize page sets once it knows how the
+ * user signs in.
  * Returns early for non-OpenID flows; the consent handler takes those.
  */
 export const handleIcrc3OneClickOpenIdAttributes =
