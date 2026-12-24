@@ -30,6 +30,7 @@ export const isSwitchedOffIn = (
     case "own-app-off":
       return app.isMuted;
   }
+  return app.delivery satisfies never;
 };
 
 /** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. Rejects where the list
