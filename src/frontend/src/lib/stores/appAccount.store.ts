@@ -34,6 +34,7 @@ export interface AppAccount {
  *  `@icp-sdk/signer`'s URL transport last, after which a client starts another one. */
 const SIGNED_IN_ACCOUNT_LIFETIME_MS = 10 * 60 * 1000;
 
+/** An identity or account number, stored as decimal text because JSON has no `bigint`. */
 const NumberTextSchema = z.string().regex(/^\d+$/).transform(BigInt);
 
 /** The accounts this tab signed apps in with over the redirect transport, by the origin
@@ -171,15 +172,15 @@ export const forgetMissingAppAccount = (
   identityNumber: bigint,
   accounts: AccountInfo[],
 ): void => {
-  const keepExisting = (account: AppAccount | undefined) =>
+  const keepExistingAccount = (account: AppAccount | undefined) =>
     account?.identityNumber === identityNumber &&
     !accounts.some(
       ({ account_number }) => account_number[0] === account.accountNumber,
     )
       ? undefined
       : account;
-  pickedAccount = keepExisting(pickedAccount);
-  appAccountInternal.update(keepExisting);
+  pickedAccount = keepExistingAccount(pickedAccount);
+  appAccountInternal.update(keepExistingAccount);
 };
 
 /** The account to use at `effectiveOrigin` for the identity signed in: the one the user

@@ -969,6 +969,7 @@ test.describe("1-click sign-ins", () => {
       signInWithOpenIdPopup,
       openSsoPopup,
       scriptedApp,
+      authorizeScreens,
     }) => {
       const user = openIdUsers[userIndex];
       const hint = await scriptedApp.hintFor(async (page) => {
@@ -995,12 +996,16 @@ test.describe("1-click sign-ins", () => {
       const workPublicKey = await scriptedApp.signedInPublicKey();
       await context.clearCookies();
 
-      await scriptedApp.open([signInRequest()], {
+      const authPage = await scriptedApp.open([signInRequest()], {
         query: { ...query(user.issuer.url), hint },
         signInAtProvider: (page) => signInWithOpenId(page, user.id),
       });
 
       expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+      ]);
     });
 
     test(`answers a 1-click ${name} app that only asks for details`, async ({
@@ -1469,6 +1474,7 @@ test.describe("an app that hints at its user", () => {
     identities,
     signInWithIdentity,
     scriptedApp,
+    authorizeScreens,
   }) => {
     const authPage = await scriptedApp.open(
       [signInRequest(), notificationsRequest()],
@@ -1491,7 +1497,14 @@ test.describe("an app that hints at its user", () => {
     await declineNotificationsButton(authPage).click();
 
     expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
-    await scriptedApp.response("notifications");
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
   });
 
   test.describe("with an account that is not the default one", () => {
@@ -1514,6 +1527,7 @@ test.describe("an app that hints at its user", () => {
       identities,
       addAuthenticatorForIdentity,
       scriptedApp,
+      authorizeScreens,
     }) => {
       const authPage = await scriptedApp.open([signInRequest()], {
         query: { hint: workHint },
@@ -1527,6 +1541,10 @@ test.describe("an app that hints at its user", () => {
         .click();
 
       expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+      await authorizeScreens.expectShown(authPage, [
+        "account picker",
+        "redirect",
+      ]);
     });
 
     for (const { account, isHinted, pickedAccount, isWorkAccount } of [
@@ -1553,6 +1571,7 @@ test.describe("an app that hints at its user", () => {
         identities,
         signInWithIdentity,
         scriptedApp,
+        authorizeScreens,
       }) => {
         const authPage = await scriptedApp.open(
           [signInRequest(), notificationsRequest()],
@@ -1582,7 +1601,14 @@ test.describe("an app that hints at its user", () => {
         expect(await scriptedApp.signedInPublicKey()).toBe(
           isWorkAccount ? workPublicKey : hintedPublicKey,
         );
-        await scriptedApp.response("notifications");
+        expect((await scriptedApp.response("notifications")).result).toEqual({
+          granted: false,
+        });
+        await authorizeScreens.expectShown(authPage, [
+          "account picker",
+          "notifications",
+          "redirect",
+        ]);
       });
     }
   });
@@ -1649,6 +1675,7 @@ test.describe("an app that hints at its user", () => {
     addAuthenticatorForIdentity,
     signInWithIdentity,
     scriptedApp,
+    authorizeScreens,
   }) => {
     const authPage = await scriptedApp.open([notificationsRequest()], {
       query: { hint },
@@ -1669,7 +1696,14 @@ test.describe("an app that hints at its user", () => {
     await declineNotificationsButton(authPage).click();
 
     expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
-    await scriptedApp.response("notifications");
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
   });
 });
 

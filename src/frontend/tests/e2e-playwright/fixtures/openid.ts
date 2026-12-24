@@ -44,6 +44,10 @@ export const test = base.extend<{
   /** Signs up as `user` through Add identity in the header, which leaves them signed in
    *  and selected on `authPage`. */
   addOpenIdIdentity: (authPage: Page, user: OpenIdUser) => Promise<void>;
+  /** Signs up as `user` like `addOpenIdIdentity`, and continues to the app. */
+  continueAsNewOpenIdUser: (
+    user: OpenIdUser,
+  ) => (authPage: Page) => Promise<void>;
 }>({
   openIdConfig: {
     defaultPort: DEFAULT_OPENID_PORT,
@@ -142,6 +146,14 @@ export const test = base.extend<{
         id,
       );
       await authPage.context().clearCookies();
+    });
+  },
+  continueAsNewOpenIdUser: async ({ addOpenIdIdentity }, use) => {
+    await use((user) => async (authPage) => {
+      await addOpenIdIdentity(authPage, user);
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
     });
   },
 });
