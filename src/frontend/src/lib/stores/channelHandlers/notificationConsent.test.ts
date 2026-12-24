@@ -306,22 +306,6 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent[0].result).toEqual({ granted: true });
   });
 
-  it("reports an answer that can't be read before the sign-in goes out", async () => {
-    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
-    const authorized = await waitForStore(authorizedStore);
-    const signIn = receiveSignIn();
-    const consent = run();
-
-    signIn.letNotificationsAsk(authorized, undefined);
-    await signIn.waitForAnswers(authorized);
-    void signIn.waitForSettledAnswers(authorized);
-
-    const { sent, errors } = await consent;
-    signIn.markSent();
-    expect(errors).toEqual(["notification-consent-failed"]);
-    expect(sent).toEqual([]);
-  });
-
   it("answers that the user declined where that can't be read back, and lets the sign-in go out", async () => {
     vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
     const authorized = await waitForStore(authorizedStore);
