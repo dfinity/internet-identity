@@ -242,6 +242,7 @@ const askUntilReleased = async ({
     const isAsked =
       resolution.screen === "enable" &&
       !question.isAskedByCheck(effectiveOrigin);
+    let isDeclined = false;
     if (isAsked) {
       notificationConsentStore.setContext({
         effectiveOrigin,
@@ -257,9 +258,7 @@ const askUntilReleased = async ({
       const raceController = new AbortController();
       const { signal } = raceController;
       const outcome = await Promise.race([
-        waitForStore(notificationConsentSettledStore, undefined, signal).then(
-          () => "answered" as const,
-        ),
+        waitForStore(notificationConsentSettledStore, undefined, signal),
         question
           .waitForLostTurn(authorized, signal)
           .then(() => "lost-turn" as const),
@@ -269,6 +268,7 @@ const askUntilReleased = async ({
       if (outcome === "lost-turn") {
         continue;
       }
+      isDeclined = outcome;
       numAnswers += 1;
     }
     releaseScreen();
@@ -290,6 +290,10 @@ const askUntilReleased = async ({
             // A failure for an identity the user has left is not this question's.
             if (isSuperseded(authorizedIdentity)) {
               return undefined;
+            }
+            // Declining never keeps the sign-in back.
+            if (isDeclined) {
+              return false;
             }
             throw error;
           });

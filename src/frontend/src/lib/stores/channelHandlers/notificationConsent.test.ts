@@ -129,7 +129,7 @@ const run = async ({
   if (settle) {
     void (async () => {
       await waitForStore(notificationConsentStore);
-      notificationConsentStore.settle(get(notificationConsentStore));
+      notificationConsentStore.settle(get(notificationConsentStore), false);
     })();
   }
   await running;
@@ -226,7 +226,7 @@ describe("handleNotificationConsentRequest", () => {
       context?.identityNumber === BigInt(20_000) ? context : undefined,
     );
     expect(reopened.identityNumber).toBe(BigInt(20_000));
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await running;
 
     // Read for the identity the user ended on, not the one the screen opened for.
@@ -294,7 +294,7 @@ describe("handleNotificationConsentRequest", () => {
 
     signIn.letNotificationsAsk(authorized, undefined);
     const context = await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(context);
+    notificationConsentStore.settle(context, false);
     await signIn.waitForAnswers(authorized);
     expect(readGranted).not.toHaveBeenCalled();
 
@@ -322,6 +322,24 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent).toEqual([]);
   });
 
+  it("answers that the user declined where that can't be read back, and lets the sign-in go out", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, undefined);
+    const context = await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(context, true);
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
   it("asks the identity switched to where the earlier one's answer then can't be read", async () => {
     let failRead = () => {};
     vi.mocked(readGranted).mockReturnValueOnce(
@@ -336,7 +354,7 @@ describe("handleNotificationConsentRequest", () => {
     failRead();
     const context = await waitForStore(notificationConsentStore);
     expect(context.identityNumber).toBe(BigInt(20_000));
-    notificationConsentStore.settle(context);
+    notificationConsentStore.settle(context, false);
 
     const { sent, errors } = await consent;
     expect(errors).toEqual([]);
@@ -356,6 +374,7 @@ describe("handleNotificationConsentRequest", () => {
     signIn.letNotificationsAsk(authorized, undefined);
     notificationConsentStore.settle(
       await waitForStore(notificationConsentStore),
+      false,
     );
     await signIn.waitForAnswers(authorized);
     signIn.markSent();
@@ -458,7 +477,7 @@ describe("handleNotificationConsentRequest", () => {
     await waitForStore(notificationConsentStore);
     expect(get(pendingScreenStore)).toBe(true);
 
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await running;
 
     expect(get(pendingScreenStore)).toBe(false);
@@ -487,7 +506,7 @@ describe("handleNotificationConsentRequest", () => {
     } as unknown as JsonRequest);
 
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await vi.waitFor(() => expect(readGranted).toHaveBeenCalled());
 
     expect(get(pendingScreenStore)).toBe(false);
@@ -545,12 +564,12 @@ describe("handleNotificationConsentRequest", () => {
     // The first has its turn. It reused its own probe, taken a moment earlier.
     await waitForStore(notificationConsentStore);
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await first;
 
     // The second's turn, with its probe now predating a ceremony.
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await second;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
@@ -577,13 +596,13 @@ describe("handleNotificationConsentRequest", () => {
     const secondRequest = requestConsent(2);
 
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await firstRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     finishValidation();
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await secondRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });

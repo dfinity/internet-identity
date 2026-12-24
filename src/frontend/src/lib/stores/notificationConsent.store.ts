@@ -35,7 +35,7 @@ export interface NotificationConsentContext {
 }
 
 const contextInternal = writable<NotificationConsentContext | undefined>();
-const settledInternal = writable<true | undefined>();
+const settledInternal = writable<boolean | undefined>();
 
 export const notificationConsentStore = {
   /** Clears the previous request first, so a stale settle from it cannot resolve this
@@ -45,15 +45,19 @@ export const notificationConsentStore = {
     notificationConsentStore.clear();
     contextInternal.set(context);
   },
-  /** The screen opened for `context` is done — granted or not. What was actually
-   *  recorded is read back from the canister rather than reported from here. A screen
-   *  that answers after another one has replaced it settles nothing: the answer was
-   *  about a question nobody is asking any more. */
-  settle: (context: NotificationConsentContext | undefined): void => {
+  /** The screen opened for `context` is done, `isDeclined` where the user chose not to
+   *  allow notifications there. What was actually recorded is read back from the
+   *  canister rather than reported from here. A screen that answers after another one has
+   *  replaced it settles nothing: the answer was about a question nobody is asking any
+   *  more. */
+  settle: (
+    context: NotificationConsentContext | undefined,
+    isDeclined: boolean,
+  ): void => {
     if (context === undefined || get(contextInternal) !== context) {
       return;
     }
-    settledInternal.set(true);
+    settledInternal.set(isDeclined);
   },
   clear: (): void => {
     contextInternal.set(undefined);
@@ -62,6 +66,7 @@ export const notificationConsentStore = {
   subscribe: contextInternal.subscribe,
 };
 
-export const notificationConsentSettledStore: Readable<true | undefined> = {
+/** Whether the user declined on the screen, `undefined` until they have answered. */
+export const notificationConsentSettledStore: Readable<boolean | undefined> = {
   subscribe: settledInternal.subscribe,
 };

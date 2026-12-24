@@ -324,7 +324,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
             offeredAttributes: [],
           });
         } else {
-          notificationConsentStore.settle(screen.context);
+          notificationConsentStore.settle(screen.context, false);
         }
       });
       return questions;
