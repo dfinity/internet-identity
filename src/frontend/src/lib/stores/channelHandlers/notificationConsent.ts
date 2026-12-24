@@ -8,9 +8,11 @@ import {
 import {
   authorizationPromptStore,
   authorizationStore,
-  authorizedStore,
 } from "$lib/stores/authorization.store";
-import { authenticationStore } from "$lib/stores/authentication.store";
+import {
+  authorizedIdentityStore,
+  isSuperseded,
+} from "$lib/stores/authorizedIdentity.store";
 import {
   notificationConsentSettledStore,
   notificationConsentStore,
@@ -26,9 +28,9 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { waitForStore } from "$lib/utils/utils";
 import {
-  serializeAuthorizationRequest,
-  signInWaitingStore,
-} from "$lib/stores/channelHandlers/serialize";
+  type Question,
+  receiveQuestion,
+} from "$lib/stores/signInQuestions.store";
 import { get } from "svelte/store";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { z } from "zod";
@@ -37,15 +39,14 @@ import type { ChannelError } from "$lib/stores/channelStore";
 export const NOTIFICATION_CONSENT_METHOD = "ii_notification_consent";
 
 /**
- * Ceremonies that have run.
+ * How many times the user has answered the question.
  *
  * A request probes this browser as soon as it is accepted, which is a head start and
- * not a cache: a ceremony ahead of it in the queue can subscribe the browser its probe
+ * not a cache: an answer to an earlier question can subscribe the browser its probe
  * found without a subscription, and the screen would then ask for a device that is
- * already set up. Counting them is what tells the two apart. Only a ceremony can come
- * between a probe and its use, because the queue runs them one at a time.
+ * already set up. Counting them is what tells the two apart.
  */
-let ceremoniesRun = 0;
+let numAnswers = 0;
 
 const NotificationConsentParamsCodec = z.object({
   icrc95DerivationOrigin: z.optional(OriginSchema),
@@ -132,222 +133,149 @@ export const handleNotificationConsentRequest =
     // Answers rather than rejects, so a request that returns below only drops it.
     const browser = readBrowserPushState();
 
-    const probedAt = ceremoniesRun;
-
     // Held from here until this request has answered for itself, so authorizing does
     // not take the screen the user is on before we know whether we need it.
     const releaseScreen = claimScreen();
-
-    // A sign-in queued behind this request is handed the turn, so the request is
-    // queued again until it has answered.
-    for (;;) {
-      const outcome = await serializeAuthorizationRequest(async () => {
-        const outcome = await answerConsent(
-          channel,
-          onError,
-          requestId,
-          parsed.data,
-          browser,
-          probedAt,
-          releaseScreen,
-        );
-        if (outcome === "answered") {
-          releaseScreen();
-          notificationConsentStore.clear();
-        }
-        return outcome;
+    const question = receiveQuestion("notifications");
+    try {
+      const validation = await validateDerivationOrigin({
+        requestOrigin: channel.origin,
+        derivationOrigin: parsed.data.icrc95DerivationOrigin,
       });
-      if (outcome === "answered") {
+      if (validation.result === "invalid") {
+        onError("unverified-origin");
         return;
       }
+
+      const granted = await askUntilReleased({
+        question,
+        effectiveOrigin: remapToLegacyDomain(
+          parsed.data.icrc95DerivationOrigin ?? channel.origin,
+        ),
+        isInstalledApp: parsed.data.installedApp === true,
+        browser,
+        releaseScreen,
+      });
+      await channel.send({
+        jsonrpc: "2.0",
+        id: requestId,
+        result: { granted },
+      });
+    } catch (error) {
+      console.error(error);
+      onError("notification-consent-failed");
+    } finally {
+      question.close();
+      releaseScreen();
     }
   };
 
-/** Whether a turn answered the app, or handed the queue to a sign-in. */
-type TurnOutcome = "answered" | "yielded";
-
-const answerConsent = async (
-  channel: Channel,
-  onError: (error: ChannelError) => void,
-  requestId: NonNullable<JsonRequest["id"]>,
-  params: z.infer<typeof NotificationConsentParamsCodec>,
-  browser: Promise<BrowserPushState | undefined>,
-  probedAt: number,
-  releaseScreen: () => void,
-): Promise<TurnOutcome> => {
-  try {
-    const validation = await validateDerivationOrigin({
-      requestOrigin: channel.origin,
-      derivationOrigin: params.icrc95DerivationOrigin,
-    });
-    if (validation.result === "invalid") {
-      onError("unverified-origin");
-      return "answered";
-    }
-
-    const effectiveOrigin = remapToLegacyDomain(
-      params.icrc95DerivationOrigin ?? channel.origin,
-    );
-
-    const granted = await runConsentCeremony(
-      effectiveOrigin,
-      params.installedApp === true,
-      browser,
-      probedAt,
-      releaseScreen,
-    );
-    if (granted === "yielded") {
-      return "yielded";
-    }
-
-    await channel.send({
-      jsonrpc: "2.0",
-      id: requestId,
-      result: { granted },
-    });
-    return "answered";
-  } catch (error) {
-    console.error(error);
-    onError("notification-consent-failed");
-    return "answered";
-  }
-};
-
 /**
- * Authenticates the identity, runs the consent screen, then asks the canister what was
- * actually recorded, which keeps the answer to the app from drifting from the stored
- * state and covers an app that was already allowed.
- *
- * `authorizedStore` is not evidence of a session at the app: two of the three paths that
- * set it write nothing to the canister. The grant handles that itself, signing in when
- * the canister reports there is nowhere to record a consent.
+ * Asks each identity the user settles on, until the answer of one is released. Resolves
+ * with what the canister recorded rather than with what was pressed, which keeps the
+ * answer to the app from drifting from the stored state and covers an app that was
+ * already allowed.
  */
-const runConsentCeremony = async (
-  effectiveOrigin: string,
-  isInstalledApp: boolean,
-  probedBrowser: Promise<BrowserPushState | undefined>,
-  probedAt: number,
-  releaseScreen: () => void,
-): Promise<boolean | "yielded"> => {
-  // The probe stands only where no ceremony has run since it was taken. Read again
-  // rather than ask about a browser one of them may have set up in the meantime.
-  const browser =
-    probedAt === ceremoniesRun ? probedBrowser : readBrowserPushState();
-
-  authorizationStore.setRequestOrigin(effectiveOrigin);
-  try {
-    return await askUntilSettled(
-      effectiveOrigin,
-      isInstalledApp,
-      browser,
-      releaseScreen,
-    );
-  } finally {
-    // Whatever came of it, a ceremony that has run is one that may have subscribed
-    // this browser, so every probe taken before now is suspect.
-    ceremoniesRun += 1;
-  }
-};
-
-/** Opens the screen for each identity the user settles on, until one answers. */
-const askUntilSettled = async (
-  effectiveOrigin: string,
-  isInstalledApp: boolean,
-  browser: Promise<BrowserPushState | undefined>,
-  /** Called as soon as this request will put nothing more on screen, which is
-   *  before the answer is read back: the redirect is what belongs on screen for
-   *  that, not the screen the user came from. */
-  releaseScreen: () => void,
-): Promise<boolean | "yielded"> => {
+const askUntilReleased = async ({
+  question,
+  effectiveOrigin,
+  isInstalledApp,
+  browser,
+  releaseScreen,
+}: {
+  question: Question;
+  effectiveOrigin: string;
+  isInstalledApp: boolean;
+  /** This browser as it was when the request arrived. */
+  browser: Promise<BrowserPushState | undefined>;
+  /** Called as soon as this request will put nothing more on screen, which is before
+   *  the answer is read back: the redirect is what belongs on screen for that, not the
+   *  screen the user came from. */
+  releaseScreen: () => void;
+}): Promise<boolean> => {
+  const numAnswersAtProbe = numAnswers;
   for (;;) {
-    // Awaited for its ordering and not its value: the user has to have chosen an
-    // identity before a screen can ask them about notifying it. A sign-in waiting
-    // behind this takes the turn instead: it carries the app's requested session
-    // duration for the screen the user signs in on, and it registers this browser,
-    // which allowing needs.
-    const turn = await Promise.race([
-      waitForStore(authorizedStore).then(() => "authorized" as const),
-      waitForStore(signInWaitingStore, (waiting) =>
-        waiting ? ("yielded" as const) : undefined,
-      ),
-    ]);
-    if (turn === "yielded" || get(signInWaitingStore)) {
-      return "yielded";
+    const releasePassScreen = claimScreen();
+    releaseScreen();
+    releaseScreen = releasePassScreen;
+
+    // A sign-in that is on its way sets the origin it signs in at itself, and has to be
+    // approved for that one.
+    if (!question.isSignInPending()) {
+      authorizationStore.setRequestOrigin(effectiveOrigin);
     }
-    const authenticated = await waitForStore(authenticationStore);
+    await question.waitForTurn();
+    const authorizedIdentity = await waitForStore(authorizedIdentityStore);
+    const { authenticated, authorized } = authorizedIdentity;
+    const { identityNumber, actor } = authenticated;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
     // no screen between the sign-in and the app.
     const resolution = await resolveOptIn({
-      identityNumber: authenticated.identityNumber,
+      identityNumber,
       origin: effectiveOrigin,
-      actor: authenticated.actor,
-      browser,
+      actor,
+      browser:
+        numAnswers === numAnswersAtProbe ? browser : readBrowserPushState(),
       isInstalledApp,
+    }).catch((error: unknown) => {
+      // A failure for an identity the user has left is not this question's.
+      if (!isSuperseded(authorizedIdentity) && question.hasTurn(authorized)) {
+        throw error;
+      }
+      return undefined;
     });
-    // The user can switch while another question is on screen, and what was read is then
-    // not about the identity that is signed in now.
-    if (get(authenticationStore)?.identity !== authenticated.identity) {
+    if (
+      resolution === undefined ||
+      isSuperseded(authorizedIdentity) ||
+      !question.hasTurn(authorized)
+    ) {
       continue;
     }
-    if (resolution.screen === "skip") {
-      releaseScreen();
-      return resolution.granted;
-    }
-    // Signed in already, but the sign-in that registers this browser has yet to run.
-    if (get(signInWaitingStore)) {
-      return "yielded";
-    }
 
-    notificationConsentStore.setContext({
-      effectiveOrigin,
-      identityNumber: authenticated.identityNumber,
-      actor: authenticated.actor,
-      device: resolution.state,
-      consented: resolution.consented,
-      installFirst: resolution.installFirst,
-      isRepair: false,
-      disabledInstalledApps: undefined,
-      isTurnedOn: false,
-    });
-
-    // The header keeps the identity switcher up for this screen, and switching
-    // leaves it holding the identity it opened for, so a grant would land on one
-    // identity while the answer was read for another. Start it again instead.
-    const outcome = await Promise.race([
-      waitForStore(notificationConsentSettledStore).then(
-        () => "settled" as const,
-      ),
-      waitForStore(authenticationStore, (current) =>
-        current?.identityNumber !== authenticated.identityNumber
-          ? ("switched" as const)
-          : undefined,
-      ),
-      // A sign-in that arrives while the screen waits still registers this browser
-      // for the allowing to land on, so the screen steps aside until it has.
-      waitForStore(signInWaitingStore, (waiting) =>
-        waiting ? ("yielded" as const) : undefined,
-      ),
-    ]);
-    if (outcome === "switched") {
-      // Asked again for the new identity; until then the screen takes no answer.
+    const isAsked =
+      resolution.screen === "enable" &&
+      !question.isAskedByCheck(effectiveOrigin);
+    if (isAsked) {
+      notificationConsentStore.setContext({
+        effectiveOrigin,
+        identityNumber,
+        actor,
+        device: resolution.state,
+        consented: resolution.consented,
+        installFirst: resolution.installFirst,
+        isRepair: false,
+        disabledInstalledApps: undefined,
+        isTurnedOn: false,
+      });
+      const outcome = await Promise.race([
+        waitForStore(notificationConsentSettledStore).then(
+          () => "answered" as const,
+        ),
+        question.waitForLostTurn(authorized).then(() => "lost-turn" as const),
+      ]);
+      // Until it is asked again the screen takes no answer.
       notificationConsentStore.clear();
-      continue;
-    }
-    if (outcome === "yielded") {
-      notificationConsentStore.clear();
-      return "yielded";
+      if (outcome === "lost-turn") {
+        continue;
+      }
+      numAnswers += 1;
     }
     releaseScreen();
 
-    // What the app is told is read back rather than reported from the screen, and it
-    // is both halves: the consent this identity holds, and a browser that delivers.
-    return readGranted({
-      identityNumber: authenticated.identityNumber,
-      origin: effectiveOrigin,
-      actor: authenticated.actor,
-      isInstalledApp,
-    });
+    if ((await question.settle(authorized)) === "switched") {
+      continue;
+    }
+    // What the app is told is both halves: the consent this identity holds, and a
+    // browser that delivers.
+    return resolution.screen === "skip"
+      ? resolution.granted
+      : readGranted({
+          identityNumber,
+          origin: effectiveOrigin,
+          actor,
+          isInstalledApp,
+        });
   }
 };

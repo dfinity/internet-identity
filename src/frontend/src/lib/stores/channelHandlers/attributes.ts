@@ -7,7 +7,6 @@ import {
 import { frontendCanisterConfig } from "$lib/globals";
 import { derived, get } from "svelte/store";
 import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
-import { promiseQueue } from "$lib/utils/promiseQueue";
 import { getDapps } from "$lib/legacy/flows/dappsExplorer/dapps";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/iiConnection";
@@ -37,7 +36,16 @@ import {
   attributeConsentResultStore,
   attributeConsentStore,
 } from "$lib/stores/attributeConsent.store";
+import {
+  type AuthorizedIdentity,
+  authorizedIdentityStore,
+  isSuperseded,
+} from "$lib/stores/authorizedIdentity.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
+import {
+  type Question,
+  receiveQuestion,
+} from "$lib/stores/signInQuestions.store";
 import type {
   ListAvailableAttributesResponse,
   PrepareIcrc3AttributeError,
@@ -105,15 +113,6 @@ export const isKnownAttributeKey = (key: string): boolean => {
     (scope === undefined || isKnownScope(scope))
   );
 };
-
-/** Serialize ICRC-3 consent requests so the user only ever sees one
- *  consent screen at a time — if a (possibly malicious) dapp sends several
- *  in parallel, each `setContext` would otherwise overwrite the previous
- *  one and the user could click through on one request while a different
- *  one silently receives their approval. The legacy and 1-click OpenID
- *  handlers don't touch `attributeConsentStore`, so only the consent
- *  handler needs this lock. */
-const serializeConsentRequest = promiseQueue();
 
 /** Whether a scoped key is in the 1-click OpenID auto-approve allowlist
  *  for the given issuer — these keys skip the consent screen because the
@@ -399,33 +398,6 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
-/** A sign-in, and the authorization the user gave with it. */
-interface AuthorizedIdentity {
-  authenticated: Authenticated;
-  authorized: Authorized;
-}
-
-/**
- * Resolves once the user has authorized with the sign-in that stands. A switch replaces
- * the sign-in first and the authorization once the account of the identity is read, so in
- * between the two don't belong together, also where the user switches back to an
- * identity they had authorized with. `previousAuthorized` is an authorization to wait
- * past, `undefined` to take the one that stands.
- */
-const waitForAuthorizedIdentity = (
-  previousAuthorized: Authorized | undefined,
-): Promise<AuthorizedIdentity> =>
-  waitForStore(
-    derived([authenticationStore, authorizedStore], (stores) => stores),
-    ([authenticated, authorized]) =>
-      authenticated !== undefined &&
-      authorized !== undefined &&
-      authorized !== previousAuthorized &&
-      authorized.identity === authenticated.identity
-        ? { authenticated, authorized }
-        : undefined,
-  );
-
 /**
  * Resolves with the flow of the sign-in that stands. Between a switch of identity and
  * its authorization the flow is still the earlier identity's, so it is waited past.
@@ -442,15 +414,6 @@ const waitForSettledFlow = (): Promise<AuthorizationFlow> =>
         ? undefined
         : context?.flow,
   );
-
-/** Whether the user has signed in or authorized again since, also as the same identity:
- *  each sign-in has an `identity` of its own. */
-const isSuperseded = ({
-  authenticated,
-  authorized,
-}: AuthorizedIdentity): boolean =>
-  get(authorizedStore) !== authorized ||
-  get(authenticationStore)?.identity !== authenticated.identity;
 
 /**
  * Resolve everything the consent handler needs before it can either show
@@ -658,35 +621,39 @@ const needsConsent = (error: unknown): boolean => {
   }
 };
 
+/** An answer that only waits to be sent to the relying party. */
+interface CertifiedAnswer {
+  type: "certified";
+  result: { data: string; signature: string };
+}
+
 /**
- * Answer the request with what the account `authorizedIdentity` names shared
- * with this app before, without the consent screen: every requested key goes to
+ * Read the answer to the request from what the account `authorizedIdentity` names
+ * shared with this app before, without the consent screen: every requested key goes to
  * `prepare_icrc3_attributes` without a value (an unscoped key with
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
  * `"ask"` where the user has to be asked: no choice within the past 30 days,
  * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
- * without answering when, by the time the answer is certified or has failed,
- * the user has switched identity or authorized again, so a switch of identity
- * mid-call never sends the earlier account's attributes or error. Resolves
- * `"done"` once the request is answered, or its failure reported through
- * `onError`. `releaseScreen` is called once `prepare_icrc3_attributes` has
- * succeeded, before the signature of the answer is fetched.
+ * when the user switches identity or authorizes again before the answer is
+ * certified or has failed, so a switch of identity mid-call never sends the
+ * earlier account's attributes or error. Resolves `null` once a failure is
+ * reported through `onError`, and else to the certified answer to send.
+ * `releaseScreen` is called once `prepare_icrc3_attributes` has succeeded, before the
+ * signature of the answer is fetched.
  * `derivationOrigin` has to be validated already.
  */
 const shareAsBefore = async (params: {
   channel: Channel;
   onError: (error: ChannelError) => void;
-  requestId: string | number;
   nonce: string;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
   authorizedIdentity: AuthorizedIdentity;
   releaseScreen: () => void;
-}): Promise<"done" | "ask" | "restart"> => {
+}): Promise<CertifiedAnswer | "ask" | "restart" | null> => {
   const {
     channel,
     onError,
-    requestId,
     nonce,
     derivationOrigin,
     requestedKeys,
@@ -729,25 +696,47 @@ const shareAsBefore = async (params: {
     }
     releaseScreen();
 
-    const result = await certifyMessage({
-      authenticated,
-      accountNumber,
-      origin,
-      message: prepared.message,
-    });
-    if (isSuperseded(authorizedIdentity)) {
+    // The screen is let go already, so a switch has to restart at once: the user could
+    // answer another question for the new identity before the earlier one's is signed.
+    const result = await Promise.race([
+      certifyMessage({
+        authenticated,
+        accountNumber,
+        origin,
+        message: prepared.message,
+      }),
+      waitForStore(
+        authorizedIdentityStore,
+        () => isSuperseded(authorizedIdentity) || undefined,
+      ),
+    ]);
+    if (result === true || isSuperseded(authorizedIdentity)) {
       return "restart";
     }
-    await channel.send({ jsonrpc: "2.0", id: requestId, result });
-    return "done";
+    return { type: "certified", result };
   } catch (error) {
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
     console.error(error);
     onError("attributes-failed");
-    return "done";
+    return null;
   }
+};
+
+/**
+ * Resolves with the identity a 1-click sign-in shares its own details for, once the
+ * sign-in `question` holds is settled, or with `"switched"` where the user switched
+ * identity first. Signing in with the provider is what approved sharing its details, so
+ * another identity has to be asked.
+ */
+const waitForOneClickIdentity = async (
+  question: Question,
+): Promise<AuthorizedIdentity | "switched"> => {
+  await question.waitForTurn();
+  const authorizedIdentity = await waitForStore(authorizedIdentityStore);
+  const outcome = await question.settle(authorizedIdentity.authorized);
+  return outcome === "switched" ? "switched" : authorizedIdentity;
 };
 
 /**
@@ -780,20 +769,30 @@ export const handleIcrc3OneClickOpenIdAttributes =
       return;
     }
 
-    const flow = await waitForSettledFlow();
-    if (flow.type !== "1-click-openid") {
-      return;
-    }
-    const configIssuer = flow.issuer;
-    if (!requestedKeys.every((key) => isOneClickOpenIdKey(key, configIssuer))) {
-      return;
-    }
-
+    const question = receiveQuestion("attributes");
     try {
-      const {
-        authenticated,
-        authorized: { accountNumberPromise },
-      } = await waitForAuthorizedIdentity(undefined);
+      const flow = await waitForSettledFlow();
+      if (flow.type !== "1-click-openid") {
+        return;
+      }
+      const configIssuer = flow.issuer;
+      if (
+        !requestedKeys.every((key) => isOneClickOpenIdKey(key, configIssuer))
+      ) {
+        return;
+      }
+      const authorizedIdentity = await waitForOneClickIdentity(question);
+      if (authorizedIdentity === "switched") {
+        await askForAttributes({
+          channel,
+          onError,
+          requestId,
+          params: paramsResult.data,
+          question,
+        });
+        return;
+      }
+      const { authenticated, authorized } = authorizedIdentity;
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -839,7 +838,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
         ];
       });
 
-      const accountNumber = await accountNumberPromise;
+      const accountNumber = await authorized.accountNumberPromise;
       await certifyAndSend({
         channel,
         onError,
@@ -854,6 +853,8 @@ export const handleIcrc3OneClickOpenIdAttributes =
     } catch (error) {
       console.error(error);
       onError("attributes-failed");
+    } finally {
+      question.close();
     }
   };
 
@@ -883,6 +884,7 @@ export const handleIcrc3OneClickSsoAttributes =
       return;
     }
 
+    const question = receiveQuestion("attributes");
     try {
       const flow = await waitForSettledFlow();
       // Auto-approve only the `?sso=<domain>` 1-click entry, not the manual wizard or a passkey/OpenID session.
@@ -892,10 +894,18 @@ export const handleIcrc3OneClickSsoAttributes =
       if (!requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))) {
         return;
       }
-      const {
-        authenticated,
-        authorized: { accountNumberPromise },
-      } = await waitForAuthorizedIdentity(undefined);
+      const authorizedIdentity = await waitForOneClickIdentity(question);
+      if (authorizedIdentity === "switched") {
+        await askForAttributes({
+          channel,
+          onError,
+          requestId,
+          params: paramsResult.data,
+          question,
+        });
+        return;
+      }
+      const { authenticated, authorized } = authorizedIdentity;
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -941,7 +951,7 @@ export const handleIcrc3OneClickSsoAttributes =
         ];
       });
 
-      const accountNumber = await accountNumberPromise;
+      const accountNumber = await authorized.accountNumberPromise;
       await certifyAndSend({
         channel,
         onError,
@@ -956,6 +966,8 @@ export const handleIcrc3OneClickSsoAttributes =
     } catch (error) {
       console.error(error);
       onError("attributes-failed");
+    } finally {
+      question.close();
     }
   };
 
@@ -989,224 +1001,254 @@ export const handleIcrc3ConsentAttributes =
     const requestedKeys = paramsResult.data.keys;
 
     // Held from here until this request knows its answer, its wait behind another
-    // consent request included, so neither authorizing nor answering that one takes the
+    // question included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
-    let releaseScreen = claimScreen();
-    // A request one of the 1-click handlers takes asks nothing, so it leaves before it
-    // would wait behind another request's question.
-    const flow = await waitForSettledFlow();
-    const oneClickHandlerWillHandle =
-      requestedKeys.length > 0 &&
-      ((flow.type === "1-click-openid" &&
-        requestedKeys.every((key) => isOneClickOpenIdKey(key, flow.issuer))) ||
-        (flow.type === "1-click-sso" &&
-          requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
-    if (oneClickHandlerWillHandle) {
+    const releaseScreen = claimScreen();
+    const question = receiveQuestion("attributes");
+    try {
+      // A request one of the 1-click handlers takes asks nothing, so it leaves before
+      // it would wait behind another request's question.
+      const flow = await waitForSettledFlow();
+      const oneClickHandlerWillHandle =
+        requestedKeys.length > 0 &&
+        ((flow.type === "1-click-openid" &&
+          requestedKeys.every((key) =>
+            isOneClickOpenIdKey(key, flow.issuer),
+          )) ||
+          (flow.type === "1-click-sso" &&
+            requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
+      if (oneClickHandlerWillHandle) {
+        return;
+      }
+      await askForAttributes({
+        channel,
+        onError,
+        requestId,
+        params: paramsResult.data,
+        question,
+        releaseScreen,
+      });
+    } finally {
+      question.close();
       releaseScreen();
-      return;
     }
+  };
 
-    await serializeConsentRequest(async () => {
-      try {
-        // Only unscoped email/verified_email; scoped keys are pinned to
-        // a source that the inline verify wizard can't satisfy.
-        const requestedEmailKeys = requestedKeys.filter((key) => {
-          if (extractScope(key) !== undefined) return false;
-          const name = extractAttributeName(key);
-          return name === "email" || name === "verified_email";
+/**
+ * Ask the user which attributes to share, and send the answer once the sign-in
+ * `question` holds goes out. Asks again for the identity the user ends on where they
+ * switch, also after they answered. Skips the consent screen where there is nothing to
+ * ask. `releaseScreen` ends the claim on the screen the caller made, if any.
+ */
+const askForAttributes = async ({
+  channel,
+  onError,
+  requestId,
+  params,
+  question,
+  releaseScreen = () => {},
+}: {
+  channel: Channel;
+  onError: (error: ChannelError) => void;
+  requestId: string | number;
+  params: z.infer<typeof Icrc3AttributesParamsSchema>;
+  question: Question;
+  releaseScreen?: () => void;
+}): Promise<void> => {
+  const requestedKeys = params.keys;
+  try {
+    // Only unscoped email/verified_email; scoped keys are pinned to
+    // a source that the inline verify wizard can't satisfy.
+    const requestedEmailKeys = requestedKeys.filter((key) => {
+      if (extractScope(key) !== undefined) return false;
+      const name = extractAttributeName(key);
+      return name === "email" || name === "verified_email";
+    });
+    const emailRequested = requestedEmailKeys.length > 0;
+
+    for (;;) {
+      // Held until this pass knows its answer, so authorizing does not take
+      // the screen the user is on while the pipeline is still reading what
+      // this app may ask for. Claimed on every pass, since a pass that shares
+      // as before releases it before it knows whether it has to restart, and
+      // before the previous pass's claim is released, so the screen is never
+      // let go between two passes.
+      const releasePassScreen = claimScreen();
+      releaseScreen();
+      releaseScreen = releasePassScreen;
+
+      await question.waitForTurn();
+
+      // Set the consent context synchronously from the (still-pending)
+      // answer, so the question about an identity the user switched away
+      // from is replaced by a loading state at once.
+      const answerPromise = (async () => {
+        const authorizedIdentity = await waitForStore(authorizedIdentityStore);
+        const derivationOrigin = params.icrc95DerivationOrigin;
+        const validationResult = await validateDerivationOrigin({
+          requestOrigin: channel.origin,
+          derivationOrigin,
         });
-        const emailRequested = requestedEmailKeys.length > 0;
+        if (validationResult.result === "invalid") {
+          onError("unverified-origin");
+          return null;
+        }
 
-        // The authorization the previous pass asked with. Switching back to its
-        // identity authorizes again, and this is not that authorization.
-        let previousAuthorized: Authorized | undefined;
-        for (;;) {
-          // Held until this pass knows its answer, so authorizing does not take
-          // the screen the user is on while the pipeline is still reading what
-          // this app may ask for. Claimed on every pass, since a pass that shares
-          // as before releases it before it knows whether it has to restart, and
-          // before the previous pass's claim is released, so the screen is never
-          // let go between two passes.
-          const releasePassScreen = claimScreen();
-          releaseScreen();
-          releaseScreen = releasePassScreen;
-
-          // Set the consent context synchronously from the (still-pending)
-          // answer, before the user authorizes: the delegation handlers hold
-          // the delegation while a consent context is pending, so it is minted
-          // for the identity the user settles on here.
-          const answerPromise = (async () => {
-            const authorizedIdentity =
-              await waitForAuthorizedIdentity(previousAuthorized);
-            previousAuthorized = authorizedIdentity.authorized;
-
-            const derivationOrigin = paramsResult.data.icrc95DerivationOrigin;
-            const validationResult = await validateDerivationOrigin({
-              requestOrigin: channel.origin,
-              derivationOrigin,
-            });
-            if (validationResult.result === "invalid") {
-              onError("unverified-origin");
-              return "done";
-            }
-
-            const knownRequestedKeys = [...new Set(requestedKeys)].filter(
-              isKnownAttributeKey,
-            );
-            if (
-              authorizedIdentity.authorized.shouldShareAsBefore &&
-              knownRequestedKeys.length > 0
-            ) {
-              const outcome = await shareAsBefore({
-                channel,
-                onError,
-                requestId,
-                nonce: paramsResult.data.nonce,
-                derivationOrigin,
-                requestedKeys: knownRequestedKeys,
-                authorizedIdentity,
-                releaseScreen: releasePassScreen,
-              });
-              if (outcome !== "ask") {
-                return outcome;
-              }
-            }
-            return resolveConsentPipeline({
-              channel,
-              onError,
-              derivationOrigin,
-              requestedKeys,
-              authorizedIdentity,
-            });
-          })();
-          const pipelinePromise = answerPromise.then((answer) =>
-            answer === "done" ? null : answer,
-          );
-
-          attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) =>
-              pipeline === "restart"
-                ? // Never settles, so it stays loading until the next pass replaces it.
-                  new Promise<never>(() => {})
-                : {
-                    groups: pipeline?.groups ?? [],
-                    ssoNames: pipeline?.ssoNames ?? {},
-                    effectiveOrigin: pipeline?.origin ?? "",
-                    requestedKeys,
-                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-                    openidAddresses: pipeline?.openidAddresses ?? [],
-                  },
-            ),
-          );
-
-          const answer = await answerPromise;
-          if (answer === "restart") {
-            continue;
-          }
-          if (answer === "done") {
-            attributeConsentStore.setConsent({
-              attributes: [],
-              offeredAttributes: [],
-            });
-            return;
-          }
-          const pipeline = answer;
-          if (pipeline === null) {
-            // Error already reported — resolve the consent result so the UI
-            // transitions away from the loading state instead of hanging.
-            attributeConsentStore.setConsent({
-              attributes: [],
-              offeredAttributes: [],
-            });
-            return;
-          }
-
-          let attributeSpecs: Array<{
-            key: string;
-            value: [] | [Uint8Array];
-            omit_scope: boolean;
-          }>;
-          let declinedAttributes: string[];
-
-          if (pipeline.groups.length === 0 && !emailRequested) {
-            // Nothing to share and no inline "Verify an email" affordance —
-            // certify an empty set so the UI skips the empty picker view.
-            attributeSpecs = [];
-            declinedAttributes = [];
-            attributeConsentStore.setConsent({
-              attributes: [],
-              offeredAttributes: [],
-            });
-          } else {
-            const outcome = await waitForStore(
-              derived(
-                [
-                  attributeConsentResultStore,
-                  authorizedStore,
-                  authenticationStore,
-                ],
-                (stores) => stores,
-              ),
-              ([consent, authorized, authenticated]) => {
-                if (consent !== undefined) {
-                  return { type: "consent" as const, consent };
-                }
-                // The identity changes before the new one is authorized, and the
-                // question about the earlier one can't be answered in between.
-                if (
-                  authorized !== pipeline.authorized ||
-                  authenticated?.identity !== pipeline.authenticated.identity
-                ) {
-                  return { type: "restart" as const };
-                }
-                return undefined;
-              },
-            );
-            if (outcome.type === "restart") {
-              continue;
-            }
-            attributeSpecs = outcome.consent.attributes.map((attr) => ({
-              key: attr.key,
-              value: [new Uint8Array(attr.rawValue)] as [Uint8Array],
-              omit_scope: attr.omitScope,
-            }));
-            const sharedKeys = new Set(
-              outcome.consent.attributes.map(requestedKeyOf),
-            );
-            const offeredKeys = new Set(
-              outcome.consent.offeredAttributes.map(requestedKeyOf),
-            );
-            // An email key with no row of its own counts as declined: the
-            // screen offered adding an email, either as the verify prompt or
-            // as "Add another email" on the email row.
-            declinedAttributes = [
-              ...new Set([...requestedEmailKeys, ...offeredKeys]),
-            ].filter((key) => !sharedKeys.has(key));
-          }
-
-          releaseScreen();
-
-          const accountNumber = await pipeline.accountNumberPromise;
-          await certifyAndSend({
+        const knownRequestedKeys = [...new Set(requestedKeys)].filter(
+          isKnownAttributeKey,
+        );
+        if (
+          authorizedIdentity.authorized.shouldShareAsBefore &&
+          knownRequestedKeys.length > 0
+        ) {
+          const outcome = await shareAsBefore({
             channel,
             onError,
-            requestId,
-            nonce: paramsResult.data.nonce,
-            authenticated: pipeline.authenticated,
-            accountNumber,
-            origin: pipeline.origin,
-            unmappedOrigin: pipeline.unmappedOrigin,
-            attributeSpecs,
-            declinedAttributes,
+            nonce: params.nonce,
+            derivationOrigin,
+            requestedKeys: knownRequestedKeys,
+            authorizedIdentity,
+            releaseScreen: releasePassScreen,
           });
-          return;
+          if (outcome !== "ask") {
+            return outcome === null || outcome === "restart"
+              ? outcome
+              : { ...outcome, authorized: authorizedIdentity.authorized };
+          }
         }
-      } finally {
-        releaseScreen();
-        // Always reset consent state so the next request on this channel
-        // starts from a clean slate (no leftover context/result from us).
-        attributeConsentStore.clear();
+        return resolveConsentPipeline({
+          channel,
+          onError,
+          derivationOrigin,
+          requestedKeys,
+          authorizedIdentity,
+        });
+      })();
+      const pipelinePromise = answerPromise.then((answer) =>
+        answer === null || answer === "restart" || !("result" in answer)
+          ? answer
+          : null,
+      );
+
+      attributeConsentStore.setContext(
+        pipelinePromise.then((pipeline) =>
+          pipeline === "restart"
+            ? // Never settles, so it stays loading until the next pass replaces it.
+              new Promise<never>(() => {})
+            : {
+                groups: pipeline?.groups ?? [],
+                ssoNames: pipeline?.ssoNames ?? {},
+                effectiveOrigin: pipeline?.origin ?? "",
+                requestedKeys,
+                recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                openidAddresses: pipeline?.openidAddresses ?? [],
+              },
+        ),
+      );
+
+      const answer = await answerPromise;
+      if (answer === "restart") {
+        continue;
       }
-    });
-  };
+      if (answer === null) {
+        // The failure is reported already.
+        attributeConsentStore.clear();
+        return;
+      }
+      if ("result" in answer) {
+        attributeConsentStore.clear();
+        if ((await question.settle(answer.authorized)) === "switched") {
+          continue;
+        }
+        await channel.send({
+          jsonrpc: "2.0",
+          id: requestId,
+          result: answer.result,
+        });
+        return;
+      }
+      const pipeline = answer;
+
+      let attributeSpecs: Array<{
+        key: string;
+        value: [] | [Uint8Array];
+        omit_scope: boolean;
+      }>;
+      let declinedAttributes: string[];
+
+      if (pipeline.groups.length === 0 && !emailRequested) {
+        // Nothing to share and no inline "Verify an email" affordance —
+        // certify an empty set so the UI skips the empty picker view.
+        attributeSpecs = [];
+        declinedAttributes = [];
+      } else {
+        const outcome = await waitForStore(
+          derived(
+            [attributeConsentResultStore, authorizedStore, authenticationStore],
+            (stores) => stores,
+          ),
+          ([consent, authorized, authenticated]) => {
+            if (consent !== undefined) {
+              return { type: "consent" as const, consent };
+            }
+            // The identity changes before the new one is authorized, and the
+            // question about the earlier one can't be answered in between.
+            if (
+              authorized !== pipeline.authorized ||
+              authenticated?.identity !== pipeline.authenticated.identity
+            ) {
+              return { type: "restart" as const };
+            }
+            return undefined;
+          },
+        );
+        if (outcome.type === "restart") {
+          continue;
+        }
+        attributeSpecs = outcome.consent.attributes.map((attr) => ({
+          key: attr.key,
+          value: [new Uint8Array(attr.rawValue)] as [Uint8Array],
+          omit_scope: attr.omitScope,
+        }));
+        const sharedKeys = new Set(
+          outcome.consent.attributes.map(requestedKeyOf),
+        );
+        const offeredKeys = new Set(
+          outcome.consent.offeredAttributes.map(requestedKeyOf),
+        );
+        // An email key with no row of its own counts as declined: the
+        // screen offered adding an email, either as the verify prompt or
+        // as "Add another email" on the email row.
+        declinedAttributes = [
+          ...new Set([...requestedEmailKeys, ...offeredKeys]),
+        ].filter((key) => !sharedKeys.has(key));
+      }
+
+      // Cleared before the answer waits for the sign-in, since the next question
+      // opens meanwhile.
+      attributeConsentStore.clear();
+      releaseScreen();
+      if ((await question.settle(pipeline.authorized)) === "switched") {
+        continue;
+      }
+
+      const accountNumber = await pipeline.accountNumberPromise;
+      await certifyAndSend({
+        channel,
+        onError,
+        requestId,
+        nonce: params.nonce,
+        authenticated: pipeline.authenticated,
+        accountNumber,
+        origin: pipeline.origin,
+        unmappedOrigin: pipeline.unmappedOrigin,
+        attributeSpecs,
+        declinedAttributes,
+      });
+      return;
+    }
+  } finally {
+    releaseScreen();
+  }
+};
