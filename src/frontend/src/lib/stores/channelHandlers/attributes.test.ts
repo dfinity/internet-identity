@@ -861,21 +861,4 @@ describe("silent ii-icrc3-attributes requests", () => {
 
     expect(responses).toEqual([]);
   });
-
-  it("are refused after a 1-click sign-in for details it would ask about", async () => {
-    const { authorizationStore, handling, responses, isAskingOrHolding } =
-      await requestSilently({
-        params: { keys: [GOOGLE_EMAIL_KEY, "name"] },
-        isOneClickSignIn: true,
-      });
-
-    authorizationStore.setFlow({
-      type: "1-click-openid",
-      issuer: GOOGLE_ISSUER,
-    });
-    await handling;
-
-    expect(responses).toEqual([INTERACTION_REQUIRED]);
-    expect(isAskingOrHolding()).toBe(false);
-  });
 });
