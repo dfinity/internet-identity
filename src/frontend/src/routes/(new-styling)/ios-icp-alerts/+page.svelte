@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { RejectError } from "@icp-sdk/core/agent";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -10,6 +11,8 @@
   import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
   import { handleError } from "$lib/components/utils/error";
+  import { toaster } from "$lib/components/utils/toaster";
+  import { isCanisterError } from "$lib/utils/utils";
   import { isStandalone } from "./standalone";
   import {
     decodeLinkToken,
@@ -127,9 +130,23 @@
     }
   };
 
+  /** Shows `title` where the canister was not reached. What it answered with is shown as
+   *  any other canister error. */
+  const showAppsError = (title: string, error: unknown) => {
+    if (isCanisterError(error) || error instanceof RejectError) {
+      handleError(error);
+      return;
+    }
+    console.error(error);
+    toaster.error({
+      title,
+      description: $t`Check your connection and try again.`,
+    });
+  };
+
   /** The whole of what a launch does, which is also the whole of what retrying it is.
-   *  Throws where the apps cannot be listed again while their list is on screen. `signal`
-   *  is aborted once something newer took over, and nothing is reported after that. */
+   *  Throws where it fails while the list of apps is on screen. `signal` is aborted once
+   *  something newer took over, and nothing is reported after that. */
   const launch = async (signal: AbortSignal): Promise<Screen> => {
     if (!isStandalone()) {
       return await insideTheBrowser(window.location.hash).catch(failed);
@@ -150,7 +167,12 @@
             : `${window.location.pathname}?${installSourceParam(source)}`,
         );
       },
-    ).catch(failed);
+    ).catch((error: unknown) => {
+      if (screen.kind === "apps") {
+        throw error;
+      }
+      return failed(error);
+    });
     if (landed.kind === "stale-link" || landed.kind === "unusable-key") {
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
@@ -163,7 +185,7 @@
         }
         // The setup is fine, so this is the screen that offers the list again.
         if (!signal.aborted) {
-          handleError(error);
+          showAppsError($t`Couldn't load your apps`, error);
         }
         return landed;
       }
@@ -176,8 +198,7 @@
   let currentLoad: AbortController | undefined;
   /** How many switches the canister has yet to answer. */
   let numPendingSwitches = 0;
-  /** A switch was refused because an identity is no longer served here, and the list has
-   *  yet to be read again. */
+  /** A switch was refused because the list is outdated, and it has yet to be read again. */
   let isRefreshOwed = false;
 
   /**
@@ -197,7 +218,7 @@
       loaded = await loadScreen(controller.signal);
     } catch (error) {
       if (!controller.signal.aborted) {
-        handleError(error);
+        showAppsError($t`Couldn't load your apps`, error);
       }
       return false;
     }
@@ -256,13 +277,13 @@
     numPendingSwitches += 1;
     try {
       const outcome = await switchApp(identityNumber, origin, isMuted);
-      if (outcome === "not-served") {
+      if (outcome === "list-outdated") {
         show(!isMuted);
         isRefreshOwed = true;
       }
     } catch (error) {
       show(!isMuted);
-      handleError(error);
+      showAppsError($t`Couldn't switch this app`, error);
     } finally {
       numPendingSwitches -= 1;
     }
