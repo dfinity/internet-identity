@@ -135,20 +135,18 @@ test("should not resolve canister id from malformed origin", async () => {
   ).toEqual("not_found");
 });
 
-test("should not resolve canister id when the origin redirects", async () => {
-  // With `redirect: "error"`, fetch rejects on a redirect response.
-  const fetchMock = vi.fn();
-  fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  global.fetch = fetchMock;
+test("should resolve canister id when the origin redirects", async () => {
+  const redirectTargetResponse = new Response(null, {
+    headers: [[HEADER_NAME, "bkyz2-fmaaa-aaaaa-qaaaq-cai"]],
+  });
+  // Like fetch, reject a redirect only when the request refuses redirects.
+  global.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+    init?.redirect === "error"
+      ? Promise.reject(new TypeError("Failed to fetch"))
+      : Promise.resolve(redirectTargetResponse),
+  );
 
-  expect(
-    await resolveCanisterId({
-      origin: "https://example.com",
-    }),
-  ).toEqual("not_found");
-  expect(fetchMock).toHaveBeenCalledWith("https://example.com", {
-    method: "HEAD",
-    redirect: "error",
-    credentials: "omit",
+  expect(await resolveCanisterId({ origin: "https://example.com" })).toEqual({
+    ok: Principal.fromText("bkyz2-fmaaa-aaaaa-qaaaq-cai"),
   });
 });
