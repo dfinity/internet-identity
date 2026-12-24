@@ -455,12 +455,25 @@ describe("forgetIdentity and revokeIdentity", () => {
     await storedSessionDelegation();
     await storedAppSession();
 
+    const { lastUsedIdentitiesStore } =
+      await import("$lib/stores/last-used-identities.store");
+    lastUsedIdentitiesStore.addLastUsedIdentity({
+      identityNumber: IDENTITY_NUMBER,
+      authMethod: { passkey: { credentialId: new Uint8Array() } },
+    });
     const { notificationDeclinesStore } =
       await import("$lib/stores/notificationDeclines.store");
     notificationDeclinesStore.decline(
       IDENTITY_NUMBER,
       "https://app.example.com",
     );
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example.com",
+      ),
+    ).toBe(true);
+    lastUsedIdentitiesStore.removeIdentity(IDENTITY_NUMBER);
 
     const { forgetIdentity } =
       await import("$lib/stores/session-delegation.store");
