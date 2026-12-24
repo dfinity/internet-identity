@@ -137,6 +137,23 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
   );
 };
 
+/** Resolves once `isDone`, with whether the user switched away from `authorized`. */
+const waitUnlessSwitched = (
+  authorized: Authorized,
+  isDone: (requests: Requests) => boolean,
+): Promise<"done" | "switched"> =>
+  waitForStore(requestsStore, (requests) => {
+    // Managing another identity signs in as that one for a moment, and then puts this
+    // authorization back.
+    if (requests.authorized === undefined) {
+      return undefined;
+    }
+    if (requests.authorized !== authorized) {
+      return "switched";
+    }
+    return isDone(requests) ? "done" : undefined;
+  });
+
 /** What the handler of a question uses to ask it in turn and to release its answer. */
 export interface Question {
   /** Resolves once the question may be asked, and drops an answer given before. Rejects
@@ -192,22 +209,6 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
         signIn.questions = signIn.questions.filter(isKept);
       });
       return { ...requests, questions: requests.questions.filter(isKept) };
-    });
-  /** Resolves once `isDone`, with whether the user switched away from `authorized`. */
-  const waitUnlessSwitched = (
-    authorized: Authorized,
-    isDone: (requests: Requests) => boolean,
-  ): Promise<"done" | "switched"> =>
-    waitForStore(requestsStore, (requests) => {
-      // Managing another identity signs in as that one for a moment, and then puts this
-      // authorization back.
-      if (requests.authorized === undefined) {
-        return undefined;
-      }
-      if (requests.authorized !== authorized) {
-        return "switched";
-      }
-      return isDone(requests) ? "done" : undefined;
     });
   const holds = ({ questions }: SignInState) => questions.includes(question);
   return {
@@ -269,13 +270,13 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
  *  answers. */
 export interface SignIn {
   /** Resolves once every question this sign-in is held for, or every one of `kind`, is
-   *  answered as `authorized`, or once the user is no longer authorized as that. */
+   *  answered as `authorized`, or once the user switched to another authorization. */
   waitForAnswers: (
     authorized: Authorized,
     kind?: QuestionKind,
   ) => Promise<void>;
   /** Lets the answers of this sign-in's questions be made for `authorized`, and resolves
-   *  once they are, or once the user is no longer authorized as that. */
+   *  once they are, or once the user switched to another authorization. */
   waitForSettledAnswers: (authorized: Authorized) => Promise<void>;
   hasUnansweredQuestions: () => boolean;
   /** Lets this sign-in's notification questions be asked as `authorized`, with the app
@@ -310,31 +311,23 @@ export const receiveSignIn = (): SignIn => {
 
   return {
     waitForAnswers: async (authorized, kind) => {
-      await waitForStore(
-        requestsStore,
+      await waitUnlessSwitched(
+        authorized,
         (requests) =>
-          (!requests.hasFailedRequest &&
-            (requests.authorized !== authorized ||
-              signIn.questions
-                .filter(
-                  (question) => kind === undefined || question.kind === kind,
-                )
-                .every((question) => isAnswered(requests, question)))) ||
-          undefined,
+          !requests.hasFailedRequest &&
+          signIn.questions
+            .filter((question) => kind === undefined || question.kind === kind)
+            .every((question) => isAnswered(requests, question)),
       );
     },
     waitForSettledAnswers: async (authorized) => {
       signIn.readyAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
-      await waitForStore(
-        requestsStore,
+      await waitUnlessSwitched(
+        authorized,
         (requests) =>
-          (!requests.hasFailedRequest &&
-            (requests.authorized !== authorized ||
-              signIn.questions.every(
-                ({ settledAs }) => settledAs === authorized,
-              ))) ||
-          undefined,
+          !requests.hasFailedRequest &&
+          signIn.questions.every(({ settledAs }) => settledAs === authorized),
       );
     },
     hasUnansweredQuestions: () => {

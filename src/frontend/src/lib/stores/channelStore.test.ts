@@ -292,6 +292,16 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
         false,
       );
     },
+    /** Signs in as another identity and back, as managing that one does. */
+    manageAnotherIdentity: async () => {
+      const authenticated = get(signedInStore);
+      signedInStore.set({
+        identityNumber: IDENTITY_NUMBER + BigInt(1),
+        identity: new AnonymousIdentity(),
+      });
+      await new Promise((resolve) => setTimeout(resolve));
+      signedInStore.set(authenticated);
+    },
     /** Answers every question except `unansweredQuestion` as soon as it can be
      *  answered, and returns the ones that were asked. */
     answerQuestions: (unansweredQuestion?: Question) => {
@@ -574,6 +584,24 @@ describe("the order of an app's requests", () => {
       expect(page.responses).toEqual([]);
     },
   );
+
+  it("signs the sign-in once where the user manages another identity on a question", async () => {
+    const page = await openPage();
+    const questions = page.answerQuestions("notifications");
+    page.connect();
+    (["notificationConsent", "delegation"] as const)
+      .map((name) => requestOf({ name, ...ORDER_CASES[name] }))
+      .forEach(page.send);
+    await page.continueToApp(REGULAR);
+    await vi.waitFor(() => expect(questions).toEqual(["notifications"]));
+
+    await page.manageAnotherIdentity();
+    page.answerQuestions();
+
+    await vi.waitFor(() => expect(page.responses).toHaveLength(2));
+    expect(page.steps.filter((step) => mint.includes(step))).toEqual(mint);
+    expect(page.errors).toEqual([]);
+  });
 
   it("answers every request where a request handler is loaded before the channel", async () => {
     const page = await openPage(
