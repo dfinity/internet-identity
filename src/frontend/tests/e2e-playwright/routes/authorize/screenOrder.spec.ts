@@ -895,14 +895,14 @@ test.describe("1-click sign-ins", () => {
       context,
       openIdUsers,
       signInWithOpenId,
-      signInWithOpenIdPopup,
+      signUpWithOpenIdPopup,
       openSsoPopup,
       scriptedApp,
       authorizeScreens,
     }) => {
       const user = openIdUsers[userIndex];
       const hint = await scriptedApp.hintFor(async (page) => {
-        await signInWithOpenIdPopup(
+        await signUpWithOpenIdPopup(
           page,
           async () => {
             if (name === "SSO") {
@@ -913,10 +913,6 @@ test.describe("1-click sign-ins", () => {
           },
           user.id,
         );
-        await page
-          .getByRole("dialog")
-          .getByRole("button", { name: "Sign up", exact: true })
-          .click();
         await new AuthorizePage(page).addAccount("Work account");
         await page
           .getByRole("button", { name: "Continue", exact: true })
@@ -1648,6 +1644,7 @@ test.describe("a question asked over a redirect after the sign-in", () => {
     addAuthenticatorForIdentity,
     signInWithIdentity,
     scriptedApp,
+    authorizeScreens,
   }) => {
     const authPage = await scriptedApp.visit([signInRequest()]);
     await continueAs(
@@ -1655,10 +1652,13 @@ test.describe("a question asked over a redirect after the sign-in", () => {
       signInWithIdentity,
     )(authPage);
     await scriptedApp.returnFromVisit();
+    const publicKey = await scriptedApp.signedInPublicKey();
     // Another window makes the other identity the one used last.
-    await scriptedApp.publicKeyFor(
-      continueAs(identities[1].identityNumber, signInWithIdentity),
-    );
+    expect(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    ).not.toBe(publicKey);
 
     await scriptedApp.visit([notificationsRequest()]);
     await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
@@ -1677,6 +1677,14 @@ test.describe("a question asked over a redirect after the sign-in", () => {
     expect((await scriptedApp.response("notifications")).result).toEqual({
       granted: false,
     });
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
   });
 });
 
