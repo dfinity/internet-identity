@@ -1,7 +1,15 @@
 import { test } from "../fixtures";
 import { expect } from "@playwright/test";
-import { skipEmailButton } from "../fixtures/authorizeScreens";
-import { attributesRequest, signInRequest } from "../fixtures/scriptedApp";
+import {
+  declineNotificationsButton,
+  skipEmailButton,
+} from "../fixtures/authorizeScreens";
+import { armPushNotifications } from "../fixtures/notifications";
+import {
+  attributesRequest,
+  notificationsRequest,
+  signInRequest,
+} from "../fixtures/scriptedApp";
 import {
   addVirtualAuthenticator,
   authorize,
@@ -131,4 +139,41 @@ test("holds the upgraded screen until the app's question is ready", async ({
     "email prompt",
     "redirect",
   ]);
+});
+
+test("offers the upgrade only until the user has continued to the app", async ({
+  context,
+  identities,
+  signInWithIdentity,
+  scriptedApp,
+}) => {
+  await armPushNotifications(context);
+  await showUpgradePanel(context);
+  const authPage = await scriptedApp.open([
+    signInRequest(),
+    attributesRequest(["email"]),
+    notificationsRequest(),
+  ]);
+  const upgradeButton = authPage.getByRole("button", {
+    name: "Upgrade your identity",
+  });
+  await signInWithIdentity(authPage, identities[0].identityNumber);
+  const continueButton = authPage.getByRole("button", {
+    name: "Continue",
+    exact: true,
+  });
+  await expect(continueButton).toBeEnabled();
+  await expect(upgradeButton).toBeVisible();
+  await continueButton.click();
+
+  await expect(skipEmailButton(authPage)).toBeEnabled();
+  await expect(upgradeButton).toBeHidden();
+  await skipEmailButton(authPage).click();
+  await expect(declineNotificationsButton(authPage)).toBeEnabled();
+  await expect(upgradeButton).toBeHidden();
+  await declineNotificationsButton(authPage).click();
+
+  expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+  await scriptedApp.response("attributes");
+  await scriptedApp.response("notifications");
 });

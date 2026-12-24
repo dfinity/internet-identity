@@ -135,6 +135,11 @@
   // --- View selection ---
   const selectedIdentity = $derived($lastUsedIdentitiesStore.selected);
   const screen = $derived($authorizeScreenStore);
+  // Upgrading signs in as the upgraded identity, so it is offered only until the user has
+  // authorized: a question asked after that is about the identity they authorized as.
+  const isUpgradeOffered = $derived(
+    ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) && screen.type === "sign-in",
+  );
 
   // --- Handlers ---
   const handleAuthWizardSignIn = (identityNumber: bigint): Promise<void> => {
@@ -636,16 +641,14 @@
     class="grid w-full flex-1 items-center max-sm:items-stretch sm:w-100 sm:max-w-100"
   >
     <div class="relative col-start-1 row-start-1 flex min-w-0 flex-col gap-5">
-      {#if $GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE}
+      {#if isUpgradeOffered}
         {@render upgradePanel(showsAppOrigin)}
       {/if}
       <AuthPanel
         aria-busy={screen.isHeld}
         class={[
           "z-1",
-          ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
-            isUpgradeCollapsed &&
-            "rounded-t-none",
+          isUpgradeOffered && isUpgradeCollapsed && "rounded-t-none",
         ]}
       >
         {@render content()}
