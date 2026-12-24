@@ -1399,6 +1399,7 @@ test.describe("details shared as before", () => {
     sharing.refuse();
 
     await authorizeScreens.expectShown(authPage, ["account picker", "error"]);
+    await scriptedApp.expectUnanswered("sign-in");
     await scriptedApp.expectUnanswered("attributes");
   });
 
@@ -1443,6 +1444,7 @@ test.describe("details shared as before", () => {
       "redirect",
       "error",
     ]);
+    await scriptedApp.expectUnanswered("sign-in");
     await scriptedApp.expectUnanswered("attributes");
   });
 

@@ -328,6 +328,7 @@ const questionsOf = (cases: NamedCase[]) =>
 
 describe("the order of an app's requests", () => {
   beforeEach(() => {
+    vi.unstubAllGlobals();
     document.body.replaceChildren();
   });
 
@@ -398,7 +399,65 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it.each(["notificationConsent", "consentAttributes"] as const)(
+    "sends the sign-in where an invalid %s request is answered with an error",
+    async (name) => {
+      const page = await openPage();
+      page.answerQuestions();
+      page.connect();
+      page.send({
+        jsonrpc: "2.0",
+        id: name,
+        method: ORDER_CASES[name].method,
+        params: { icrc95DerivationOrigin: "not an origin" },
+      });
+      page.send(requestOf({ name: "delegation", ...ORDER_CASES.delegation }));
+
+      await page.continueToApp(REGULAR);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(2));
+      expect(
+        page.responses.map((response) => [response.id, "result" in response]),
+      ).toEqual([
+        [name, false],
+        ["delegation", true],
+      ]);
+    },
+  );
+
+  it.each(["notificationConsent", "consentAttributes"] as const)(
+    "sends no sign-in where the app may not use the origin of its %s request",
+    async (name) => {
+      vi.stubGlobal("fetch", () => Promise.reject(new Error("not listed")));
+      const page = await openPage();
+      page.answerQuestions();
+      page.connect();
+      page.send({
+        jsonrpc: "2.0",
+        id: name,
+        method: ORDER_CASES[name].method,
+        params: {
+          ...ORDER_CASES[name].params,
+          icrc95DerivationOrigin: "https://other.example.com",
+        },
+      });
+      page.send(requestOf({ name: "delegation", ...ORDER_CASES.delegation }));
+
+      await page.continueToApp(REGULAR);
+      await vi.waitFor(() => expect(page.errors).not.toEqual([]));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(page.errors).toEqual(["unverified-origin"]);
+      expect(page.responses).toEqual([]);
+    },
+  );
+
   it.each([
+    {
+      failure: "the details can't be read",
+      failingMethod: "list_available_attributes",
+      error: "attributes-failed",
+    },
     {
       failure: "the sign-in can't be signed",
       failingMethod: "prepare_account_delegation",
