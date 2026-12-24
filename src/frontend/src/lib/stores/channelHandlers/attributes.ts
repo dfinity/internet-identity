@@ -398,36 +398,67 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
+/** The signed-in identity, and the authorization the user gave as that identity. */
+interface AuthorizedIdentity {
+  authenticated: Authenticated;
+  authorized: Authorized;
+}
+
+/**
+ * Resolves once the user has authorized as the identity that is signed in. A switch
+ * replaces the identity first and the authorization once the new one's account is read,
+ * so in between the two are about different identities. `previousAuthorized` is an
+ * authorization to wait past, `undefined` to take the one that stands.
+ */
+const waitForAuthorizedIdentity = (
+  previousAuthorized: Authorized | undefined,
+): Promise<AuthorizedIdentity> =>
+  waitForStore(
+    derived([authenticationStore, authorizedStore], (stores) => stores),
+    ([authenticated, authorized]) =>
+      authenticated !== undefined &&
+      authorized !== undefined &&
+      authorized !== previousAuthorized &&
+      authorized.identityNumber === authenticated.identityNumber
+        ? { authenticated, authorized }
+        : undefined,
+  );
+
+/** Whether the user has switched identity or authorized again since. */
+const isSuperseded = ({
+  authenticated,
+  authorized,
+}: AuthorizedIdentity): boolean =>
+  get(authorizedStore) !== authorized ||
+  get(authenticationStore)?.identityNumber !== authenticated.identityNumber;
+
 /**
  * Resolve everything the consent handler needs before it can either show
- * the consent UI or certify an empty set: wait for auth, validate the
- * derivation origin, ask the canister for available attributes, and shape
- * the groups for the UI. Errors are swallowed and reported via `onError`
- * — returning `null` tells the caller to give up without throwing (Svelte's
- * `{#await}` doesn't render rejected promises).
+ * the consent UI or certify an empty set: validate the derivation origin, ask
+ * the canister for available attributes, and shape the groups for the UI.
+ * Errors are swallowed and reported via `onError` — returning `null` tells the
+ * caller to give up without throwing (Svelte's `{#await}` doesn't render
+ * rejected promises). Returns `"restart"`, and reports nothing, when the user
+ * switched identity meanwhile: what was read, or failed to be, is then about
+ * the earlier one.
  */
 const resolveConsentPipeline = async (params: {
   channel: Channel;
   onError: (error: ChannelError) => void;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
-  /** An authorization to wait past, `undefined` to take the one that stands. */
-  restartedAuthorized: Authorized | undefined;
-}): Promise<ConsentPipeline | null> => {
+  authorizedIdentity: AuthorizedIdentity;
+}): Promise<ConsentPipeline | "restart" | null> => {
   const {
     channel,
     onError,
     derivationOrigin,
     requestedKeys,
-    restartedAuthorized,
+    authorizedIdentity,
   } = params;
+  const { authenticated, authorized } = authorizedIdentity;
+  const { accountNumberPromise } = authorized;
   try {
-    const authorized = await waitForStore(authorizedStore, (current) =>
-      current !== restartedAuthorized ? current : undefined,
-    );
-    const { accountNumberPromise } = authorized;
-    const authenticated = await waitForStore(authenticationStore);
-
     const validationResult = await validateDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin,
@@ -465,6 +496,9 @@ const resolveConsentPipeline = async (params: {
     const [available, identityInfo] = await Promise.all([
       availablePromise,
       identityInfoPromise,
+      // Read with the rest, so an account that can't be read ends the request here and
+      // not after the user has answered.
+      accountNumberPromise,
     ]);
     const recoveryAddresses = (identityInfo.email_recovery[0] ?? []).map(
       (c: { address: string }) => c.address,
@@ -477,6 +511,10 @@ const resolveConsentPipeline = async (params: {
       .filter((e): e is string => e !== undefined);
 
     const groups = resolveAttributeGroups(requestedKeys, available);
+    const ssoNames = await discoverSsoNames(groups);
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     return {
       accountNumberPromise,
       authenticated,
@@ -484,12 +522,15 @@ const resolveConsentPipeline = async (params: {
       origin,
       unmappedOrigin,
       groups,
-      ssoNames: await discoverSsoNames(groups),
+      ssoNames,
       recoveryAddresses,
       verifiedAddresses,
       openidAddresses,
     };
   } catch (error) {
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     console.error(error);
     onError("attributes-failed");
     return null;
@@ -590,18 +631,17 @@ const certifyAndSend = async (params: {
 };
 
 /**
- * Answer the request with what the account `authorized` names shared with
- * this app before, without the consent screen: every requested key goes to
+ * Answer the request with what the account `authorizedIdentity` names shared
+ * with this app before, without the consent screen: every requested key goes to
  * `prepare_icrc3_attributes` without a value (an unscoped key with
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
  * `"ask"` where the user has to be asked: no choice within the past 30 days,
  * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
  * without answering when, by the time the answer is certified or has failed,
- * the authorized account is no longer `authorized` or the signed-in identity
- * number has changed, so a switch of identity mid-call never sends the
- * earlier account's attributes or error. Resolves `"done"` once the request
- * is answered, or its failure reported through `onError`. `releaseScreen` is
- * called once the answer is certified.
+ * the user has switched identity or authorized again, so a switch of identity
+ * mid-call never sends the earlier account's attributes or error. Resolves
+ * `"done"` once the request is answered, or its failure reported through
+ * `onError`. `releaseScreen` is called once the answer is certified.
  */
 const shareAsBefore = async (params: {
   channel: Channel;
@@ -610,7 +650,7 @@ const shareAsBefore = async (params: {
   nonce: string;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
-  authorized: Authorized;
+  authorizedIdentity: AuthorizedIdentity;
   releaseScreen: () => void;
 }): Promise<"done" | "ask" | "restart"> => {
   const {
@@ -620,13 +660,10 @@ const shareAsBefore = async (params: {
     nonce,
     derivationOrigin,
     requestedKeys,
-    authorized,
+    authorizedIdentity,
     releaseScreen,
   } = params;
-  const authenticated = await waitForStore(authenticationStore);
-  const hasIdentityChanged = () =>
-    get(authorizedStore) !== authorized ||
-    get(authenticationStore)?.identityNumber !== authenticated.identityNumber;
+  const { authenticated, authorized } = authorizedIdentity;
   try {
     const validationResult = await validateDerivationOrigin({
       requestOrigin: channel.origin,
@@ -656,7 +693,7 @@ const shareAsBefore = async (params: {
         include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
       .then(throwCanisterError);
-    if (hasIdentityChanged()) {
+    if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
     releaseScreen();
@@ -667,13 +704,13 @@ const shareAsBefore = async (params: {
       origin,
       message,
     });
-    if (hasIdentityChanged()) {
+    if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
     await channel.send({ jsonrpc: "2.0", id: requestId, result });
     return "done";
   } catch (error) {
-    if (hasIdentityChanged()) {
+    if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
     if (isCanisterError<PrepareIcrc3AttributeError>(error)) {
@@ -956,11 +993,9 @@ export const handleIcrc3ConsentAttributes =
         });
         const emailRequested = requestedEmailKeys.length > 0;
 
-        // The authorization of the identity the user switched away from. The switch
-        // replaces the identity first and `authorizedStore` once it has read the new
-        // one's default account, so the next pass waits for a different one rather
-        // than pairing the new identity with the earlier account.
-        let restartedAuthorized: Authorized | undefined;
+        // The authorization the previous pass asked with. Switching back to its
+        // identity authorizes again, and this is not that authorization.
+        let previousAuthorized: Authorized | undefined;
         for (;;) {
           // Held until this pass knows its answer, so authorizing does not take
           // the screen the user is on while the pipeline is still reading what
@@ -977,19 +1012,14 @@ export const handleIcrc3ConsentAttributes =
           // the delegation while a consent context is pending, so it is minted
           // for the identity the user settles on here.
           const answerPromise = (async () => {
-            const authorized = await waitForStore(
-              authorizedStore,
-              (currentAuthorized) =>
-                currentAuthorized !== restartedAuthorized
-                  ? currentAuthorized
-                  : undefined,
-            );
-            restartedAuthorized = undefined;
+            const authorizedIdentity =
+              await waitForAuthorizedIdentity(previousAuthorized);
+            previousAuthorized = authorizedIdentity.authorized;
             const knownRequestedKeys = [...new Set(requestedKeys)].filter(
               isKnownAttributeKey,
             );
             if (
-              authorized.shouldShareAsBefore &&
+              authorizedIdentity.authorized.shouldShareAsBefore &&
               knownRequestedKeys.length > 0
             ) {
               const outcome = await shareAsBefore({
@@ -999,12 +1029,9 @@ export const handleIcrc3ConsentAttributes =
                 nonce: paramsResult.data.nonce,
                 derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
                 requestedKeys: knownRequestedKeys,
-                authorized,
+                authorizedIdentity,
                 releaseScreen: releasePassScreen,
               });
-              if (outcome === "restart") {
-                restartedAuthorized = authorized;
-              }
               if (outcome !== "ask") {
                 return outcome;
               }
@@ -1014,23 +1041,28 @@ export const handleIcrc3ConsentAttributes =
               onError,
               derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
               requestedKeys,
-              restartedAuthorized,
+              authorizedIdentity,
             });
           })();
           const pipelinePromise = answerPromise.then((answer) =>
-            answer === "done" || answer === "restart" ? null : answer,
+            answer === "done" ? null : answer,
           );
 
           attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) => ({
-              groups: pipeline?.groups ?? [],
-              ssoNames: pipeline?.ssoNames ?? {},
-              effectiveOrigin: pipeline?.origin ?? "",
-              requestedKeys,
-              recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-              verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-              openidAddresses: pipeline?.openidAddresses ?? [],
-            })),
+            pipelinePromise.then((pipeline) =>
+              pipeline === "restart"
+                ? // Never settles, so it stays loading until the next pass replaces it.
+                  new Promise<never>(() => {})
+                : {
+                    groups: pipeline?.groups ?? [],
+                    ssoNames: pipeline?.ssoNames ?? {},
+                    effectiveOrigin: pipeline?.origin ?? "",
+                    requestedKeys,
+                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                    openidAddresses: pipeline?.openidAddresses ?? [],
+                  },
+            ),
           );
 
           const answer = await answerPromise;
@@ -1102,7 +1134,6 @@ export const handleIcrc3ConsentAttributes =
               },
             );
             if (outcome.type === "restart") {
-              restartedAuthorized = pipeline.authorized;
               continue;
             }
             attributeSpecs = outcome.consent.attributes.map((attr) => ({
