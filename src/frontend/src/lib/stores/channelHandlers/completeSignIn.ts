@@ -58,10 +58,12 @@ export const completeSignIn = async <Credentials>({
         continue;
       }
 
-      const isAskedByCheck = checkOutcome === "asked";
+      const isAskedByCheck = checkOutcome !== "done";
       signIn.letNotificationsAsk(
         authorized,
-        isAskedByCheck ? origin : undefined,
+        isAskedByCheck
+          ? { origin, isDeclined: checkOutcome === "declined" }
+          : undefined,
       );
       const isAsked = isAskedByCheck || signIn.hasUnansweredQuestions();
       await signIn.waitForAnswers(authorized);

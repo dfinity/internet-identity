@@ -30,10 +30,11 @@ import type { Principal } from "@icp-sdk/core/principal";
 
 /** How the check ended for the sign-in waiting on it: `done` whatever it found, `asked`
  *  where it showed the allow screen, which has no time limit, so what the sign-in minted
- *  before it may have run out, or `identity-changed` where the user switched identity or
+ *  before it may have run out, `declined` where the user chose not to allow notifications
+ *  on that screen, or `identity-changed` where the user switched identity or
  *  signed out meanwhile, so what the sign-in minted is for an identity that is no longer
  *  the one chosen. */
-export type RepairOutcome = "done" | "asked" | "identity-changed";
+export type RepairOutcome = "done" | "asked" | "declined" | "identity-changed";
 
 /** The longest the automated part of the check may hold a sign-in: two probes, each
  *  waiting until it has had its answer time, and what comes between them, with room to
@@ -98,7 +99,7 @@ export const repairNotificationPath = async ({
     CHECK_DEADLINE_MS,
   );
   let failure: unknown;
-  let isAsked = false;
+  let answer: Exclude<RepairOutcome, "identity-changed"> = "done";
   try {
     const outcome = await checkWithin(
       stopController.signal,
@@ -135,8 +136,7 @@ export const repairNotificationPath = async ({
       );
       clearTimeout(deadline);
       if (context !== undefined) {
-        isAsked = true;
-        await askToRepair(context);
+        answer = (await askToRepair(context)) ? "declined" : "asked";
       }
     }
   } catch (error) {
@@ -160,7 +160,7 @@ export const repairNotificationPath = async ({
       .then(({ showRepairFailure }) => showRepairFailure(failure))
       .catch(console.error);
   }
-  return isAsked ? "asked" : "done";
+  return answer;
 };
 
 /** Whether `origin` is a web page's, the only kind an app's notifications are for. */
@@ -320,20 +320,20 @@ const repairContext = async ({
 };
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
- *  the identity it asks about is switched away from. */
+ *  the identity it asks about is switched away from. Resolves with whether the user
+ *  declined. */
 const askToRepair = async (
   context: NotificationConsentContext,
-): Promise<void> => {
+): Promise<boolean> => {
   const { identityNumber } = context;
   notificationConsentStore.setContext(context);
   try {
     // The header lets the user switch identity on this screen, and the question was
     // about the identity that signed in, so a switch ends it.
-    await Promise.race([
+    return await Promise.race([
       waitForStore(notificationConsentSettledStore),
-      waitForStore(
-        authenticationStore,
-        (current) => current?.identityNumber !== identityNumber || undefined,
+      waitForStore(authenticationStore, (current) =>
+        current?.identityNumber !== identityNumber ? false : undefined,
       ),
     ]);
   } finally {

@@ -212,6 +212,7 @@ const askUntilReleased = async ({
     const authorizedIdentity = await waitForStore(authorizedIdentityStore);
     const { authenticated, authorized } = authorizedIdentity;
     const { identityNumber, actor } = authenticated;
+    const checkAnswer = question.getCheckAnswer(effectiveOrigin);
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -225,11 +226,15 @@ const askUntilReleased = async ({
       isInstalledApp,
     }).catch((error: unknown) => {
       // A failure for an identity the user has left is not this question's.
-      if (!isSuperseded(authorizedIdentity) && question.hasTurn(authorized)) {
-        releaseScreen();
-        throw error;
+      if (isSuperseded(authorizedIdentity) || !question.hasTurn(authorized)) {
+        return undefined;
       }
-      return undefined;
+      // Declining never keeps the sign-in back.
+      if (checkAnswer?.isDeclined === true) {
+        return { screen: "skip" as const, granted: false };
+      }
+      releaseScreen();
+      throw error;
     });
     if (
       resolution === undefined ||
@@ -239,10 +244,8 @@ const askUntilReleased = async ({
       continue;
     }
 
-    const isAsked =
-      resolution.screen === "enable" &&
-      !question.isAskedByCheck(effectiveOrigin);
-    let isDeclined = false;
+    const isAsked = resolution.screen === "enable" && checkAnswer === undefined;
+    let isDeclined = checkAnswer?.isDeclined ?? false;
     if (isAsked) {
       notificationConsentStore.setContext({
         effectiveOrigin,

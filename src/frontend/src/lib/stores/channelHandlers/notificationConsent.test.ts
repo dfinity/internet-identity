@@ -392,7 +392,10 @@ describe("handleNotificationConsentRequest", () => {
       numOpened += context === undefined ? 0 : 1;
     });
 
-    signIn.letNotificationsAsk(authorized, ORIGIN);
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: false,
+    });
     await signIn.waitForAnswers(authorized);
     signIn.markSent();
     const { sent } = await consent;
@@ -400,6 +403,42 @@ describe("handleNotificationConsentRequest", () => {
 
     expect(numOpened).toBe(0);
     expect(sent[0].result).toEqual({ granted: true });
+  });
+
+  it("answers that the user declined on the notification check where that can't be read back", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check where what to ask can't be read", async () => {
+    vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(resolveOptIn).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
   });
 
   /** The screen existed only to work out there was nothing to ask. Resolving that

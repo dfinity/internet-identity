@@ -443,4 +443,22 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
     signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
     await expect(repaired).resolves.toBe("identity-changed");
   });
+
+  it.each([
+    { isDeclined: true, outcome: "declined" },
+    { isDeclined: false, outcome: "asked" },
+  ])(
+    "tells the sign-in $outcome where the user's answer has isDeclined $isDeclined",
+    async ({ isDeclined, outcome }) => {
+      const repaired = repairDisabled(true);
+      await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+      notificationConsentStore.settle(
+        get(notificationConsentStore),
+        isDeclined,
+      );
+
+      await expect(repaired).resolves.toBe(outcome);
+    },
+  );
 });
