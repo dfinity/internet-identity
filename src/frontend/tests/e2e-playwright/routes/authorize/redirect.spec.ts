@@ -6,12 +6,7 @@ import {
   DEFAULT_OPENID_PORT,
 } from "../../fixtures/openid";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
-import {
-  addVirtualAuthenticator,
-  fromBase64,
-  II_URL,
-  toBase64,
-} from "../../utils";
+import { addVirtualAuthenticator, fromBase64, II_URL } from "../../utils";
 
 // Authorize over the ICRC-167 URL (redirect) transport — the same flows the
 // window/postMessage specs cover, driven single-tab through the test app's
@@ -231,17 +226,10 @@ test.describe("Authorize over the redirect transport", () => {
 });
 
 test.describe("Silent requests for details over the redirect transport", () => {
-  const detailsRequest = (keys: string[]) => ({
-    id: "details",
-    method: "ii-icrc3-attributes",
-    params: {
-      keys,
-      nonce: toBase64(crypto.getRandomValues(new Uint8Array(32))),
-    },
-  });
-
   test("are refused without showing anything", async ({ redirectApp }) => {
-    await redirectApp.open([detailsRequest(["email"])], { prompt: "none" });
+    await redirectApp.open([redirectApp.detailsRequest(["email"])], {
+      prompt: "none",
+    });
 
     expect(await redirectApp.responses()).toEqual([
       {
@@ -261,7 +249,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
     const { issuer, id, claims } = openIdUsers[0];
     const emailKey = `openid:${issuer.url}:email`;
     await redirectApp.open(
-      [redirectApp.signInRequest(), detailsRequest([emailKey])],
+      [redirectApp.signInRequest(), redirectApp.detailsRequest([emailKey])],
       { prompt: "none", openid: issuer.url },
     );
     await signInWithOpenId(page, id);
@@ -287,10 +275,13 @@ test.describe("Silent requests for details over the redirect transport", () => {
     signInWithOpenId,
   }) => {
     const { issuer, id } = openIdUsers[0];
-    await redirectApp.open([redirectApp.signInRequest(), detailsRequest([])], {
-      prompt: "none",
-      openid: issuer.url,
-    });
+    await redirectApp.open(
+      [redirectApp.signInRequest(), redirectApp.detailsRequest([])],
+      {
+        prompt: "none",
+        openid: issuer.url,
+      },
+    );
     await signInWithOpenId(page, id);
 
     const [signInResponse, detailsResponse] = await redirectApp.responses();
@@ -318,7 +309,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
   }) => {
     const { issuer, id, claims } = openIdUsers[0];
     await redirectApp.open(
-      [redirectApp.signInRequest(), detailsRequest(["name"])],
+      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
       { openid: issuer.url },
     );
     await signInWithOpenId(page, id);
@@ -327,7 +318,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
     await page.context().clearCookies();
 
     await redirectApp.open(
-      [redirectApp.signInRequest(), detailsRequest(["name"])],
+      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
       { prompt: "none", openid: issuer.url },
     );
     await signInWithOpenId(page, id);
@@ -365,7 +356,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
     }) => {
       const { issuer, id } = openIdUsers[0];
       await redirectApp.open(
-        [redirectApp.signInRequest(), detailsRequest(keys)],
+        [redirectApp.signInRequest(), redirectApp.detailsRequest(keys)],
         { prompt: "none", openid: issuer.url },
       );
       await signInWithOpenId(page, id);
