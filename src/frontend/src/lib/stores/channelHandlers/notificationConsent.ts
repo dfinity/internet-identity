@@ -148,6 +148,7 @@ export const handleNotificationConsentRequest =
     // while this request waits its turn behind a sign-in instead of after one.
     // Answers rather than rejects, so a request that returns below only drops it.
     const browser = readBrowserPushState();
+    const numAnswersAtProbe = numAnswers;
 
     // Held from here until this request has answered for itself, so authorizing does
     // not take the screen the user is on before we know whether we need it.
@@ -169,6 +170,7 @@ export const handleNotificationConsentRequest =
         effectiveOrigin,
         isInstalledApp: parsed.data.installedApp === true,
         browser,
+        numAnswersAtProbe,
         releaseScreen,
       });
       notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
@@ -199,6 +201,7 @@ const askUntilReleased = async ({
   effectiveOrigin,
   isInstalledApp,
   browser,
+  numAnswersAtProbe,
   releaseScreen,
 }: {
   question: Question;
@@ -206,12 +209,13 @@ const askUntilReleased = async ({
   isInstalledApp: boolean;
   /** This browser as it was when the request arrived. */
   browser: Promise<BrowserPushState | undefined>;
+  /** What `numAnswers` was then. */
+  numAnswersAtProbe: number;
   /** Called as soon as this request will put nothing more on screen, which is before
    *  the answer is read back: the redirect is what belongs on screen for that, not the
    *  screen the user came from. */
   releaseScreen: () => void;
 }): Promise<boolean> => {
-  const numAnswersAtProbe = numAnswers;
   let earlierIdentityNumber: bigint | undefined;
   for (;;) {
     const releasePassScreen = claimScreen();
