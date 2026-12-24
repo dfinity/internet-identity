@@ -440,10 +440,12 @@ impl Anchor {
     /// ICRC-3 message, signs it, and returns the message blob.
     ///
     /// A spec without a value first takes the value `account` agreed to at `origin` for the
-    /// key as the app asked for it (see `attribute_decisions::resolve_earlier_choices`), or
-    /// is left out where `account` declined it; any such spec that can't be answered that
-    /// way fails the whole call with `ConsentRequired`. Apple private relay addresses count
-    /// as values for such a spec only where `include_private_relay_emails` is set.
+    /// key as the app asked for it (see `attribute_decisions::resolve_earlier_choices`). It
+    /// is left out where `account` declined it, and where the identity holds no value for it
+    /// that this sign-in can certify, unless it is an unscoped `email` or `verified_email`.
+    /// Any such spec that can't be answered that way fails the whole call with
+    /// `ConsentRequired`. Apple private relay addresses count as values for such a spec only
+    /// where `include_private_relay_emails` is set.
     ///
     /// For each `ValidatedAttributeSpec`:
     /// - Looks up the stored value from the matching OpenID credential.
