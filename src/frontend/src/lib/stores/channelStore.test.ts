@@ -5,7 +5,7 @@ import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
 import { get, type Writable } from "svelte/store";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
-import type { channelRequestHandlers } from "$lib/stores/channelStore";
+import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
 import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
 
 vi.mock("$lib/globals", async () => {
@@ -71,7 +71,10 @@ const APP_PUBLIC_KEY = btoa(
 
 /** One entry for every handler of the channel, so a handler without one doesn't type
  *  check. */
-const ORDER_CASES: Record<keyof typeof channelRequestHandlers, OrderCase> = {
+const ORDER_CASES: Record<
+  keyof ReturnType<typeof getChannelRequestHandlers>,
+  OrderCase
+> = {
   supportedStandards: {
     method: "icrc25_supported_standards",
     flows: EVERY_FLOW,
@@ -195,9 +198,10 @@ const createActor = async () => {
 };
 
 /** Loads the `/authorize` modules anew, as opening the page does, with a window of the
- *  app next to it. */
-const openPage = async () => {
+ *  app next to it. `loadFirst` loads a module before all others. */
+const openPage = async (loadFirst?: () => Promise<unknown>) => {
   vi.resetModules();
+  await loadFirst?.();
   const { channelErrorStore, channelStore } =
     await import("$lib/stores/channelStore");
   const { authorizationStore } =
@@ -570,6 +574,21 @@ describe("the order of an app's requests", () => {
       expect(page.responses).toEqual([]);
     },
   );
+
+  it("answers every request where a request handler is loaded before the channel", async () => {
+    const page = await openPage(
+      () => import("$lib/stores/channelHandlers/attributes"),
+    );
+    page.answerQuestions();
+    page.connect();
+    const cases = casesAt(REGULAR);
+    cases.map(requestOf).forEach(page.send);
+
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, cases);
+    expect(page.errors).toEqual([]);
+  });
 
   it("sends the sign-in where a legacy request for details fails", async () => {
     const page = await openPage();
