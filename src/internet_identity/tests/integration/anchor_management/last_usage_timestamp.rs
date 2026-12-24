@@ -1,7 +1,6 @@
 //! Tests related to the last_usage_timestamp.
 
 use canister_tests::api::internet_identity as api;
-use canister_tests::api::internet_identity::api_v2;
 use canister_tests::flows;
 use canister_tests::framework::*;
 use internet_identity_interface::internet_identity::types::*;
@@ -274,15 +273,7 @@ fn should_update_last_usage_on_tentative_device_registration() -> Result<(), Rej
 
     env.advance_time(Duration::from_secs(1));
 
-    let registration_mode_id = "0fZr4".to_string();
-    api_v2::authn_method_registration_mode_enter(
-        &env,
-        canister_id,
-        principal_1(),
-        user_number,
-        Some(registration_mode_id.clone()),
-    )?
-    .expect("authn_method_registration_mode_enter failed");
+    api::enter_device_registration_mode(&env, canister_id, principal_1(), user_number)?;
 
     let expected_timestamp = time(&env);
     env.advance_time(Duration::from_secs(1));
@@ -291,27 +282,24 @@ fn should_update_last_usage_on_tentative_device_registration() -> Result<(), Rej
     let anchor_info = api::get_anchor_info(&env, canister_id, principal_2(), user_number)?;
     assert_device_last_used(&anchor_info, &device_data_1().pubkey, expected_timestamp);
 
-    let AuthnMethodConfirmationCode {
-        confirmation_code, ..
-    } = api_v2::authn_method_register(
-        &env,
-        canister_id,
-        user_number,
-        &AuthnMethodData::from(recovery_device_data_1()),
-        Some(registration_mode_id),
-    )?
-    .expect("authn_method_register failed");
+    let verification_code =
+        match api::add_tentative_device(&env, canister_id, user_number, &recovery_device_data_1())?
+        {
+            AddTentativeDeviceResponse::AddedTentatively {
+                verification_code, ..
+            } => verification_code,
+            _ => panic!("unexpected response"),
+        };
 
     env.advance_time(Duration::from_secs(1));
 
-    api_v2::authn_method_confirm(
+    api::verify_tentative_device(
         &env,
         canister_id,
         principal_1(),
         user_number,
-        &confirmation_code,
-    )?
-    .expect("authn_method_confirm failed");
+        &verification_code,
+    )?;
     let expected_timestamp = time(&env);
 
     // use the device2 to get the info, otherwise getting the info will update the timestamp we want to verify
@@ -321,9 +309,9 @@ fn should_update_last_usage_on_tentative_device_registration() -> Result<(), Rej
     Ok(())
 }
 
-/// Tests that authn_method_registration_mode_exit updates the last usage timestamp.
+/// Tests that exit_device_registration_mode updates the last usage timestamp.
 #[test]
-fn should_update_last_usage_on_authn_method_registration_mode_exit() -> Result<(), RejectResponse> {
+fn should_update_last_usage_on_exit_device_registration_mode() -> Result<(), RejectResponse> {
     let env = env();
     let canister_id = install_ii_with_archive(&env, None, None);
     let user_number = flows::register_anchor(&env, canister_id);
@@ -338,14 +326,7 @@ fn should_update_last_usage_on_authn_method_registration_mode_exit() -> Result<(
 
     env.advance_time(Duration::from_secs(1));
 
-    api_v2::authn_method_registration_mode_exit(
-        &env,
-        canister_id,
-        principal_1(),
-        user_number,
-        None,
-    )?
-    .expect("authn_method_registration_mode_exit failed");
+    api::exit_device_registration_mode(&env, canister_id, principal_1(), user_number)?;
 
     let expected_timestamp = time(&env);
     // use the device2 to get the info, otherwise getting the info will update the timestamp we want to verify

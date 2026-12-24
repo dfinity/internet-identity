@@ -273,14 +273,13 @@ pub fn authn_method_register(
     canister_id: CanisterId,
     identity_number: IdentityNumber,
     authn_method: &AuthnMethodData,
-    registration_id: Option<String>,
 ) -> Result<Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError>, RejectResponse> {
     call_candid(
         env,
         canister_id,
         RawEffectivePrincipal::None,
         "authn_method_register",
-        (identity_number, authn_method, registration_id),
+        (identity_number, authn_method),
     )
     .map(|(x,)| x)
 }
@@ -290,7 +289,6 @@ pub fn authn_method_session_register(
     canister_id: CanisterId,
     sender: Principal,
     identity_number: IdentityNumber,
-    registration_id: Option<String>,
 ) -> Result<Result<AuthnMethodConfirmationCode, AuthnMethodRegisterError>, RejectResponse> {
     call_candid_as(
         env,
@@ -298,7 +296,7 @@ pub fn authn_method_session_register(
         RawEffectivePrincipal::None,
         sender,
         "authn_method_session_register",
-        (identity_number, registration_id),
+        (identity_number,),
     )
     .map(|(x,)| x)
 }
