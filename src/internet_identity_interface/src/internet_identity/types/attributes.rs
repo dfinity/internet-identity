@@ -625,7 +625,10 @@ pub struct AttributeSpec {
     /// chose for this key within the past 30 days: certify the value it agreed to share, or
     /// leave the key out where it declined. Also leave the key out where the identity holds
     /// no value for it that this sign-in can certify (unless it is an unscoped email key the
-    /// account did not decline).
+    /// account did not decline). The call fails with `ConsentRequired` where the account made
+    /// no such choice, a new value was added after it, the value it shared can no longer be
+    /// certified by this sign-in, or there is no email for an unscoped email key it did not
+    /// decline.
     pub value: Option<Vec<u8>>,
     /// Whether to omit the scope prefix in the certified attribute key.
     pub omit_scope: bool,
