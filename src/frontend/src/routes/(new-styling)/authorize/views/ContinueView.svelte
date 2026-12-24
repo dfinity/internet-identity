@@ -215,6 +215,10 @@
       ? $appAccountStore
       : undefined,
   );
+  // Without a sign-in to choose an account for, only the app's account can answer.
+  const fixedAccount = $derived(
+    $isIdentitySwitchableStore ? undefined : appAccount,
+  );
 
   // The account picked in the list, or `null` until the user picks one, in
   // which case Continue signs in with the app's or else the remembered account
@@ -223,6 +227,9 @@
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
   const chosenAccountNumber = $derived.by(() => {
+    if (fixedAccount !== undefined) {
+      return fixedAccount.accountNumber;
+    }
     if (selectedAccountNumber !== null) {
       return selectedAccountNumber;
     }
@@ -347,18 +354,17 @@
         );
       }
       const { identityNumber, actor } = $authenticationStore!;
-      // Without a sign-in to choose an account for, the app is already using one.
-      const appAccountNumber =
-        appAccount !== undefined && !$isIdentitySwitchableStore
-          ? appAccount.accountNumber
+      const continuedAccountNumber =
+        fixedAccount !== undefined
+          ? fixedAccount.accountNumber
           : defaultAccountNumber;
       const accountNumberPromise =
-        appAccountNumber === null
+        continuedAccountNumber === null
           ? actor
               .get_default_account(identityNumber, effectiveOrigin)
               .then(throwCanisterError)
               .then((account) => account.account_number[0])
-          : Promise.resolve(appAccountNumber);
+          : Promise.resolve(continuedAccountNumber);
       onAuthorize(
         accountNumberPromise,
         effectiveAccessLevel,
@@ -696,52 +702,54 @@
       in:fade={{ duration: 300 }}
       out:fade={{ duration: 100 }}
     >
-      <span
-        id="{id}-account-label"
-        class="text-text-tertiary mb-2 text-sm font-medium"
-      >
-        {$t`Account`}
-      </span>
-      <div
-        class={[
-          "border-border-secondary bg-bg-primary mb-5 flex flex-col overflow-hidden rounded-xl border",
-          "has-[input:focus-visible]:outline-focus-ring has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2",
-        ]}
-      >
-        <!-- Native radios: arrow keys, a single tab stop and the radio
+      {#if fixedAccount === undefined}
+        <span
+          id="{id}-account-label"
+          class="text-text-tertiary mb-2 text-sm font-medium"
+        >
+          {$t`Account`}
+        </span>
+        <div
+          class={[
+            "border-border-secondary bg-bg-primary mb-5 flex flex-col overflow-hidden rounded-xl border",
+            "has-[input:focus-visible]:outline-focus-ring has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2",
+          ]}
+        >
+          <!-- Native radios: arrow keys, a single tab stop and the radio
                announcement come from the browser. -->
-        <fieldset
-          class="flex min-w-0 flex-col"
-          aria-labelledby="{id}-account-label"
-          disabled={isBusy}
-        >
-          {#each accounts as account (account.account_number[0])}
-            {@render accountRow(account)}
-          {/each}
-        </fieldset>
-        <Tooltip
-          label={$t`Limit reached`}
-          description={$plural(MAX_ACCOUNTS, {
-            one: `You have reached the maximum of # account for a single app.`,
-            other: `You have reached the maximum of # accounts for a single app.`,
-          })}
-          direction="up"
-          align="center"
-          hidden={!isAccountLimitReached}
-        >
-          <button
-            class={[
-              "text-fg-primary hover:not-disabled:bg-bg-tertiary disabled:text-fg-disabled flex h-13 w-full cursor-pointer flex-row items-center gap-3 px-4 text-start text-sm font-semibold disabled:cursor-default",
-              "focus-visible:outline-focus-ring rounded-b-[calc(var(--radius-xl)-1px)] focus-visible:outline-2 focus-visible:-outline-offset-2",
-            ]}
-            onclick={() => (isCreateAccountDialogVisible = true)}
-            disabled={isAccountLimitReached || isBusy}
+          <fieldset
+            class="flex min-w-0 flex-col"
+            aria-labelledby="{id}-account-label"
+            disabled={isBusy}
           >
-            <PlusIcon class="size-4.5 shrink-0" />
-            {$t`Add another account`}
-          </button>
-        </Tooltip>
-      </div>
+            {#each accounts as account (account.account_number[0])}
+              {@render accountRow(account)}
+            {/each}
+          </fieldset>
+          <Tooltip
+            label={$t`Limit reached`}
+            description={$plural(MAX_ACCOUNTS, {
+              one: `You have reached the maximum of # account for a single app.`,
+              other: `You have reached the maximum of # accounts for a single app.`,
+            })}
+            direction="up"
+            align="center"
+            hidden={!isAccountLimitReached}
+          >
+            <button
+              class={[
+                "text-fg-primary hover:not-disabled:bg-bg-tertiary disabled:text-fg-disabled flex h-13 w-full cursor-pointer flex-row items-center gap-3 px-4 text-start text-sm font-semibold disabled:cursor-default",
+                "focus-visible:outline-focus-ring rounded-b-[calc(var(--radius-xl)-1px)] focus-visible:outline-2 focus-visible:-outline-offset-2",
+              ]}
+              onclick={() => (isCreateAccountDialogVisible = true)}
+              disabled={isAccountLimitReached || isBusy}
+            >
+              <PlusIcon class="size-4.5 shrink-0" />
+              {$t`Add another account`}
+            </button>
+          </Tooltip>
+        </div>
+      {/if}
       <span class="text-text-tertiary mb-2 text-sm font-medium">
         {$t`Options`}
       </span>
