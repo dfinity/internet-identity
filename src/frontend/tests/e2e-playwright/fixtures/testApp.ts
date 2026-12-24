@@ -383,6 +383,21 @@ export class TestApp {
     await authPage.close();
   }
 
+  /**
+   * Signs in and closes this tab once `part` is done, while the provider is still
+   * working on the sign-in. Returns the provider's page, which stays open.
+   */
+  async closeDuringSignIn(
+    part: (authPage: Page) => Promise<void>,
+  ): Promise<Page> {
+    const authPagePromise = this.page.context().waitForEvent("page");
+    await this.page.getByRole("button", { name: "Sign In" }).click();
+    const authPage = await authPagePromise;
+    await part(authPage);
+    await this.close();
+    return authPage;
+  }
+
   async signOut(): Promise<void> {
     await this.page.getByRole("button", { name: "Sign out" }).first().click();
   }

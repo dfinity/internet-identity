@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
   getMessageText,
+  holdUpdateCalls,
   II_URL,
   openIiTab,
   openTestAppWithII,
@@ -102,4 +103,39 @@ test("Should show error after manually navigating to authorize url", async ({
   await expect(
     page.getByRole("heading", { name: "Unable to connect" }),
   ).toBeVisible({ timeout: 15000 });
+});
+
+test("Should keep showing that the connection closed when the sign-in under way fails after it", async ({
+  testApp,
+  identities,
+  signInWithIdentity,
+}) => {
+  await testApp.open();
+  let releaseUpdateCalls = () => {};
+  const authPage = await testApp.closeDuringSignIn(async (authPage) => {
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled({ timeout: 15_000 });
+    releaseUpdateCalls = await holdUpdateCalls(authPage);
+    const updateCall = authPage.waitForRequest("**/api/*/canister/*/call");
+    await continueButton.click();
+    await updateCall;
+  });
+  const connectionClosed = authPage.getByRole("heading", {
+    name: "Connection closed",
+  });
+  await expect(connectionClosed).toBeVisible({ timeout: 15_000 });
+
+  const failedAnswer = authPage.waitForEvent("console", {
+    predicate: (message) =>
+      message.text().includes("Post message channel is closed"),
+    timeout: 20_000,
+  });
+  releaseUpdateCalls();
+  await failedAnswer;
+
+  await expect(connectionClosed).toBeVisible();
 });
