@@ -52,6 +52,7 @@ vi.mock("$lib/stores/authorization.store", async () => {
       setRequestOrigin: (...args: unknown[]) => setRequestOrigin(...args),
     },
     authorizedStore: writable<unknown>(undefined),
+    isOneClickStore: writable(false),
     authorizationPromptStore: writable<{ prompt?: string }>({}),
   };
 });
@@ -164,9 +165,10 @@ beforeEach(async () => {
   notificationDeclinesStore.forget(BigInt(20_000), ORIGIN);
   notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN);
   (PUSH_NOTIFICATIONS as unknown as Writable<boolean>).set(true);
-  const { authorizationPromptStore, authorizedStore } =
+  const { authorizationPromptStore, authorizedStore, isOneClickStore } =
     await import("$lib/stores/authorization.store");
   (authorizationPromptStore as Writable<unknown>).set({});
+  (isOneClickStore as Writable<boolean>).set(false);
   (authorizedStore as Writable<unknown>).set(undefined);
   await signIn();
 });
@@ -666,6 +668,34 @@ describe("handleNotificationConsentRequest", () => {
       expect(sent[0].result).toEqual({ granted: false });
       expect(errors).toEqual([]);
       expect(get(pendingScreenStore)).toBe(false);
+    });
+
+    it("keeps none given in a 1-click sign-in", async () => {
+      const { isOneClickStore } =
+        await import("$lib/stores/authorization.store");
+      (isOneClickStore as Writable<boolean>).set(true);
+      vi.mocked(readGranted).mockResolvedValue(false);
+
+      const { sent } = await run({ outcome: "declined" });
+
+      expect(sent[0].result).toEqual({ granted: false });
+      expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
+        false,
+      );
+    });
+
+    it("asks in a 1-click sign-in where it was given on another sign-in", async () => {
+      const { isOneClickStore } =
+        await import("$lib/stores/authorization.store");
+      notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+      (isOneClickStore as Writable<boolean>).set(true);
+      const { opened, unsubscribe } = countScreens();
+
+      const { sent } = await run();
+
+      unsubscribe();
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(sent[0].result).toEqual({ granted: true });
     });
 
     it('asks again after an answer that was not a "Not now"', async () => {

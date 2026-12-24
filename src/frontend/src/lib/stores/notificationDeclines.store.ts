@@ -5,6 +5,9 @@
  * answers the app without asking the user again. The Continue screen offers "Allow
  * notifications" for such an app, which is how the user changes their mind. That choice is
  * kept in memory only: it answers the request the user is signing in for.
+ *
+ * A 1-click OpenID or SSO sign-in never shows the Continue screen, so there a "Not now" is
+ * neither kept nor answers for the user, and the app may ask again.
  */
 import { get, type Readable } from "svelte/store";
 import { z } from "zod";

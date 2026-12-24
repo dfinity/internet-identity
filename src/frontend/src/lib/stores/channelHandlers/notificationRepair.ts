@@ -6,6 +6,7 @@ import type {
 import { get } from "svelte/store";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { authenticationStore } from "$lib/stores/authentication.store";
+import { isOneClickStore } from "$lib/stores/authorization.store";
 import {
   notificationConsentSettledStore,
   notificationConsentStore,
@@ -322,7 +323,8 @@ const repairContext = async ({
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
  *  the identity it asks about is switched away from. A "Not now" also answers the app's
- *  own request, which would otherwise ask the same question right after. */
+ *  own request, which would otherwise ask the same question right after, except in a
+ *  1-click sign-in, where none is kept. */
 const askToRepair = async (
   context: NotificationConsentContext,
 ): Promise<void> => {
@@ -339,7 +341,7 @@ const askToRepair = async (
           : undefined,
       ),
     ]);
-    if (outcome === "declined") {
+    if (outcome === "declined" && !get(isOneClickStore)) {
       notificationDeclinesStore.decline(identityNumber, effectiveOrigin);
     }
   } finally {
