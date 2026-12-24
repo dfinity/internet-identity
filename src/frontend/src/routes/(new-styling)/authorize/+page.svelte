@@ -3,7 +3,10 @@
   import type { Snippet } from "svelte";
   import type { OpenIdConfig } from "$lib/globals";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
-  import { isAuthenticatedStore } from "$lib/stores/authentication.store";
+  import {
+    authenticationStore,
+    isAuthenticatedStore,
+  } from "$lib/stores/authentication.store";
   import { channelStore } from "$lib/stores/channelStore";
   import { establishedChannelStore } from "$lib/stores/establishedChannel.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
@@ -39,10 +42,15 @@
   } from "$lib/stores/attributeConsent.store";
   import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
   import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
+  import {
+    refreshAppAccount,
+    selectAppIdentity,
+  } from "$lib/stores/appAccount.store";
 
   // --- OpenID resume imports ---
   import {
     authorizationContextStore,
+    type AuthorizationFlow,
     authorizationStore,
     requestedMaxTimeToLiveStore,
   } from "$lib/stores/authorization.store";
@@ -204,8 +212,7 @@
       if (replay?.type !== "signIn") {
         throw new Error("Gated SSO sign-in did not resolve after normal login");
       }
-      authorizationStore.setFlow({ type: "1-click-sso", domain });
-      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      authorizeOneClick({ type: "1-click-sso", domain });
     } catch (e) {
       ssoNormalLoginBusy = false;
       if (isOpenIdCancelError(e)) {
@@ -373,10 +380,28 @@
   };
 
   /** Ends a 1-click sign-in that can't go on: the user signs in on the regular
-   *  screens, and requests that wait for the flow are answered for that one. */
+   *  screens, which open on the account the app is using, and requests that wait for the
+   *  flow are answered for that one. */
   const fallBackToRegularFlow = () => {
     openIdResumeProcessing = false;
+    selectAppIdentity();
     authorizationStore.setFlow({ type: "regular" });
+  };
+
+  /** Authorizes the identity a 1-click sign-in signed in, with the account the app is
+   *  using where that is one of this identity. */
+  const authorizeOneClick = (flow: AuthorizationFlow) => {
+    const accountNumberPromise = Promise.all([
+      waitForStore(authenticationStore),
+      waitForStore(authorizationStore, (context) => context?.effectiveOrigin),
+    ])
+      .then(([authenticated, origin]) =>
+        refreshAppAccount(authenticated, origin),
+      )
+      .then((account) => account?.accountNumber);
+    authorizationStore.setFlow(flow);
+    // 1-click flow: no access-level toggle, always full access.
+    authorizationStore.authorize(accountNumberPromise, "full-access");
   };
 
   /** Process the OpenID callback and authorize. */
@@ -525,13 +550,11 @@
         throw e;
       }
     }
-    authorizationStore.setFlow(
+    authorizeOneClick(
       ssoDomain !== null
         ? { type: "1-click-sso", domain: ssoDomain }
         : { type: "1-click-openid", issuer: config.issuer },
     );
-    // 1-click OpenID flow: no access-level toggle, always full access.
-    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     directOpenIdFunnel.trigger(DirectOpenIdEvents.RedirectToApp);
   };
 

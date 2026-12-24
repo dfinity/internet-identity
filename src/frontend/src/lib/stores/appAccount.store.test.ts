@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
-import { get } from "svelte/store";
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
+import { get, type Writable } from "svelte/store";
+
+vi.mock("$lib/stores/authentication.store", async () => {
+  const { writable } = await import("svelte/store");
+  return { authenticationStore: writable<unknown>(undefined) };
+});
 
 const ORIGIN = "https://app.example.com";
 const OTHER_ORIGIN = "https://other.example.com";
@@ -23,8 +29,14 @@ const loadPage = async () => {
     }),
   );
   lastUsedIdentitiesStore.selectIdentity(LAST_USED_IDENTITY);
-  const { authorizationPromptStore } =
+  const { authorizationPromptStore, authorizationStore } =
     await import("$lib/stores/authorization.store");
+  const { authenticationStore } =
+    await import("$lib/stores/authentication.store");
+  // Mocked as a plain writable above, which outlives a module reset; only its real type
+  // is in scope here.
+  const signedIn = authenticationStore as unknown as Writable<unknown>;
+  signedIn.set(undefined);
   const { purgeAppSessions, rememberAppAccount } =
     await import("$lib/stores/app-session.store");
   await Promise.all(
@@ -38,6 +50,12 @@ const loadPage = async () => {
       .isIdentitySwitchableStore,
     receiveSignIn: (await import("./signInQuestions.store")).receiveSignIn,
     lastUsedIdentitiesStore,
+    authorizationStore,
+    /** Signs in and authorizes the identity `identityNumber`. */
+    authorizeAs: (identityNumber: bigint) => {
+      signedIn.set({ identityNumber, identity: new AnonymousIdentity() });
+      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    },
     setHint: (hint: string | undefined, isOneClick = false) =>
       authorizationPromptStore.set({ hint, isOneClick }),
     rememberAppAccount,
@@ -201,16 +219,73 @@ describe("selectAppAccount", () => {
     expect(get(app.isIdentitySwitchableStore)).toBe(true);
   });
 
-  it("selects nothing for a 1-click sign-in", async () => {
-    await app.rememberAppAccount(
-      { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
-      { accountPrincipal: HINT },
+  describe("for a 1-click sign-in", () => {
+    beforeEach(async () => {
+      await app.rememberAppAccount(
+        {
+          identityNumber: KNOWN_IDENTITY,
+          accountNumber: BigInt(7),
+          origin: ORIGIN,
+        },
+        { accountPrincipal: HINT },
+      );
+      app.setHint(HINT, true);
+    });
+
+    it("finds the account and leaves the identity to the provider", async () => {
+      await app.selectAppAccount(ORIGIN, false);
+
+      expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
+      expect(get(app.appAccountStore)).toEqual({
+        identityNumber: KNOWN_IDENTITY,
+        accountNumber: BigInt(7),
+      });
+    });
+
+    it("finds the account of an identity this browser doesn't list", async () => {
+      app.lastUsedIdentitiesStore.removeIdentity(KNOWN_IDENTITY);
+
+      await app.selectAppAccount(ORIGIN, false);
+      expect(get(app.appAccountStore)?.accountNumber).toBe(BigInt(7));
+
+      app.selectAppIdentity();
+      expect(get(app.appAccountStore)).toBeUndefined();
+      expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
+    });
+
+    it.each(["before", "after"])(
+      "selects the identity where the sign-in is canceled %s the app's request",
+      async (moment) => {
+        const cancelSignIn = () => {
+          app.selectAppIdentity();
+          app.authorizationStore.setFlow({ type: "regular" });
+        };
+
+        if (moment === "before") {
+          cancelSignIn();
+        }
+        await app.selectAppAccount(ORIGIN, false);
+        if (moment === "after") {
+          cancelSignIn();
+        }
+
+        expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+      },
     );
-    app.setHint(HINT, true);
 
-    await app.selectAppAccount(ORIGIN, true);
+    it.each([
+      { identity: "the app's", identityNumber: KNOWN_IDENTITY },
+      { identity: "another", identityNumber: LAST_USED_IDENTITY },
+    ])(
+      "leaves the user no choice of identity once $identity identity signed in",
+      async ({ identityNumber }) => {
+        await app.selectAppAccount(ORIGIN, false);
 
-    expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
+        app.authorizeAs(identityNumber);
+
+        expect(get(app.isIdentitySwitchableStore)).toBe(false);
+      },
+    );
   });
 });
 
