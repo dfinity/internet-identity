@@ -26,7 +26,10 @@ import {
   handleSupportedStandards,
   handlePermissions,
 } from "$lib/stores/channelHandlers/icrc25";
-import { isRequestLimitExceeded } from "$lib/stores/signInQuestions.store";
+import {
+  holdSignIns,
+  isRequestLimitExceeded,
+} from "$lib/stores/signInQuestions.store";
 import { handleDelegationRequest } from "$lib/stores/channelHandlers/delegation";
 import { handleSessionDelegationRequest } from "$lib/stores/channelHandlers/sessionDelegation";
 import { handleNotificationConsentRequest } from "$lib/stores/channelHandlers/notificationConsent";
@@ -134,7 +137,13 @@ export const channelStore: ChannelStore = {
       );
       channelInternalStore.set(channel);
 
-      const onError = (error: ChannelError) => channelErrorStore.set(error);
+      const onError = (error: ChannelError) => {
+        // An invalid request is answered with an error, and so not waited for.
+        if (error !== "invalid-request") {
+          holdSignIns();
+        }
+        channelErrorStore.set(error);
+      };
 
       for (const makeListener of Object.values(channelRequestHandlers)) {
         const handleRequest = makeListener(channel, onError);
@@ -143,6 +152,7 @@ export const channelStore: ChannelStore = {
             void handleRequest(request);
           }
           if (isRequestLimitExceeded()) {
+            holdSignIns();
             onError("invalid-request");
           }
         });

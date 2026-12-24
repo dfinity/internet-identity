@@ -58,12 +58,14 @@ interface RequestsState {
   /** Received and not sent yet, oldest first. */
   signIns: SignInState[];
   isSignInSent: boolean;
+  hasFailedRequest: boolean;
 }
 
 const requestsInternal = writable<RequestsState>({
   questions: [],
   signIns: [],
   isSignInSent: false,
+  hasFailedRequest: false,
 });
 
 /** Whether more sign-ins and questions wait than may at once. */
@@ -71,6 +73,14 @@ export const isRequestLimitExceeded = (): boolean => {
   const { questions, signIns } = get(requestsInternal);
   return questions.length + signIns.length > MAX_WAITING_REQUESTS;
 };
+
+/** Keeps a sign-in that still waits for a question from going out, where a request ended
+ *  in the error screen without an answer to the app. */
+export const holdSignIns = (): void =>
+  requestsInternal.update((requests) => ({
+    ...requests,
+    hasFailedRequest: true,
+  }));
 
 const requestsStore = derived(
   [requestsInternal, authorizedIdentityStore],
@@ -261,10 +271,13 @@ export const receiveSignIn = (): SignIn => {
       await waitForStore(
         requestsStore,
         (requests) =>
-          requests.authorized !== authorized ||
-          signIn.questions
-            .filter((question) => kind === undefined || question.kind === kind)
-            .every((question) => isAnswered(requests, question)) ||
+          (!requests.hasFailedRequest &&
+            (requests.authorized !== authorized ||
+              signIn.questions
+                .filter(
+                  (question) => kind === undefined || question.kind === kind,
+                )
+                .every((question) => isAnswered(requests, question)))) ||
           undefined,
       );
     },
