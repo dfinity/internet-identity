@@ -68,7 +68,7 @@ describe("an attributes request around a switch of identity", () => {
     );
   };
 
-  const requestEmail = () => {
+  const requestEmail = (key = EMAIL_KEY, id = 1) => {
     const channel = { origin: "https://app.example", send: vi.fn() };
     const onError = vi.fn();
     const handled = Promise.all(
@@ -79,9 +79,9 @@ describe("an attributes request around a switch of identity", () => {
             onError,
           )({
             jsonrpc: "2.0",
-            id: 1,
+            id,
             method: "ii-icrc3-attributes",
-            params: { keys: [EMAIL_KEY], nonce: btoa("n".repeat(32)) },
+            params: { keys: [key], nonce: btoa("n".repeat(32)) },
           }),
       ),
     );
@@ -102,9 +102,9 @@ describe("an attributes request around a switch of identity", () => {
   const share = () =>
     attributeConsentStore.setConsent({ attributes: [], offeredAttributes: [] });
 
-  const answerSignedBy = (name: string) => ({
+  const answerSignedBy = (name: string, id = 1) => ({
     jsonrpc: "2.0",
-    id: 1,
+    id,
     result: { data: btoa(name), signature: btoa("signature") },
   });
 
@@ -181,6 +181,32 @@ describe("an attributes request around a switch of identity", () => {
     await handled;
     expect(channel.send).toHaveBeenCalledExactlyOnceWith(
       answerSignedBy("latest"),
+    );
+  });
+
+  it("asks for details of a 1-click sign-in that wait behind another question at a switch", async () => {
+    signInAs(BigInt(10_000), "earlier");
+    authorize();
+    authorizationStore.setFlow({ type: "1-click-openid", issuer: ISSUER });
+    const asked = requestEmail("email");
+    const waiting = requestEmail(EMAIL_KEY, 2);
+    expect(await askedEmail()).toBe("earlier");
+
+    signInAs(BigInt(10_001), "latest");
+    authorize();
+    await vi.waitFor(async () => expect(await askedEmail()).toBe("latest"));
+    share();
+    await asked.handled;
+    expect(waiting.channel.send).not.toHaveBeenCalled();
+    expect(await askedEmail()).toBe("latest");
+    share();
+    await waiting.handled;
+
+    expect(asked.channel.send).toHaveBeenCalledExactlyOnceWith(
+      answerSignedBy("latest"),
+    );
+    expect(waiting.channel.send).toHaveBeenCalledExactlyOnceWith(
+      answerSignedBy("latest", 2),
     );
   });
 
