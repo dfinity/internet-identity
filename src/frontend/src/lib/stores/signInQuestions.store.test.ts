@@ -126,6 +126,22 @@ describe("the questions a sign-in waits for", () => {
     expect(await isSettled(signIn.waitForAnswers(authorized))).toBe(false);
   });
 
+  it("keeps waiting for the same answers when the user manages another identity meanwhile", async () => {
+    const question = app.receiveQuestion("attributes");
+    const signIn = app.receiveSignIn();
+    const authorized = app.authorizeAs(BigInt(10_000));
+    const answers = signIn.waitForAnswers(authorized);
+    const settledAnswers = signIn.waitForSettledAnswers(authorized);
+
+    await app.manageAnotherIdentity();
+    expect(await isSettled(answers)).toBe(false);
+    expect(await isSettled(settledAnswers)).toBe(false);
+
+    void question.settle(authorized);
+    expect(await isSettled(answers)).toBe(true);
+    expect(await isSettled(settledAnswers)).toBe(true);
+  });
+
   it("does not wait for a question that was given up", async () => {
     const question = app.receiveQuestion("attributes");
     const signIn = app.receiveSignIn();
