@@ -46,6 +46,7 @@
 
   // --- OpenID resume imports ---
   import {
+    type AuthorizationContext,
     authorizationContextStore,
     authorizationStore,
     requestedMaxTimeToLiveStore,
@@ -307,7 +308,7 @@
   };
 
   /**
-   * Resolve once the dapp's effective origin is known. Pending `?sso=`/`?openid=`
+   * Resolve once the origin the dapp signs in at is known. Pending `?sso=`/`?openid=`
    * flows don't have it until the dapp's authorize request arrives; times out so
    * a non-conforming dapp can't hang the flow.
    */
@@ -315,7 +316,9 @@
     timeoutMs = 15_000,
   ): Promise<string | undefined> =>
     new Promise((resolve) => {
-      const current = get(authorizationStore)?.effectiveOrigin;
+      const originOf = (context: AuthorizationContext | undefined) =>
+        context?.effectiveOrigin ?? context?.silentOneClickOrigin;
+      const current = originOf(get(authorizationStore));
       if (current !== undefined) {
         resolve(current);
         return;
@@ -330,8 +333,9 @@
       };
       const timer = setTimeout(() => finish(undefined), timeoutMs);
       const unsubscribe = authorizationStore.subscribe((context) => {
-        if (context?.effectiveOrigin !== undefined) {
-          finish(context.effectiveOrigin);
+        const origin = originOf(context);
+        if (origin !== undefined) {
+          finish(origin);
         }
       });
     });
