@@ -35,7 +35,8 @@ export interface AttributeConsentContext {
 export interface AttributeConsent {
   attributes: AvailableAttribute[];
   /** Every attribute the consent screen showed when the user answered, shared or
-   *  not, so the ones left out of `attributes` are the ones the user declined. */
+   *  not. The user declined a requested key that has attributes here and none in
+   *  `attributes`. */
   offeredAttributes: AvailableAttribute[];
 }
 
