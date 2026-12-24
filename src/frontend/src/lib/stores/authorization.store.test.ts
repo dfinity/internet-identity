@@ -6,17 +6,20 @@ import {
   requestedMaxTimeToLiveStore,
 } from "./authorization.store";
 
-/** Stands in for the identity a sign-in leaves there. */
-const signedIn = vi.hoisted(() => ({ identityNumber: BigInt(10_000) }));
+/** Stands in for what a sign-in leaves there. */
+const signedIn = vi.hoisted(() => ({
+  identityNumber: BigInt(10_000),
+  identity: {},
+}));
 vi.mock("./authentication.store", async () => {
   const { readable } = await import("svelte/store");
   return { authenticationStore: readable(signedIn) };
 });
 
 describe("authorizationStore.authorize", () => {
-  it("records the identity that is signed in", () => {
+  it("records the sign-in the user authorized with", () => {
     authorizationStore.authorize(Promise.resolve(undefined), "full-access");
-    expect(get(authorizedStore)?.identityNumber).toBe(BigInt(10_000));
+    expect(get(authorizedStore)?.identity).toBe(signedIn.identity);
   });
 
   it("records the granted access level alongside the account", async () => {

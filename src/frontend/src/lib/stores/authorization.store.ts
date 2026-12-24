@@ -1,3 +1,4 @@
+import type { Identity } from "@icp-sdk/core/agent";
 import { derived, get, type Readable, writable } from "svelte/store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import type { AccessLevel } from "$lib/utils/accessLevel";
@@ -18,10 +19,11 @@ export type AuthorizationContext = {
 };
 
 export type Authorized = {
-  /** The identity that was signed in when the user authorized. A switch replaces the
-   *  signed-in identity first and the authorization later, so in between this is not
-   *  the identity in `authenticationStore`. */
-  identityNumber: bigint | undefined;
+  /** The `identity` that was signed in when the user authorized, which every sign-in has
+   *  its own of. A switch replaces the signed-in identity first and the authorization
+   *  later, so in between this is not the one in `authenticationStore`, also where the
+   *  user switched back to the same identity number. */
+  identity: Identity | undefined;
   /** Rejects where the account could not be read, which ends every request that needs
    *  one. */
   accountNumberPromise: Promise<bigint | undefined>;
@@ -95,7 +97,7 @@ export const authorizationStore = {
     maxTimeToLive?: bigint,
   ): void => {
     authorizedInternal.set({
-      identityNumber: get(authenticationStore)?.identityNumber,
+      identity: get(authenticationStore)?.identity,
       accountNumberPromise,
       accessLevel,
       maxTimeToLive,
@@ -115,7 +117,7 @@ export const authorizationStore = {
         ? undefined
         : {
             ...authorized,
-            identityNumber: get(authenticationStore)?.identityNumber,
+            identity: get(authenticationStore)?.identity,
             accountNumberPromise,
           },
     );

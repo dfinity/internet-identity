@@ -332,17 +332,18 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
-/** The signed-in identity, and the authorization the user gave as that identity. */
+/** A sign-in, and the authorization the user gave with it. */
 interface AuthorizedIdentity {
   authenticated: Authenticated;
   authorized: Authorized;
 }
 
 /**
- * Resolves once the user has authorized as the identity that is signed in. A switch
- * replaces the identity first and the authorization once the new one's account is read,
- * so in between the two are about different identities. `previousAuthorized` is an
- * authorization to wait past, `undefined` to take the one that stands.
+ * Resolves once the user has authorized with the sign-in that stands. A switch replaces
+ * the sign-in first and the authorization once the account of the identity is read, so in
+ * between the two don't belong together, also where the user switches back to an
+ * identity they had authorized with. `previousAuthorized` is an authorization to wait
+ * past, `undefined` to take the one that stands.
  */
 const waitForAuthorizedIdentity = (
   previousAuthorized: Authorized | undefined,
@@ -353,7 +354,7 @@ const waitForAuthorizedIdentity = (
       authenticated !== undefined &&
       authorized !== undefined &&
       authorized !== previousAuthorized &&
-      authorized.identityNumber === authenticated.identityNumber
+      authorized.identity === authenticated.identity
         ? { authenticated, authorized }
         : undefined,
   );
@@ -857,8 +858,7 @@ export const handleIcrc3ConsentAttributes =
                 // question about the earlier one can't be answered in between.
                 if (
                   authorized !== pipeline.authorized ||
-                  authenticated?.identityNumber !==
-                    pipeline.authenticated.identityNumber
+                  authenticated?.identity !== pipeline.authenticated.identity
                 ) {
                   return { type: "restart" as const };
                 }
