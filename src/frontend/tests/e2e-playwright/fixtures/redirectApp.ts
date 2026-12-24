@@ -48,6 +48,18 @@ export class RedirectApp {
     };
   }
 
+  /** A request for the details named by `keys`. */
+  detailsRequest(keys: string[]): AppRequest {
+    return {
+      id: "details",
+      method: "ii-icrc3-attributes",
+      params: {
+        keys,
+        nonce: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+      },
+    };
+  }
+
   /** Goes to Internet Identity with `requests` in one batch, and `query` in its URL. */
   async open(
     requests: AppRequest[],
