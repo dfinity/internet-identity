@@ -1008,6 +1008,9 @@ export const handleIcrc3ConsentAttributes =
         question,
         releaseScreen,
       });
+    } catch (error) {
+      console.error(error);
+      onError("attributes-failed");
     } finally {
       question.close();
       releaseScreen();
