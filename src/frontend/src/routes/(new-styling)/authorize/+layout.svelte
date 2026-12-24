@@ -3,7 +3,6 @@
   import { channelErrorStore, channelStore } from "$lib/stores/channelStore";
   import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
   import {
-    authorizationContextStore,
     authorizationStore,
     authorizedStore,
   } from "$lib/stores/authorization.store";
@@ -18,7 +17,6 @@
   import { sessionStore } from "$lib/stores/session.store";
   import { t } from "$lib/stores/locale.store";
   import { analytics } from "$lib/utils/analytics/analytics";
-  import { throwCanisterError } from "$lib/utils/utils";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { ManageHandoffFlow } from "$lib/flows/manageHandoffFlow.svelte";
   import { AuthWizard } from "$lib/components/wizards/auth";
@@ -34,6 +32,7 @@
   import Avatar from "$lib/components/ui/Avatar.svelte";
   import { ChevronDownIcon, UserIcon } from "@lucide/svelte";
   import { authorizeAddedIdentity } from "./addIdentity";
+  import { authorizeDefault } from "./authorizeDefault";
 
   const { children }: LayoutProps = $props();
 
@@ -259,33 +258,6 @@
       isIdentityPopoverOpen = false;
     }
   });
-  const authorizeDefault = async () => {
-    const { identityNumber, identity, actor } = $authenticationStore!;
-    // The user can switch again while the account is read, also away and back, and what
-    // was read is then for a sign-in that has been replaced. Each sign-in has an
-    // `identity` of its own.
-    const isStale = () => $authenticationStore?.identity !== identity;
-    try {
-      const origin = $authorizationContextStore.effectiveOrigin;
-      const accountNumber = await actor
-        .get_default_account(identityNumber, origin)
-        .then(throwCanisterError)
-        .then((account) => account.account_number[0]);
-      if (isStale()) {
-        return;
-      }
-      authorizationStore.authorize(
-        Promise.resolve(accountNumber),
-        "full-access",
-      );
-    } catch (error) {
-      if (isStale()) {
-        return;
-      }
-      handleError(error);
-      authorizationStore.failAuthorization(error);
-    }
-  };
 
   // Both of these belong to a request that puts something on screen, and neither can be
   // decided at mount: `prompt: "none"` is known only once the request is parsed. That is

@@ -234,6 +234,50 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent[0].result).toEqual({ granted: true });
   });
 
+  it("asks the identity switched to while what to ask the earlier one is read", async () => {
+    let finishReading: () => void = () => {};
+    vi.mocked(resolveOptIn).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishReading = () =>
+          resolve({
+            screen: "skip",
+            granted: true,
+            state: { source: "installed-app" },
+          });
+      }),
+    );
+    vi.mocked(readGranted).mockResolvedValue(false);
+    const answered = run();
+    await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
+
+    const { authenticationStore } =
+      await import("$lib/stores/authentication.store");
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(20_000),
+      identity: {},
+      actor: { notification_consent_granted: consentStatus },
+    });
+    finishReading();
+
+    const { sent } = await answered;
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+    expect(readGranted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ identityNumber: BigInt(20_000) }),
+    );
+  });
+
+  it("asks without the account of the identity", async () => {
+    const accountNumberPromise = Promise.reject(new Error("unreadable"));
+    accountNumberPromise.catch(() => {});
+    const { authorizedStore } = await import("$lib/stores/authorization.store");
+    (authorizedStore as Writable<unknown>).set({ accountNumberPromise });
+
+    const { sent, errors } = await run();
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
+  });
+
   /** An app sends its sign-in and its consent request together, and consent can reach
    *  II first. The sign-in carries the app's session duration and registers this
    *  browser, which allowing needs, so it runs before the consent screen opens. */
