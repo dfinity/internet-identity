@@ -21,7 +21,9 @@ const {
   forgetIdentity,
   allow,
   takeAllowed,
-  forgetAllowed,
+  declineOnce,
+  takeDeclinedOnce,
+  forgetPendingAnswers,
 } = notificationDeclinesStore;
 
 const addToBrowser = (identityNumber: bigint) =>
@@ -135,11 +137,26 @@ describe("notificationDeclinesStore", () => {
     allow(OTHER_IDENTITY, APP);
     allow(IDENTITY, OTHER_APP);
 
-    forgetAllowed(APP);
+    forgetPendingAnswers(APP);
 
     expect(takeAllowed(IDENTITY, APP)).toBe(false);
     expect(takeAllowed(OTHER_IDENTITY, APP)).toBe(false);
     expect(takeAllowed(IDENTITY, OTHER_APP)).toBe(true);
+  });
+
+  it("forgets a one-time decline once the request is answered or the identity is removed", () => {
+    declineOnce(IDENTITY, APP);
+    declineOnce(IDENTITY, OTHER_APP);
+    declineOnce(LONGER_IDENTITY, OTHER_APP);
+
+    forgetPendingAnswers(APP);
+
+    expect(takeDeclinedOnce(IDENTITY, APP)).toBe(false);
+
+    forgetIdentity(IDENTITY);
+
+    expect(takeDeclinedOnce(IDENTITY, OTHER_APP)).toBe(false);
+    expect(takeDeclinedOnce(LONGER_IDENTITY, OTHER_APP)).toBe(true);
   });
 
   it("takes back every app an identity was allowed on the Continue screen once it is forgotten", () => {
