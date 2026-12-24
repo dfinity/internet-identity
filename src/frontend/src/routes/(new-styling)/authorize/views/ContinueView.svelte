@@ -401,12 +401,17 @@
           effectiveOrigin,
         );
       }
-      lastUsedIdentitiesStore.setAuthorizeOptions(
-        selectedIdentityNumber,
-        effectiveOrigin,
-        { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
-      );
-      pickAppAccount({ identityNumber: selectedIdentityNumber, accountNumber });
+      if (fixedAccount === undefined) {
+        lastUsedIdentitiesStore.setAuthorizeOptions(
+          selectedIdentityNumber,
+          effectiveOrigin,
+          { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
+        );
+        pickAppAccount({
+          identityNumber: selectedIdentityNumber,
+          accountNumber,
+        });
+      }
       onAuthorize(
         Promise.resolve(accountNumber),
         effectiveAccessLevel,
