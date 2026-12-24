@@ -16,7 +16,7 @@ use internet_identity_interface::internet_identity::types::{
 /// Where the ICP Alerts install on the identity's phone is subscribed.
 const ALERTS_ENDPOINT: &str = "https://alerts.push.example/device";
 /// The seed of the key that ICP Alerts install signs with.
-const ALERTS_SEED: u8 = 100;
+pub(super) const ALERTS_SEED: u8 = 100;
 /// The seed of the browser on the identity's second device.
 const OTHER_DEVICE_SEED: u8 = 60;
 /// The seed of the key the ICP Alerts install on that second device signs with.

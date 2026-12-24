@@ -5,7 +5,7 @@ use super::disable::{another_accounts_installed_app_session, disable};
 use super::same_device::{link, phone, shared_entry_phone, Phone};
 use super::suite::subscribe_suite_frontend;
 use super::switch_off::{
-    alerts, install_alerts, install_with_alerts, safari, subscribe_browser, switch_off,
+    alerts, install_alerts, install_with_alerts, safari, subscribe_browser, switch_off, ALERTS_SEED,
 };
 use super::*;
 use candid::Principal;
@@ -235,6 +235,51 @@ fn should_answer_the_identitys_name_and_when_it_was_created() -> Result<(), Reje
         let listed = try_list(&env, canister_id, key, anchor).expect("list refused");
         assert_eq!(listed.identity_name, identity_name);
         assert_eq!(listed.identity_created_at, Some(created_at));
+    }
+    Ok(())
+}
+
+#[test]
+fn should_list_each_identity_on_a_shared_install_with_its_own_name_and_apps(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, _) = install_signed_in(&env, None, None);
+    second_identity_at(&env, canister_id, OTHER_APP);
+    // Identity numbers are handed out in sequence.
+    let other_anchor = anchor + 1;
+    let (_, app_id) = link_app(&env, canister_id, anchor, 1, ALERTS_SEED);
+    link_known_app(
+        &env,
+        canister_id,
+        other_anchor,
+        2,
+        ALERTS_SEED,
+        Some(app_id),
+    );
+    identity_properties_replace(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor,
+        &IdentityPropertiesReplace {
+            name: Some("Alice".to_string()),
+        },
+    )?
+    .expect("naming the identity refused");
+
+    for (listed_anchor, identity_name, origin) in [
+        (anchor, Some("Alice"), APP),
+        (other_anchor, None, OTHER_APP),
+    ] {
+        let listed = try_list(&env, canister_id, alerts(), listed_anchor).expect("list refused");
+        assert_eq!(listed.identity_name.as_deref(), identity_name);
+        assert_eq!(
+            listed.applications,
+            vec![NotificationAppApplication {
+                origin: origin.to_string(),
+                ..delivered_by_alerts()
+            }]
+        );
     }
     Ok(())
 }
