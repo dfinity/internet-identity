@@ -11,6 +11,7 @@ use crate::notifications::dispatch;
 use crate::origin::ApplicationOrigin;
 use crate::state::{storage_borrow, storage_borrow_mut};
 use crate::storage::anchor::{Anchor, Browser};
+use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
 use crate::storage::{Storage, StorageError};
 use ic_stable_structures::Memory;
 use internet_identity_interface::internet_identity::types::{
@@ -89,7 +90,7 @@ pub(crate) fn set_application_muted(
 
 /// Whether installed web apps on the device of `install_browser`, the entry of `anchor` that
 /// delivers through an ICP Alerts install, take all notifications of the app numbered
-/// `application_number` at `now_ns`.
+/// `application_number` at `now_ns`. Never for an app the identity does not allow.
 fn is_delivered_by_installed_apps<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor: &Anchor,
@@ -98,7 +99,10 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
     now_ns: Timestamp,
 ) -> bool {
     let anchor_number = anchor.anchor_number();
-    let Some(config) = storage.anchor_application_config(anchor_number, application_number) else {
+    let Some(config) = storage
+        .anchor_application_config(anchor_number, application_number)
+        .filter(AnchorApplicationConfig::notifications_allowed)
+    else {
         return false;
     };
     let mut taken_routes = BTreeSet::new();

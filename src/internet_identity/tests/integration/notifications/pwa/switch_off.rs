@@ -2,7 +2,7 @@
 //! leaves alone, and when the app is switched back on by itself.
 
 use super::disable::{
-    another_accounts_installed_app_session, end_the_installed_apps_session, prepare,
+    another_accounts_installed_app_session, disable_as, end_the_installed_apps_session, prepare,
 };
 use super::same_device::{link, link_status, linked_phone, phone, phone_with, Phone};
 use super::*;
@@ -11,8 +11,8 @@ use canister_tests::api::internet_identity::notifications::{
     disable_notification_app, set_notification_app_application_muted,
 };
 use internet_identity_interface::internet_identity::types::{
-    DisableNotificationAppRequest, SameDeviceLinkStatus, SetNotificationAppApplicationMutedError,
-    SetNotificationAppApplicationMutedRequest,
+    AppDisablePwaWebPushSubscriptionResult, DisableNotificationAppRequest, SameDeviceLinkStatus,
+    SetNotificationAppApplicationMutedError, SetNotificationAppApplicationMutedRequest,
 };
 
 /// The endpoint of an installed web app on a device other than the phone.
@@ -242,6 +242,25 @@ fn should_refuse_to_switch_off_only_an_app_the_identity_does_not_allow(
     assert_eq!(
         try_switch(&env, canister_id, alerts(), anchor, false),
         Ok(())
+    );
+    Ok(())
+}
+
+#[test]
+fn should_refuse_to_switch_off_an_app_that_is_not_allowed_and_disabled_its_installed_web_app(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
+    install_alerts(&env, canister_id, anchor);
+    revoke_consent(&env, canister_id, principal_1(), anchor, APP.into())?.expect("revoke refused");
+    assert_eq!(
+        disable_as(&env, canister_id, session_of(&account_session))?,
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert_eq!(
+        try_switch(&env, canister_id, alerts(), anchor, true),
+        Err(SetNotificationAppApplicationMutedError::NotificationsNotAllowed)
     );
     Ok(())
 }
