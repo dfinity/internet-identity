@@ -4,14 +4,14 @@ import {
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
 import type { RepairOutcome } from "$lib/stores/channelHandlers/notificationRepair";
-import { rememberSignedInAccount } from "$lib/stores/appAccount.store";
-import type { Channel } from "$lib/utils/transport/utils";
+import type { AppAccount } from "$lib/stores/appAccount.store";
 import type { SignIn } from "$lib/stores/signInQuestions.store";
 import { waitForStore } from "$lib/utils/utils";
 
 /**
- * Resolves with the credentials to send for `signIn`, minted for the identity the user
- * ends on, once every question it is held for is answered as that identity.
+ * Resolves with the credentials to send for `signIn`, and the account they are for, minted
+ * for the identity the user ends on, once every question it is held for is answered as
+ * that identity.
  *
  * Attributes are asked first, so nothing is minted for an identity left on that screen.
  * Then `mint` mints the credentials, `checkNotifications` runs II's own notification check
@@ -19,17 +19,15 @@ import { waitForStore } from "$lib/utils/utils";
  * answers are made, so nothing goes out where one of them fails. A switch at any
  * point drops what was minted and starts over. `isStale` tells whether the credentials
  * have to be minted again, `isAsked` being whether a screen without a time limit was shown
- * since. The answers are released once the caller has sent the credentials, on `channel`.
+ * since. The answers are released once the caller has sent the credentials.
  */
 export const completeSignIn = async <Credentials>({
-  channel,
   signIn,
   origin,
   mint,
   checkNotifications,
   isStale,
 }: {
-  channel: Channel;
   signIn: SignIn;
   origin: string;
   mint: (authorizedIdentity: AuthorizedIdentity) => Promise<Credentials>;
@@ -38,7 +36,7 @@ export const completeSignIn = async <Credentials>({
     credentials: Credentials,
   ) => Promise<RepairOutcome>;
   isStale: (credentials: Credentials, isAsked: boolean) => Promise<boolean>;
-}): Promise<Credentials> => {
+}): Promise<{ credentials: Credentials; account: AppAccount }> => {
   for (;;) {
     const authorizedIdentity = await waitForStore(authorizedIdentityStore);
     const { authorized } = authorizedIdentity;
@@ -88,13 +86,13 @@ export const completeSignIn = async <Credentials>({
         continue;
       }
 
-      if (channel.isAnsweredByRedirect) {
-        rememberSignedInAccount(origin, {
+      return {
+        credentials,
+        account: {
           identityNumber: authorizedIdentity.authenticated.identityNumber,
           accountNumber,
-        });
-      }
-      return credentials;
+        },
+      };
     } catch (error) {
       // A failure for an identity the user has left is not this sign-in's.
       if (!isSwitched()) {

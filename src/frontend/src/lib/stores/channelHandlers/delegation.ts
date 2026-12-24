@@ -17,7 +17,10 @@ import {
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
-import { selectAppAccount } from "$lib/stores/appAccount.store";
+import {
+  rememberSignedInAccount,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { grantedTimeToLive } from "$lib/utils/sessionDuration";
@@ -85,8 +88,7 @@ export const handleDelegationRequest =
           params.maxTimeToLive,
         );
 
-        const { delegationChain } = await completeSignIn({
-          channel,
+        const { credentials, account } = await completeSignIn({
           signIn,
           origin: effectiveOrigin,
           mint: async ({ authorized, authenticated }) => {
@@ -173,10 +175,16 @@ export const handleDelegationRequest =
                 MIN_REMAINING_LIFETIME_MS,
             ),
         });
+        const encodedResult = DelegationResultSchema.encode(
+          credentials.delegationChain,
+        );
+        if (channel.isAnsweredByRedirect) {
+          rememberSignedInAccount(effectiveOrigin, account);
+        }
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,
-          result: DelegationResultSchema.encode(delegationChain),
+          result: encodedResult,
         });
         signIn.markSent();
       } catch (error) {
