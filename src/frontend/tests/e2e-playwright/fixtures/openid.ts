@@ -41,6 +41,9 @@ export const test = base.extend<{
     press: () => Promise<void>,
     userId: string,
   ) => Promise<void>;
+  /** Signs up as `user` through Add identity in the header, which leaves them signed in
+   *  and selected on `authPage`. */
+  addOpenIdIdentity: (authPage: Page, user: OpenIdUser) => Promise<void>;
 }>({
   openIdConfig: {
     defaultPort: DEFAULT_OPENID_PORT,
@@ -123,6 +126,22 @@ export const test = base.extend<{
         .getByRole("button", { name: "Sign up", exact: true })
         .click();
       await expect(dialog).toBeHidden({ timeout: 15_000 });
+    });
+  },
+  addOpenIdIdentity: async ({ signUpWithOpenIdPopup }, use) => {
+    await use(async (authPage, { id, issuer }) => {
+      await authPage.getByRole("button", { name: "Switch identity" }).click();
+      await authPage.getByRole("button", { name: "Add identity" }).click();
+      await signUpWithOpenIdPopup(
+        authPage,
+        () =>
+          authPage
+            .getByRole("dialog")
+            .getByRole("button", { name: issuer.name })
+            .click(),
+        id,
+      );
+      await authPage.context().clearCookies();
     });
   },
 });

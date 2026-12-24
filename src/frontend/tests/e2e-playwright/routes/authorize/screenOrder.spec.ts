@@ -1310,6 +1310,12 @@ test.describe("an app that hints at its user", () => {
     identityConfig: {
       createIdentities: [{ name: "Hinted" }, { name: "Last used" }],
     },
+    openIdConfig: {
+      createUsers: [
+        { claims: { name: "John Doe" } },
+        { claims: { name: "Mary Major" } },
+      ],
+    },
   });
 
   let hint: string;
