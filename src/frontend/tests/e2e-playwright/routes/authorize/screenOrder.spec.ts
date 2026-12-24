@@ -409,6 +409,38 @@ test.describe("questions a sign-in waits for", () => {
     );
   });
 
+  test("signs in over a redirect as the identity switched to on the question", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.visit([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await declineNotificationsButton(authPage).click();
+
+    await scriptedApp.returnFromVisit();
+    const publicKey = await scriptedApp.signedInPublicKey();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
+  });
+
   test("allows notifications for an identity switched to that is new to this browser", async ({
     identities,
     signInWithIdentity,
