@@ -152,6 +152,8 @@
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
   let accounts = $state<AccountInfo[]>();
+  /** The identity `accounts` were read for. */
+  let accountsIdentityNumber: bigint | undefined;
   let isAuthenticatingDefault = $state(false);
   const isBusy = $derived(isAuthenticatingDefault || isHeld);
   // The access-level selector (shown only when READ_ONLY_MODE is on) starts on
@@ -402,10 +404,13 @@
           effectiveOrigin,
         );
       }
-      if (fixedAccount === undefined) {
-        // The accounts listed are those of the identity that signed in, which the
-        // provider's account picker can make another one than the selected identity.
-        const { identityNumber } = $authenticationStore!;
+      const { identityNumber } = $authenticationStore!;
+      // The provider's account picker can sign in another identity than the one whose
+      // accounts are listed, and the picked account is then not one of its own.
+      if (
+        fixedAccount === undefined &&
+        identityNumber === accountsIdentityNumber
+      ) {
         lastUsedIdentitiesStore.setAuthorizeOptions(
           identityNumber,
           effectiveOrigin,
@@ -441,6 +446,7 @@
     if (signal.aborted) {
       return;
     }
+    accountsIdentityNumber = identityNumber;
     accounts = values[0].sort((a, b) => {
       const aVal = a.last_used[0] ?? BigInt(-1);
       const bVal = b.last_used[0] ?? BigInt(-1);
