@@ -306,7 +306,13 @@ const askUntilReleased = async ({
             outcome === "enabled" || outcome === undefined
               ? readUntilGranted(readGrantedState, signal)
               : readGrantedState(),
-          );
+          ).catch((error: unknown) => {
+            // Declining never keeps the sign-in back.
+            if (outcome === "declined") {
+              return false;
+            }
+            throw error;
+          });
     if (granted === "switched") {
       continue;
     }

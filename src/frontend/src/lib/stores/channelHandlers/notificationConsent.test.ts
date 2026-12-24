@@ -346,6 +346,24 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent).toEqual([]);
   });
 
+  it("answers that the user declined where that can't be read back, and lets the sign-in go out", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, undefined);
+    const context = await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(context, "declined");
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
   it("asks the identity switched to where the earlier one's answer then can't be read", async () => {
     let failRead = () => {};
     vi.mocked(readGranted).mockReturnValueOnce(
@@ -360,7 +378,7 @@ describe("handleNotificationConsentRequest", () => {
     failRead();
     const context = await waitForStore(notificationConsentStore);
     expect(context.identityNumber).toBe(BigInt(20_000));
-    notificationConsentStore.settle(context);
+    notificationConsentStore.settle(context, "enabled");
 
     const { sent, errors } = await consent;
     expect(errors).toEqual([]);

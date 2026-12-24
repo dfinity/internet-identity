@@ -306,7 +306,8 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
       signedInStore.set(authenticated);
     },
     /** Answers every question except `unansweredQuestion` as soon as it can be
-     *  answered, and returns the ones that were asked. */
+     *  answered, and returns the ones that were asked. Notifications are neither turned
+     *  on nor declined. */
     answerQuestions: (unansweredQuestion?: Question) => {
       const questions: Question[] = [];
       authorizeScreenStore.subscribe((screen) => {
@@ -327,7 +328,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
             offeredAttributes: [],
           });
         } else {
-          notificationConsentStore.settle(screen.context);
+          notificationConsentStore.settle(screen.context, "unfinished");
         }
       });
       return questions;
