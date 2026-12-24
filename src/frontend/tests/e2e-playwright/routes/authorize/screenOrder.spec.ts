@@ -1,4 +1,3 @@
-import { Principal } from "@icp-sdk/core/principal";
 import { expect } from "@playwright/test";
 import { AuthorizePage } from "../../fixtures/authorize";
 import { test } from "../../fixtures";
@@ -19,7 +18,6 @@ import {
   standardsRequest,
 } from "../../fixtures/scriptedApp";
 import {
-  fromBase64,
   readSessionPublicKey,
   serveAppMetadata,
   TEST_APP_DERIVATION_ORIGIN,
@@ -1383,25 +1381,17 @@ test.describe("an app that hints at its user", () => {
 
   let hint: string;
   let hintedPublicKey: string;
+  let lastUsedPublicKey: string;
 
   test.beforeEach(async ({ identities, signInWithIdentity, scriptedApp }) => {
-    const signIn = async (identityNumber: bigint): Promise<string> => {
-      const authPage = await scriptedApp.open([
-        sessionSignInRequest("session"),
-        signInRequest(),
-      ]);
-      await signInWithIdentity(authPage, identityNumber);
-      await authPage
-        .getByRole("button", { name: "Continue", exact: true })
-        .click();
-      await scriptedApp.response("session");
-      const publicKey = await scriptedApp.signedInPublicKey();
-      await authPage.close();
-      return publicKey;
-    };
-    hintedPublicKey = await signIn(identities[0].identityNumber);
-    hint = Principal.selfAuthenticating(fromBase64(hintedPublicKey)).toText();
-    await signIn(identities[1].identityNumber);
+    hint = await scriptedApp.hintFor(
+      continueAs(identities[0].identityNumber, signInWithIdentity),
+    );
+    hintedPublicKey = await scriptedApp.signedInPublicKey();
+    await scriptedApp.hintFor(
+      continueAs(identities[1].identityNumber, signInWithIdentity),
+    );
+    lastUsedPublicKey = await scriptedApp.signedInPublicKey();
   });
 
   test("signs in as the identity the user picks instead of the hinted one", async ({
@@ -1429,7 +1419,7 @@ test.describe("an app that hints at its user", () => {
     );
     await declineNotificationsButton(authPage).click();
 
-    expect(await scriptedApp.signedInPublicKey()).not.toBe(hintedPublicKey);
+    expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
     await scriptedApp.response("notifications");
   });
 
@@ -1607,7 +1597,7 @@ test.describe("an app that hints at its user", () => {
     );
     await declineNotificationsButton(authPage).click();
 
-    expect(await scriptedApp.signedInPublicKey()).not.toBe(hintedPublicKey);
+    expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
     await scriptedApp.response("notifications");
   });
 });
