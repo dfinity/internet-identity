@@ -12,6 +12,7 @@ import {
   attributesRequest,
   notificationsRequest,
   signInRequest,
+  standardsRequest,
 } from "../../fixtures/scriptedApp";
 import { continueAs } from "./app-sessions/helpers";
 
@@ -482,7 +483,11 @@ test.describe("requests that fail", () => {
 test.describe("switching identity", () => {
   test.use({
     identityConfig: {
-      createIdentities: [{ name: "Test 1" }, { name: "Test 2" }],
+      createIdentities: [
+        { name: "Test 1" },
+        { name: "Test 2" },
+        { name: "Test 3" },
+      ],
     },
   });
 
@@ -587,5 +592,55 @@ test.describe("switching identity", () => {
     ]);
     await scriptedApp.expectUnanswered("sign-in");
     await scriptedApp.expectUnanswered("attributes");
+  });
+
+  test("asks an identity switched back to only once it is authorized again", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    const earlierAttributesRead = await holdCanisterCalls(
+      "list_available_attributes",
+    );
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await earlierAttributesRead.waitForCall();
+    earlierAttributesRead.passLaterCalls();
+    const accountReads = await holdCanisterCalls("get_default_account");
+    await signInWithIdentity(authPage, identities[2].identityNumber);
+    await accountReads.waitForCall();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(
+      authPage.getByRole("button", { name: "Switch identity" }),
+    ).toContainText(identities[1].name);
+    earlierAttributesRead.release();
+    await earlierAttributesRead.waitForAnswer();
+    await scriptedApp.send([standardsRequest()]);
+    await scriptedApp.response("standards");
+    await expect(skipEmailButton(authPage)).toBeHidden();
+    accountReads.release();
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "email prompt",
+      "redirect",
+    ]);
   });
 });

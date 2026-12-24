@@ -286,6 +286,11 @@ const askUntilSettled = async (
       browser,
       isInstalledApp,
     });
+    // The user can switch while another question is on screen, and what was read is then
+    // not about the identity that is signed in now.
+    if (get(authenticationStore)?.identity !== authenticated.identity) {
+      continue;
+    }
     if (resolution.screen === "skip") {
       releaseScreen();
       return resolution.granted;

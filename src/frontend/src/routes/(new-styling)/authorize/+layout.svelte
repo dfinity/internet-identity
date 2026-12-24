@@ -255,11 +255,11 @@
     }
   });
   const authorizeDefault = async () => {
-    const { identityNumber, actor } = $authenticationStore!;
-    // The user can switch again while the account is read, and what was read is then
-    // about an identity they moved on from.
-    const isStale = () =>
-      $authenticationStore?.identityNumber !== identityNumber;
+    const { identityNumber, identity, actor } = $authenticationStore!;
+    // The user can switch again while the account is read, also away and back, and what
+    // was read is then for a sign-in that has been replaced. Each sign-in has an
+    // `identity` of its own.
+    const isStale = () => $authenticationStore?.identity !== identity;
     try {
       const origin = $authorizationContextStore.effectiveOrigin;
       const accountNumber = await actor

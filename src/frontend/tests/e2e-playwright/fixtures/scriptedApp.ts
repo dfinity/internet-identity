@@ -60,6 +60,13 @@ export const notificationsRequest = (id = "notifications"): AppRequest => ({
   params: {},
 });
 
+/** Asks what Internet Identity supports, which it answers at once whatever is on screen.
+ *  Its answer shows that the page has gone on since the request was sent. */
+export const standardsRequest = (id = "standards"): AppRequest => ({
+  id,
+  method: "icrc25_supported_standards",
+});
+
 export class ScriptedApp {
   readonly #page: Page;
 
