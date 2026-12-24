@@ -28,6 +28,7 @@
   import Checkbox from "$lib/components/ui/Checkbox.svelte";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
   import {
+    type Authenticated,
     authenticationStore,
     isAuthenticatedStore,
   } from "$lib/stores/authentication.store";
@@ -153,7 +154,7 @@
   >(null);
   let accounts = $state<AccountInfo[]>();
   /** The identity `accounts` were read for. */
-  let accountsIdentityNumber: bigint | undefined;
+  let accountsIdentityNumber = $state<bigint>();
   let isAuthenticatingDefault = $state(false);
   const isBusy = $derived(isAuthenticatingDefault || isHeld);
   // The access-level selector (shown only when READ_ONLY_MODE is on) starts on
@@ -218,10 +219,12 @@
       : ceilingSeconds;
   };
 
-  // The account the app is using, if it is one of the selected identity.
+  // The account the app is using, if it is one of the identity whose accounts are listed,
+  // or else of the selected identity.
   const appAccount = $derived(
     $appAccountStore?.identityNumber ===
-      $lastUsedIdentitiesStore.selected?.identityNumber
+      (accountsIdentityNumber ??
+        $lastUsedIdentitiesStore.selected?.identityNumber)
       ? $appAccountStore
       : undefined,
   );
@@ -336,6 +339,7 @@
     selectedAccountNumber = null;
     shouldShareAsBefore = true;
     accounts = undefined;
+    accountsIdentityNumber = undefined;
     storedSessionActor = undefined;
     const controller = new AbortController();
     identityController = controller;
@@ -350,6 +354,26 @@
     writeToggle(selectedIdentityNumber, isMultipleAccountsEnabled);
   });
 
+  /** The account of the identity signed in to continue with where the user picked none. */
+  const readDefaultAccountNumber = async (
+    authenticated: Authenticated,
+  ): Promise<AccountNumber | PRIMARY_ACCOUNT_NUMBER> => {
+    const { identityNumber, actor } = authenticated;
+    const loadedAccountNumber =
+      identityNumber === accountsIdentityNumber ? defaultAccountNumber : null;
+    const account = await refreshAppAccount(authenticated, effectiveOrigin);
+    if (account !== undefined) {
+      return account.accountNumber;
+    }
+    if (loadedAccountNumber !== null) {
+      return loadedAccountNumber;
+    }
+    const defaultAccount = await actor
+      .get_default_account(identityNumber, effectiveOrigin)
+      .then(throwCanisterError);
+    return defaultAccount.account_number[0];
+  };
+
   const handleContinueDefault = async () => {
     rememberAccessLevel();
     isAuthenticatingDefault = true;
@@ -361,25 +385,8 @@
           effectiveOrigin,
         );
       }
-      const authenticated = $authenticationStore!;
-      const { identityNumber, actor } = authenticated;
-      const loadedDefaultAccountNumber = defaultAccountNumber;
-      const accountNumberPromise = refreshAppAccount(
-        authenticated,
-        effectiveOrigin,
-      ).then((account) => {
-        if (account !== undefined) {
-          return account.accountNumber;
-        }
-        return loadedDefaultAccountNumber !== null
-          ? loadedDefaultAccountNumber
-          : actor
-              .get_default_account(identityNumber, effectiveOrigin)
-              .then(throwCanisterError)
-              .then((account) => account.account_number[0]);
-      });
       onAuthorize(
-        accountNumberPromise,
+        readDefaultAccountNumber($authenticationStore!),
         effectiveAccessLevel,
         sessionDurationToNanos(ceilingSeconds),
         true,
@@ -404,13 +411,12 @@
           effectiveOrigin,
         );
       }
-      const { identityNumber } = $authenticationStore!;
+      const authenticated = $authenticationStore!;
+      const { identityNumber } = authenticated;
       // The provider's account picker can sign in another identity than the one whose
       // accounts are listed, and the picked account is then not one of its own.
-      if (
-        fixedAccount === undefined &&
-        identityNumber === accountsIdentityNumber
-      ) {
+      const isOwnAccount = identityNumber === accountsIdentityNumber;
+      if (fixedAccount === undefined && isOwnAccount) {
         lastUsedIdentitiesStore.setAuthorizeOptions(
           identityNumber,
           effectiveOrigin,
@@ -419,7 +425,9 @@
         pickAppAccount({ identityNumber, accountNumber });
       }
       onAuthorize(
-        Promise.resolve(accountNumber),
+        isOwnAccount
+          ? Promise.resolve(accountNumber)
+          : readDefaultAccountNumber(authenticated),
         effectiveAccessLevel,
         selectedMaxTimeToLive,
         shouldShareAsBefore,
