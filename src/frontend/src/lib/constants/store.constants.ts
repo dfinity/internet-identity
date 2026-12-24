@@ -6,5 +6,9 @@ export const storeLocalStorageKey = {
   McpLocalServerNotice: "ii-mcp-local-server-notice",
 } as const;
 
+export const storeSessionStorageKey = {
+  SignedInAccounts: "ii-signed-in-accounts",
+} as const;
+
 export type StoreLocalStorageKey =
   (typeof storeLocalStorageKey)[keyof typeof storeLocalStorageKey];

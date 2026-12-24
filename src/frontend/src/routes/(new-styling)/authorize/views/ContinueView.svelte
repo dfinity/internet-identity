@@ -14,6 +14,8 @@
     AuthenticationV2Events,
     authenticationV2Funnel,
   } from "$lib/utils/analytics/authenticationV2Funnel";
+  import { appAccountStore } from "$lib/stores/appAccount.store";
+  import { isIdentitySwitchableStore } from "$lib/stores/signInQuestions.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -206,15 +208,31 @@
       : ceilingSeconds;
   };
 
+  // The account the app is using, if it is one of the selected identity.
+  const appAccount = $derived(
+    $appAccountStore?.identityNumber ===
+      $lastUsedIdentitiesStore.selected?.identityNumber
+      ? $appAccountStore
+      : undefined,
+  );
+
   // The account picked in the list, or `null` until the user picks one, in
-  // which case Continue signs in with the remembered account if it still
-  // exists, or else the default account.
+  // which case Continue signs in with the app's or else the remembered account
+  // if it still exists, or else the default account.
   let selectedAccountNumber = $state<
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
   const chosenAccountNumber = $derived.by(() => {
     if (selectedAccountNumber !== null) {
       return selectedAccountNumber;
+    }
+    if (
+      appAccount !== undefined &&
+      accounts?.some(
+        (account) => account.account_number[0] === appAccount.accountNumber,
+      ) === true
+    ) {
+      return appAccount.accountNumber;
     }
     if (
       rememberedOptions !== undefined &&
@@ -329,13 +347,18 @@
         );
       }
       const { identityNumber, actor } = $authenticationStore!;
+      // Without a sign-in to choose an account for, the app is already using one.
+      const appAccountNumber =
+        appAccount !== undefined && !$isIdentitySwitchableStore
+          ? appAccount.accountNumber
+          : defaultAccountNumber;
       const accountNumberPromise =
-        defaultAccountNumber === null
+        appAccountNumber === null
           ? actor
               .get_default_account(identityNumber, effectiveOrigin)
               .then(throwCanisterError)
               .then((account) => account.account_number[0])
-          : Promise.resolve(defaultAccountNumber);
+          : Promise.resolve(appAccountNumber);
       onAuthorize(
         accountNumberPromise,
         effectiveAccessLevel,

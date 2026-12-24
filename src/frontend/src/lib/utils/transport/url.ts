@@ -339,6 +339,7 @@ export class UrlChannel implements Channel {
   // journaled in the PersistedFlow, and handed back to the resumed channel), so
   // the transport can prove a resume belongs to this flow.
   #resumeToken: string;
+  readonly isAnsweredByRedirect = true;
   #callback: string;
   #state: string;
   #batch: boolean;

@@ -41,6 +41,10 @@ import {
   authorizedIdentityStore,
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
+import {
+  appAccountStore,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import {
   type Question,
@@ -997,6 +1001,12 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     const question = receiveQuestion("attributes");
     try {
+      await openScreensWithoutSignIn({
+        channel,
+        question,
+        derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+      });
+
       // A request one of the 1-click handlers takes asks nothing, so it leaves before
       // it would wait behind another request's question.
       const flow = await waitForSettledFlow();
@@ -1027,6 +1037,43 @@ export const handleIcrc3ConsentAttributes =
       releaseScreen();
     }
   };
+
+/**
+ * Opens the sign-in screens for a window that asks only for attributes, where it is
+ * known which account the app is using. A window with another request is opened by that one.
+ * An unverified `derivationOrigin` is reported once the attributes are read for it.
+ */
+const openScreensWithoutSignIn = async ({
+  channel,
+  question,
+  derivationOrigin,
+}: {
+  channel: Channel;
+  question: Question;
+  derivationOrigin: string | undefined;
+}): Promise<void> => {
+  const validationResult = await validateDerivationOrigin({
+    requestOrigin: channel.origin,
+    derivationOrigin,
+  });
+  if (validationResult.result === "invalid") {
+    return;
+  }
+  const effectiveOrigin = remapToLegacyDomain(
+    derivationOrigin ?? channel.origin,
+  );
+  await selectAppAccount(
+    effectiveOrigin,
+    channel.isAnsweredByRedirect && !question.isSignInPending(),
+  );
+  if (
+    get(appAccountStore) !== undefined &&
+    get(authorizationStore)?.effectiveOrigin === undefined &&
+    !question.isSignInPending()
+  ) {
+    authorizationStore.setRequestOrigin(effectiveOrigin);
+  }
+};
 
 /**
  * Ask the user which attributes to share, and send the answer once the sign-in

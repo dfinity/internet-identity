@@ -23,6 +23,7 @@ import {
   resolveOptIn,
   type BrowserPushState,
 } from "$lib/utils/notifications/notificationState";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
@@ -146,11 +147,17 @@ export const handleNotificationConsentRequest =
         return;
       }
 
+      const effectiveOrigin = remapToLegacyDomain(
+        parsed.data.icrc95DerivationOrigin ?? channel.origin,
+      );
+      await selectAppAccount(
+        effectiveOrigin,
+        channel.isAnsweredByRedirect && !question.isSignInPending(),
+      );
+
       const granted = await askUntilReleased({
         question,
-        effectiveOrigin: remapToLegacyDomain(
-          parsed.data.icrc95DerivationOrigin ?? channel.origin,
-        ),
+        effectiveOrigin,
         isInstalledApp: parsed.data.installedApp === true,
         browser,
         numAnswersAtProbe,

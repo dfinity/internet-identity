@@ -28,6 +28,7 @@ import {
   authorizedIdentityStore,
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
+import { appAccountStore } from "$lib/stores/appAccount.store";
 import { waitForStore } from "$lib/utils/utils";
 
 /** How many sign-ins and questions of the app may wait in this window at once. A sign-in
@@ -143,11 +144,12 @@ const requestsStore = derived(
  *  during a switch of identity. */
 type Requests = RequestsState & { authorized: Authorized | undefined };
 
-/** Whether the user can still choose which identity the app is signed in as: until the
- *  sign-in is sent, and again once the app asks for another. */
+/** Whether the user can still choose an identity for the app: while a sign-in is on its
+ *  way, and in a window without one where it is not known which one the app is using. */
 export const isIdentitySwitchableStore: Readable<boolean> = derived(
-  requestsInternal,
-  ({ signIns, isSignInSent }) => !isSignInSent || signIns.length > 0,
+  [requestsInternal, appAccountStore],
+  ([{ signIns, isSignInSent }, appAccount]) =>
+    signIns.length > 0 || (!isSignInSent && appAccount === undefined),
 );
 
 const isAnswered = (

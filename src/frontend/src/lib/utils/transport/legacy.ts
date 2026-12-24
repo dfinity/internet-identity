@@ -211,6 +211,7 @@ class LegacyChannel implements Channel {
   // (scoped by `allowedOrigin`), not by resuming a persisted flow. Transports
   // that do resume a persisted flow gate on it.
   readonly resumeToken = crypto.randomUUID();
+  readonly isAnsweredByRedirect = false;
   #closed = false;
   #origin: string;
   #intermediateIdentityPromise: Promise<ECDSAKeyIdentity>;

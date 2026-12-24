@@ -47,6 +47,7 @@ import {
 import type { AccountSessionError } from "$lib/generated/internet_identity_types";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { repairNotificationPath } from "$lib/stores/channelHandlers/notificationRepair";
 import { MIN_REMAINING_LIFETIME_MS } from "$lib/stores/channelHandlers/credentialLifetime";
@@ -292,11 +293,13 @@ export const handleSessionDelegationRequest =
           return;
         }
 
+        await selectAppAccount(effectiveOrigin, false);
         authorizationStore.setRequestContext(
           effectiveOrigin,
           params.maxTimeToLive,
         );
         const session = await completeSignIn({
+          channel,
           signIn,
           origin: effectiveOrigin,
           mint: (authorizedIdentity) =>

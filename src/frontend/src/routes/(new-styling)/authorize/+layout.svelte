@@ -62,12 +62,13 @@
 
   // Set before the channel is established, so the delegation handler has the prompt
   // context by the time a request arrives.
-  authorizationPromptStore.set(
-    resolvePromptParams(
+  authorizationPromptStore.set({
+    ...resolvePromptParams(
       new URL(window.location.href),
       flow === "openid-resume",
     ),
-  );
+    isOneClick: flow !== "normal",
+  });
   stripPromptParams();
 
   // --- Channel establishment ---

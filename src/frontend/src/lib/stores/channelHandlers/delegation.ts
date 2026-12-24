@@ -17,6 +17,7 @@ import {
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { grantedTimeToLive } from "$lib/utils/sessionDuration";
@@ -73,6 +74,7 @@ export const handleDelegationRequest =
         const effectiveOrigin = remapToLegacyDomain(
           params.icrc95DerivationOrigin ?? channel.origin,
         );
+        await selectAppAccount(effectiveOrigin, false);
         // Set the effective origin (which makes the sign-in UI render) and the
         // app's requested session duration together, so the sign-in screen
         // always sees the requested duration — the picker's ceiling — from its
@@ -84,6 +86,7 @@ export const handleDelegationRequest =
         );
 
         const { delegationChain } = await completeSignIn({
+          channel,
           signIn,
           origin: effectiveOrigin,
           mint: async ({ authorized, authenticated }) => {
