@@ -142,9 +142,12 @@
         $authorizationStore?.effectiveOrigin === undefined),
   );
   // Upgrading signs in as the upgraded identity, so it is offered only until the user has
-  // authorized: a question asked after that is about the identity they authorized as.
+  // authorized: a question asked after that is about the identity they authorized as. The
+  // first sign-in with an organization continues as the identity from there.
   const isUpgradeOffered = $derived(
-    ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) && screen.type === "sign-in",
+    ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
+      screen.type === "sign-in" &&
+      ssoNormalLogin === undefined,
   );
 
   // --- Handlers ---

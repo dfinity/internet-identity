@@ -19,6 +19,7 @@ import {
   II_URL,
   setTestAppProtocol,
   setTestAppProvider,
+  showUpgradePanel,
   TEST_APP_URL,
 } from "../../utils";
 import { continueAs } from "./app-sessions/helpers";
@@ -1148,6 +1149,35 @@ test.describe("Authorize with gated non-sub (Entra) SSO", () => {
       "email prompt",
       "redirect",
     ]);
+  });
+
+  test("offers the identity upgrade only after canceling the normal sign-in", async ({
+    context,
+    request,
+    configureSsoGating,
+    signInWithOpenId,
+    openIdUsers,
+    scriptedApp,
+  }) => {
+    await configureSsoGating(gatingConfig);
+    await setFreshOid(request, openIdUsers[0].id);
+    await showUpgradePanel(context);
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { sso: SSO_ENTRA_DISCOVERY_DOMAIN },
+      signInAtProvider: (page) => signInWithOpenId(page, openIdUsers[0].id),
+    });
+    await expect(
+      authPage.getByRole("heading", {
+        name: `First sign-in with ${SSO_ENTRA_NAME}`,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    const upgradeButton = authPage.getByRole("button", {
+      name: "Upgrade your identity",
+    });
+    await expect(upgradeButton).toBeHidden();
+
+    await authPage.getByRole("button", { name: "Cancel" }).click();
+    await expect(upgradeButton).toBeVisible();
   });
 
   test("once bridged, a later gated 1-click resolves in one shot", async ({
