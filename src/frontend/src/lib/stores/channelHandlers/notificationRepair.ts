@@ -46,8 +46,9 @@ const CHECK_DEADLINE_MS = 40_000;
  * Checks, once the identity has signed in to `origin` from its frontend at
  * `frontendOrigin` as the account `accountPrincipal` names, that this device still
  * receives the app's notifications for that frontend, and puts the allow
- * screen in front of the user where only they can repair it. Holds the sign-in only
- * while a path past its limit is probed, and never past {@link CHECK_DEADLINE_MS}.
+ * screen in front of the user where only they can repair it and no "Not now" to the app
+ * is remembered. Holds the sign-in only while a path past its limit is probed, and never
+ * past {@link CHECK_DEADLINE_MS}.
  * `browserActor` is what signs as this browser.
  *
  * Only a web origin is checked: nothing else is notified. Resolves rather than rejects:
@@ -121,7 +122,10 @@ export const repairNotificationPath = async ({
       }),
     );
     hideProbe?.();
-    if (outcome.kind === "ask" && !isIdentityChanged) {
+    const isDeclined =
+      !get(isOneClickStore) &&
+      notificationDeclinesStore.isDeclined(identityNumber, origin);
+    if (outcome.kind === "ask" && !isIdentityChanged && !isDeclined) {
       // What the screen shows is read under the same deadline and switch as the check:
       // only a screen the user can answer may hold the sign-in for longer.
       const context = await checkWithin(
@@ -345,6 +349,8 @@ const askToRepair = async (
         ? notificationDeclinesStore.declineOnce
         : notificationDeclinesStore.decline;
       decline(identityNumber, effectiveOrigin);
+    } else if (outcome !== "switched") {
+      notificationDeclinesStore.forget(identityNumber, effectiveOrigin);
     }
   } finally {
     notificationConsentStore.clear();
