@@ -1,4 +1,5 @@
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
+import { Principal } from "@icp-sdk/core/principal";
 import { expect, test as base, type Page } from "@playwright/test";
 import { fromBase64, II_URL, TEST_APP_URL, toBase64 } from "../utils";
 
@@ -241,6 +242,20 @@ export class ScriptedApp {
     const publicKey = await this.signedInPublicKey();
     await authPage.close();
     return publicKey;
+  }
+
+  /** The principal an app gets for the account `signIn` signs in with, which this browser
+   *  knows as that account's from then on, so an app can hint at it. */
+  async hintFor(signIn: (authPage: Page) => Promise<void>): Promise<string> {
+    const authPage = await this.open([
+      sessionSignInRequest("session"),
+      signInRequest(),
+    ]);
+    await signIn(authPage);
+    await this.response("session");
+    const publicKey = await this.signedInPublicKey();
+    await authPage.close();
+    return Principal.selfAuthenticating(fromBase64(publicKey)).toText();
   }
 
   /** Fails if the request `id` names has been answered. */
