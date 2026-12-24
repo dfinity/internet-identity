@@ -680,6 +680,9 @@
         }
         // The primary account gets a number with its first name.
         const [accountNumber] = accounts[index].account_number;
+        if (selectedAccountNumber === previousAccountNumber) {
+          selectedAccountNumber = accountNumber;
+        }
         if (isAppAccount) {
           pickAppAccount({
             identityNumber: authenticated.identityNumber,
