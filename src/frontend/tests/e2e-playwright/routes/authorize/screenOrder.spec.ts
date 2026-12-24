@@ -1370,6 +1370,67 @@ test.describe("an app that hints at its user", () => {
     await scriptedApp.response("notifications");
   });
 
+  test.describe("with an account that is not the default one", () => {
+    let workHint: string;
+    let workPublicKey: string;
+
+    test.beforeEach(async ({ identities, signInWithIdentity, scriptedApp }) => {
+      workHint = await scriptedApp.hintFor(async (authPage) => {
+        await signInWithIdentity(authPage, identities[0].identityNumber);
+        await new AuthorizePage(authPage).addAccount("Work account");
+        await authPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+      });
+      workPublicKey = await scriptedApp.signedInPublicKey();
+      expect(workPublicKey).not.toBe(hintedPublicKey);
+    });
+
+    test("signs in with the hinted account without showing the accounts", async ({
+      identities,
+      addAuthenticatorForIdentity,
+      scriptedApp,
+    }) => {
+      const authPage = await scriptedApp.open([signInRequest()], {
+        query: { hint: workHint },
+      });
+      await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+      await authPage
+        .getByRole("switch", { name: "Show all options" })
+        .setChecked(false);
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+
+      expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+    });
+
+    test("signs in with the hinted account after a switch to another identity and back", async ({
+      identities,
+      signInWithIdentity,
+      scriptedApp,
+    }) => {
+      const authPage = await scriptedApp.open(
+        [signInRequest(), notificationsRequest()],
+        { query: { hint: workHint } },
+      );
+      await continueAs(
+        identities[0].identityNumber,
+        signInWithIdentity,
+      )(authPage);
+      await expect(declineNotificationsButton(authPage)).toBeEnabled();
+      for (const { identityNumber, name } of [identities[1], identities[0]]) {
+        await signInWithIdentity(authPage, identityNumber);
+        await expect(switchIdentityButton(authPage)).toContainText(name);
+        await expect(declineNotificationsButton(authPage)).toBeEnabled();
+      }
+      await declineNotificationsButton(authPage).click();
+
+      expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+      await scriptedApp.response("notifications");
+    });
+  });
+
   test("asks only the hinted identity where the app does not ask for a sign-in", async ({
     identities,
     addAuthenticatorForIdentity,

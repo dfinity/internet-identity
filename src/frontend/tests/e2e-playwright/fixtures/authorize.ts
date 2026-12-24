@@ -49,6 +49,22 @@ export class AuthorizePage {
     return this.#page;
   }
 
+  /** On the Continue screen, shows all options, and adds and picks an account named
+   *  `name`. */
+  async addAccount(name: string): Promise<void> {
+    await this.#page
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await this.#page
+      .getByRole("button", { name: "Add another account" })
+      .click();
+    await this.#page.getByLabel("Account name").fill(name);
+    await this.#page.getByRole("button", { name: "Create account" }).click();
+    const account = this.#page.getByRole("radio", { name });
+    await account.click();
+    await expect(account).toBeChecked();
+  }
+
   /** On the Continue screen, shows all options and unticks "Share same details as
    *  before", so an attribute request at this sign-in asks for consent. */
   async uncheckShareAsBefore(): Promise<void> {

@@ -14,7 +14,11 @@
     AuthenticationV2Events,
     authenticationV2Funnel,
   } from "$lib/utils/analytics/authenticationV2Funnel";
-  import { appAccountStore } from "$lib/stores/appAccount.store";
+  import {
+    appAccountStore,
+    forgetMissingAppAccount,
+    refreshAppAccount,
+  } from "$lib/stores/appAccount.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -353,18 +357,23 @@
           effectiveOrigin,
         );
       }
-      const { identityNumber, actor } = $authenticationStore!;
-      const continuedAccountNumber =
-        fixedAccount !== undefined
-          ? fixedAccount.accountNumber
-          : defaultAccountNumber;
-      const accountNumberPromise =
-        continuedAccountNumber === null
-          ? actor
+      const authenticated = $authenticationStore!;
+      const { identityNumber, actor } = authenticated;
+      const loadedDefaultAccountNumber = defaultAccountNumber;
+      const accountNumberPromise = refreshAppAccount(
+        authenticated,
+        effectiveOrigin,
+      ).then((account) => {
+        if (account !== undefined) {
+          return account.accountNumber;
+        }
+        return loadedDefaultAccountNumber !== null
+          ? loadedDefaultAccountNumber
+          : actor
               .get_default_account(identityNumber, effectiveOrigin)
               .then(throwCanisterError)
-              .then((account) => account.account_number[0])
-          : Promise.resolve(continuedAccountNumber);
+              .then((account) => account.account_number[0]);
+      });
       onAuthorize(
         accountNumberPromise,
         effectiveAccessLevel,
@@ -430,6 +439,7 @@
       return bVal > aVal ? 1 : bVal < aVal ? -1 : 0;
     });
     defaultAccountNumber = values[1].account_number[0];
+    forgetMissingAppAccount(identityNumber, accounts);
   };
 
   // Restores all options left on from an earlier visit when the stored session
