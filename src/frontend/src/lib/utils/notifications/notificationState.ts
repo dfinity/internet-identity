@@ -315,7 +315,8 @@ const resolveAppOptIn = async (
  * What an app is told: this identity allowed it, and this browser delivers.
  *
  * Read again rather than carried over from the resolution, because the user has
- * acted on the screen since.
+ * acted on the screen since. Rejects where the consent can't be read. A browser that
+ * can't be read delivers nothing.
  */
 export const readGranted = async ({
   identityNumber,
@@ -330,9 +331,10 @@ export const readGranted = async ({
   isInstalledApp: boolean;
 }): Promise<boolean> => {
   // Started rather than awaited: the consent query has nothing to learn from what this device says.
-  const consent = actor
-    .notification_consent_granted({ anchor_number: identityNumber, origin })
-    .catch(() => false);
+  const consent = actor.notification_consent_granted({
+    anchor_number: identityNumber,
+    origin,
+  });
 
   if (isInstalledApp) {
     return consent;

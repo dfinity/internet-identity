@@ -585,6 +585,22 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it("sends no sign-in where the answer about notifications can't be read", async () => {
+    const page = await openPage();
+    page.answerQuestions();
+    page.connect();
+    (["notificationConsent", "delegation"] as const)
+      .map((name) => requestOf({ name, ...ORDER_CASES[name] }))
+      .forEach(page.send);
+
+    await page.continueToApp(REGULAR, "notification_consent_granted");
+    await vi.waitFor(() => expect(page.errors).not.toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(page.errors).toEqual(["notification-consent-failed"]);
+    expect(page.responses).toEqual([]);
+  });
+
   it("signs the sign-in once where the user manages another identity on a question", async () => {
     const page = await openPage();
     const questions = page.answerQuestions("notifications");

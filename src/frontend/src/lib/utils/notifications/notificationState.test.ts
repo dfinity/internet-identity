@@ -451,6 +451,26 @@ describe("readGranted", () => {
     ).resolves.toBe(false);
   });
 
+  it.each([true, false])(
+    "fails where the app's consent can't be read, for an installed app: %s",
+    async (isInstalledApp) => {
+      const actor = {
+        notification_consent_granted: vi.fn(() =>
+          Promise.reject(new Error("unreachable")),
+        ),
+      } as unknown as ActorSubclass<_SERVICE>;
+
+      await expect(
+        readGranted({
+          identityNumber: IDENTITY,
+          origin: ORIGIN,
+          isInstalledApp,
+          actor,
+        }),
+      ).rejects.toThrow("unreachable");
+    },
+  );
+
   it("reads this browser while the app's consent is still being read", async () => {
     let release: (granted: boolean) => void = () => undefined;
     const consent = new Promise<boolean>((resolve) => {
