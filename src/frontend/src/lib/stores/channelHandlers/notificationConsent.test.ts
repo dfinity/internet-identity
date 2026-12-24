@@ -684,6 +684,24 @@ describe("handleNotificationConsentRequest", () => {
       );
     });
 
+    it("answers one request in a 1-click sign-in where it was given just before", async () => {
+      const { isOneClickStore } =
+        await import("$lib/stores/authorization.store");
+      (isOneClickStore as Writable<boolean>).set(true);
+      notificationDeclinesStore.declineOnce(BigInt(10_000), ORIGIN);
+      const { opened, unsubscribe } = countScreens();
+
+      const { sent } = await run({ settle: false });
+
+      expect(sent[0].result).toEqual({ granted: false });
+      expect(opened).not.toHaveBeenCalled();
+
+      await run();
+
+      unsubscribe();
+      expect(opened).toHaveBeenCalledTimes(1);
+    });
+
     it("asks in a 1-click sign-in where it was given on another sign-in", async () => {
       const { isOneClickStore } =
         await import("$lib/stores/authorization.store");

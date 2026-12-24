@@ -472,7 +472,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
   it.each([
     { type: "1-click-openid", issuer: "https://issuer.example" },
     { type: "1-click-sso", domain: "sso.example" },
-  ] as const)('keeps no "Not now" in a $type sign-in', async (flow) => {
+  ] as const)('keeps a "Not now" once in a $type sign-in', async (flow) => {
     notificationDeclinesStore.forget(IDENTITY_NUMBER, "https://app.example");
     authorizationStore.setFlow(flow);
     const repaired = repairDisabled(true);
@@ -487,5 +487,11 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
         "https://app.example",
       ),
     ).toBe(false);
+    expect(
+      notificationDeclinesStore.takeDeclinedOnce(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(true);
   });
 });

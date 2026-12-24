@@ -339,13 +339,12 @@ const askUntilSettled = async (
       authenticated.identityNumber,
       effectiveOrigin,
     );
+    const isDeclined = get(isOneClickStore)
+      ? notificationDeclinesStore.takeDeclinedOnce
+      : notificationDeclinesStore.isDeclined;
     if (
       !isAllowed &&
-      !get(isOneClickStore) &&
-      notificationDeclinesStore.isDeclined(
-        authenticated.identityNumber,
-        effectiveOrigin,
-      )
+      isDeclined(authenticated.identityNumber, effectiveOrigin)
     ) {
       releaseScreen();
       return false;
