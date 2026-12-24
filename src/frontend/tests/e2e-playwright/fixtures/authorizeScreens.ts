@@ -69,6 +69,10 @@ export const skipEmailButton = (page: Page): Locator =>
 export const declineNotificationsButton = (page: Page): Locator =>
   page.getByRole("button", { name: "Not now" });
 
+/** The header's identity switcher. */
+export const switchIdentityButton = (page: Page): Locator =>
+  page.getByRole("button", { name: "Switch identity" });
+
 /** Runs in the page, so it can only use what it is handed. */
 const recordScreens = (bindingName: string): void => {
   if (window.top !== window) {

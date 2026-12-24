@@ -1,6 +1,6 @@
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
 import { expect, test as base, type Page } from "@playwright/test";
-import { II_URL, TEST_APP_URL, toBase64 } from "../utils";
+import { fromBase64, II_URL, TEST_APP_URL, toBase64 } from "../utils";
 
 /**
  * An app that sends the requests a test tells it to, when the test tells it to.
@@ -43,6 +43,14 @@ export const signInRequest = (id = "sign-in"): AppRequest => ({
   id,
   method: "icrc34_delegation",
   params: { publicKey: newPublicKey() },
+});
+
+/** A sign-in that starts a session, which is what registers this browser for
+ *  notifications. */
+export const sessionSignInRequest = (id = "sign-in"): AppRequest => ({
+  id,
+  method: "ii_session_delegation",
+  params: { sessionPublicKey: newPublicKey() },
 });
 
 export const attributesRequest = (
@@ -150,6 +158,47 @@ export class ScriptedApp {
       .toBe(1);
     const [response] = await this.#responsesTo(id);
     return response;
+  }
+
+  /** The public key the sign-in `id` names was answered with. An app gets the same one for
+   *  every `signInRequest` of one identity, and another one for another identity. */
+  async signedInPublicKey(id = "sign-in"): Promise<string> {
+    const { result } = await this.response(id);
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("publicKey" in result) ||
+      typeof result.publicKey !== "string"
+    ) {
+      throw new Error(`"${id}" was not answered with a sign-in`);
+    }
+    return result.publicKey;
+  }
+
+  /** What the attributes request `id` names was answered with, as the text it holds. */
+  async sharedDetails(id = "attributes"): Promise<string> {
+    const { result } = await this.response(id);
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("data" in result) ||
+      typeof result.data !== "string"
+    ) {
+      throw new Error(`"${id}" was not answered with attributes`);
+    }
+    return new TextDecoder().decode(fromBase64(result.data));
+  }
+
+  /** The public key an app gets for the identity `signIn` signs in with, from a window
+   *  that asks for nothing else. Answers of the window before it are gone afterwards. */
+  async publicKeyFor(
+    signIn: (authPage: Page) => Promise<void>,
+  ): Promise<string> {
+    const authPage = await this.open([signInRequest()]);
+    await signIn(authPage);
+    const publicKey = await this.signedInPublicKey();
+    await authPage.close();
+    return publicKey;
   }
 
   /** Fails if the request `id` names has been answered. */
