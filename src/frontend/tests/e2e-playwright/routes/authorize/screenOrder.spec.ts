@@ -582,6 +582,9 @@ test.describe("an identity with a name but no email address", () => {
 
 test.describe("1-click sign-ins", () => {
   test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Test 1" }, { name: "Test 2" }],
+    },
     openIdConfig: {
       createUsers: [
         {
@@ -712,6 +715,10 @@ test.describe("1-click sign-ins", () => {
       scriptedApp,
     }) => {
       const user = openIdUsers[userIndex];
+      // The window has an identity switcher only where an identity was used before.
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      );
       const authPage = await scriptedApp.open(
         [
           signInRequest(),
@@ -1284,6 +1291,7 @@ test.describe("details shared as before", () => {
     const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
     await signInWithIdentity(authPage, identities[0].identityNumber);
     await sharing.waitForCall();
+    sharing.passLaterCalls();
     await signInWithIdentity(authPage, identities[1].identityNumber);
     await expect(skipEmailButton(authPage)).toBeEnabled();
     sharing.release();
