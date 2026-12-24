@@ -94,7 +94,10 @@ const connect = async (channel: Channel) => {
 };
 
 describe("channelErrorStore", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await get(channelStore)?.close();
+    channels.length = 0;
+    channelErrorStore.set(undefined);
     vi.restoreAllMocks();
   });
 
@@ -110,6 +113,22 @@ describe("channelErrorStore", () => {
     await vi.waitFor(() => expect(logged).toHaveBeenCalled());
 
     expect(get(channelErrorStore)).toBe("connection-closed");
+  });
+
+  it("keeps saying the sign-in failed when the connection closes after it", async () => {
+    const channel = channelWith([SIGN_IN_REQUEST]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { fail: failNothing } = signIn;
+    await connect(channel);
+    await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
+
+    signIn.fail();
+    await vi.waitFor(() =>
+      expect(get(channelErrorStore)).toBe("delegation-failed"),
+    );
+    await channel.close();
+
+    expect(get(channelErrorStore)).toBe("delegation-failed");
   });
 
   it("reports the error of a new connection attempt instead of the earlier one", async () => {
