@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
 import { type ActorSubclass, AnonymousIdentity } from "@icp-sdk/core/agent";
 import { get, type Writable } from "svelte/store";
-import type { _SERVICE } from "$lib/generated/internet_identity_types";
+import type {
+  _SERVICE,
+  AccountInfo,
+} from "$lib/generated/internet_identity_types";
 
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
@@ -16,6 +19,14 @@ const OTHER_PRINCIPAL = "2vxsx-fae";
 const KNOWN_IDENTITY = BigInt(10_000);
 const LAST_USED_IDENTITY = BigInt(10_001);
 const FORGOTTEN_IDENTITY = BigInt(10_002);
+
+/** An account as the canister lists it, `undefined` for the primary account. */
+const accountInfo = (accountNumber: number | undefined): AccountInfo => ({
+  name: [],
+  origin: ORIGIN,
+  account_number: accountNumber === undefined ? [] : [BigInt(accountNumber)],
+  last_used: [],
+});
 
 /** The stores of a new page load on a browser that knows two identities. */
 const loadPage = async () => {
@@ -202,8 +213,8 @@ describe("selectAppAccount", () => {
   });
 
   it.each([
-    { name: "is gone", accountNumbers: [undefined, 8], isKept: false },
     { name: "still exists", accountNumbers: [undefined, 7], isKept: true },
+    { name: "is gone", accountNumbers: [undefined, 8], isKept: false },
   ])(
     "keeps the app's account where it $name: $isKept",
     async ({ accountNumbers, isKept }) => {
@@ -218,18 +229,81 @@ describe("selectAppAccount", () => {
       app.setHint(HINT);
       await app.selectAppAccount(ORIGIN, false);
 
-      app.forgetMissingAppAccount(
-        KNOWN_IDENTITY,
-        accountNumbers.map((accountNumber) => ({
-          name: [],
-          origin: ORIGIN,
-          account_number:
-            accountNumber === undefined ? [] : [BigInt(accountNumber)],
-          last_used: [],
-        })),
-      );
+      await app.updateAppAccount({
+        identityNumber: KNOWN_IDENTITY,
+        accounts: accountNumbers.map(accountInfo),
+        effectiveOrigin: ORIGIN,
+      });
 
       expect(get(app.appAccountStore)).toEqual(isKept ? account : undefined);
+    },
+  );
+
+  it.each([
+    {
+      name: "uses the number it got",
+      namedPrincipal: HINT,
+      accountNumbers: [8, 7],
+      accountNumber: BigInt(7),
+    },
+    {
+      name: "forgets it where that number is gone too",
+      namedPrincipal: HINT,
+      accountNumbers: [8],
+      accountNumber: undefined,
+    },
+    {
+      name: "forgets it where this browser never saw it with a number",
+      namedPrincipal: OTHER_PRINCIPAL,
+      accountNumbers: [8, 7],
+      accountNumber: undefined,
+    },
+  ])(
+    "$name once the app's primary account is named in another window",
+    async ({ namedPrincipal, accountNumbers, accountNumber }) => {
+      await app.rememberAppAccount(
+        { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
+        { accountPrincipal: HINT },
+      );
+      app.setHint(HINT);
+      await app.selectAppAccount(ORIGIN, false);
+      expect(get(app.appAccountStore)).toEqual({
+        identityNumber: KNOWN_IDENTITY,
+        accountNumber: undefined,
+      });
+      await Promise.all([
+        app.rememberAppAccount(
+          {
+            identityNumber: KNOWN_IDENTITY,
+            accountNumber: BigInt(7),
+            origin: ORIGIN,
+          },
+          { accountPrincipal: namedPrincipal },
+        ),
+        app.rememberAppAccount(
+          {
+            identityNumber: KNOWN_IDENTITY,
+            accountNumber: BigInt(8),
+            origin: ORIGIN,
+          },
+          { accountPrincipal: OTHER_PRINCIPAL },
+        ),
+      ]);
+
+      await app.updateAppAccount({
+        identityNumber: KNOWN_IDENTITY,
+        accounts: accountNumbers.map(accountInfo),
+        effectiveOrigin: ORIGIN,
+      });
+
+      expect(get(app.appAccountStore)).toEqual(
+        accountNumber !== undefined
+          ? { identityNumber: KNOWN_IDENTITY, accountNumber }
+          : undefined,
+      );
+      expect(get(app.isIdentitySwitchableStore)).toBe(
+        accountNumber === undefined,
+      );
     },
   );
 
@@ -252,7 +326,7 @@ describe("selectAppAccount", () => {
       };
       const refreshAccountAs = (
         identityNumber: bigint,
-        accountNumbers: bigint[],
+        accountNumbers: number[],
       ) =>
         app.refreshAppAccount(
           {
@@ -260,15 +334,7 @@ describe("selectAppAccount", () => {
             actor: {
               get_accounts: () =>
                 Promise.resolve({
-                  Ok: [
-                    [],
-                    ...accountNumbers.map((accountNumber) => [accountNumber]),
-                  ].map((account_number) => ({
-                    name: [],
-                    origin: ORIGIN,
-                    account_number,
-                    last_used: [],
-                  })),
+                  Ok: [undefined, ...accountNumbers].map(accountInfo),
                 }),
             } as unknown as ActorSubclass<_SERVICE>,
           },
@@ -278,7 +344,7 @@ describe("selectAppAccount", () => {
       app.pickAppAccount(pickedAccount);
 
       expect(await refreshAccountAs(KNOWN_IDENTITY, [])).toEqual(appAccount);
-      expect(await refreshAccountAs(LAST_USED_IDENTITY, [BigInt(8)])).toEqual(
+      expect(await refreshAccountAs(LAST_USED_IDENTITY, [8])).toEqual(
         pickedAccount,
       );
       expect(get(app.appAccountStore)).toEqual(appAccount);

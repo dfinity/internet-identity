@@ -16,9 +16,9 @@
   } from "$lib/utils/analytics/authenticationV2Funnel";
   import {
     appAccountStore,
-    forgetMissingAppAccount,
     pickAppAccount,
     refreshAppAccount,
+    updateAppAccount,
   } from "$lib/stores/appAccount.store";
   import { rememberPrimaryAccountNumber } from "$lib/stores/app-session.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
@@ -443,6 +443,11 @@
         .get_default_account(identityNumber, effectiveOrigin)
         .then(throwCanisterError),
     ]);
+    await updateAppAccount({
+      identityNumber,
+      accounts: values[0],
+      effectiveOrigin,
+    });
     if (signal.aborted) {
       return;
     }
@@ -453,7 +458,6 @@
       return bVal > aVal ? 1 : bVal < aVal ? -1 : 0;
     });
     defaultAccountNumber = values[1].account_number[0];
-    forgetMissingAppAccount(identityNumber, accounts);
   };
 
   // Restores all options left on from an earlier visit when the stored session
