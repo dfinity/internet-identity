@@ -133,13 +133,19 @@ describe("turnOnAndProve", () => {
     },
   );
 
-  it("reports any other refusal to switch notifications off again", async () => {
-    canister.disableError = { InternalCanisterError: "storage is full" };
-    const proven = expect(
-      turnOnAndProve(IDENTITY_NUMBER),
-    ).rejects.toMatchObject({ type: "InternalCanisterError" });
-    await vi.advanceTimersByTimeAsync(6_000);
+  it.each<[string, DisableNotificationAppError]>([
+    ["InvalidBrowserKey", { InvalidBrowserKey: null }],
+    ["InternalCanisterError", { InternalCanisterError: "storage is full" }],
+  ])(
+    "reports %s when it refuses to switch notifications off again",
+    async (type, disableError) => {
+      canister.disableError = disableError;
+      const proven = expect(
+        turnOnAndProve(IDENTITY_NUMBER),
+      ).rejects.toMatchObject({ type });
+      await vi.advanceTimersByTimeAsync(6_000);
 
-    await proven;
-  });
+      await proven;
+    },
+  );
 });
