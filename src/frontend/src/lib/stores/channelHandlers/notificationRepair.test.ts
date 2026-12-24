@@ -458,7 +458,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     notificationConsentStore.settle(get(notificationConsentStore), "declined");
 
-    await expect(repaired).resolves.toBe("asked");
+    await expect(repaired).resolves.toBe("declined");
     expect(
       notificationDeclinesStore.isDeclined(
         IDENTITY_NUMBER,
@@ -528,7 +528,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     notificationConsentStore.settle(get(notificationConsentStore), "declined");
 
-    await expect(repaired).resolves.toBe("asked");
+    await expect(repaired).resolves.toBe("declined");
     expect(
       notificationDeclinesStore.isDeclined(
         IDENTITY_NUMBER,
@@ -542,4 +542,19 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
       ),
     ).toBe(true);
   });
+
+  it.each([
+    { answer: "declined", outcome: "declined" },
+    { answer: "enabled", outcome: "asked" },
+  ] as const)(
+    "tells the sign-in $outcome where the user's answer is $answer",
+    async ({ answer, outcome }) => {
+      const repaired = repairDisabled(true);
+      await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+      notificationConsentStore.settle(get(notificationConsentStore), answer);
+
+      await expect(repaired).resolves.toBe(outcome);
+    },
+  );
 });

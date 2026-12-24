@@ -34,6 +34,13 @@ const MAX_WAITING_REQUESTS = 100;
  *  notify. */
 type QuestionKind = "attributes" | "notifications";
 
+/** The user's answer on the screen of II's own notification check. */
+export interface CheckAnswer {
+  /** The app the check asked about. */
+  origin: string;
+  isDeclined: boolean;
+}
+
 /** A question of the app that waits for the user or for a sign-in. */
 interface QuestionState {
   kind: QuestionKind;
@@ -51,8 +58,8 @@ interface SignInState {
   /** The authorization notifications may be asked about, once its credentials are
    *  minted: a session sign-in registers this browser, which allowing them needs. */
   notificationsReadyAs: Authorized | undefined;
-  /** The app the notification check asked about for that authorization. */
-  checkedOrigin: string | undefined;
+  /** What the user answered on the notification check for that authorization. */
+  checkAnswer: CheckAnswer | undefined;
   /** The authorization every question is answered as, once the sign-in only waits for
    *  the answers to be made. */
   readyAs: Authorized | undefined;
@@ -170,9 +177,9 @@ export interface Question {
   hasTurn: (authorized: Authorized) => boolean;
   /** Whether a sign-in is on its way to the app. */
   isSignInPending: () => boolean;
-  /** Whether the sign-in this question holds asked about notifications for `origin`
-   *  already, through its notification check. */
-  isAskedByCheck: (origin: string) => boolean;
+  /** Returns what the user answered about notifications for `origin` on the notification
+   *  check of the sign-in this question holds, or `undefined` where it didn't ask. */
+  getCheckAnswer: (origin: string) => CheckAnswer | undefined;
   /** Reports that the user answered as `authorized`, and resolves once the answer to the
    *  app may be made: `"ready"` once nothing else has to be asked before the sign-in goes
    *  out, or `"switched"` where the user switched identity first and has to be asked
@@ -234,11 +241,10 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
     },
     hasTurn: (authorized) => isAskable(get(requestsStore), authorized),
     isSignInPending: () => get(requestsInternal).signIns.length > 0,
-    isAskedByCheck: (origin) =>
-      get(requestsInternal).signIns.some(
-        ({ questions, checkedOrigin }) =>
-          questions.includes(question) && checkedOrigin === origin,
-      ),
+    getCheckAnswer: (origin) =>
+      get(requestsInternal).signIns.find(
+        (signIn) => holds(signIn) && signIn.checkAnswer?.origin === origin,
+      )?.checkAnswer,
     waitForSignIn: async (authorized) => {
       question.answeredAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
@@ -279,11 +285,11 @@ export interface SignIn {
    *  once they are, or once the user switched to another authorization. */
   waitForSettledAnswers: (authorized: Authorized) => Promise<void>;
   hasUnansweredQuestions: () => boolean;
-  /** Lets this sign-in's notification questions be asked as `authorized`, with the app
-   *  the notification check asked about already, if it did. */
+  /** Lets this sign-in's notification questions be asked as `authorized`, with what the
+   *  user answered on the notification check, if it asked. */
   letNotificationsAsk: (
     authorized: Authorized,
-    checkedOrigin: string | undefined,
+    checkAnswer: CheckAnswer | undefined,
   ) => void;
   /** Reports that the sign-in was sent, which releases the answers no other sign-in is
    *  held for. */
@@ -296,7 +302,7 @@ export const receiveSignIn = (): SignIn => {
     questions: [...get(requestsInternal).questions],
     isTakingQuestions: true,
     notificationsReadyAs: undefined,
-    checkedOrigin: undefined,
+    checkAnswer: undefined,
     readyAs: undefined,
   };
   requestsInternal.update((requests) => ({
@@ -336,10 +342,10 @@ export const receiveSignIn = (): SignIn => {
         (question) => !isAnswered(requests, question),
       );
     },
-    letNotificationsAsk: (authorized, checkedOrigin) => {
+    letNotificationsAsk: (authorized, checkAnswer) => {
       signIn.isTakingQuestions = false;
       signIn.notificationsReadyAs = authorized;
-      signIn.checkedOrigin = checkedOrigin;
+      signIn.checkAnswer = checkAnswer;
       requestsInternal.update((requests) => ({ ...requests }));
     },
     markSent: () => {

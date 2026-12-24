@@ -37,6 +37,7 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { retryFor, waitForStore } from "$lib/utils/utils";
 import {
+  type CheckAnswer,
   type Question,
   receiveQuestion,
 } from "$lib/stores/signInQuestions.store";
@@ -242,6 +243,7 @@ const askUntilReleased = async ({
       );
     }
     earlierIdentityNumber = identityNumber;
+    const checkAnswer = question.getCheckAnswer(effectiveOrigin);
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -257,11 +259,15 @@ const askUntilReleased = async ({
       }),
     ).catch((error: unknown) => {
       // A failure for a question that has to be asked again is not this answer's.
-      if (question.hasTurn(authorized)) {
-        releaseScreen();
-        throw error;
+      if (!question.hasTurn(authorized)) {
+        return undefined;
       }
-      return undefined;
+      // Declining never keeps the sign-in back.
+      if (checkAnswer?.isDeclined === true) {
+        return { screen: "skip" as const, granted: false };
+      }
+      releaseScreen();
+      throw error;
     });
     if (
       resolution === undefined ||
@@ -278,6 +284,7 @@ const askUntilReleased = async ({
         authorizedIdentity,
         origin: effectiveOrigin,
         resolution,
+        checkAnswer,
       });
       numAnswers += 1;
       if (answer === "lost-turn") {
@@ -361,6 +368,8 @@ interface IdentityQuestion {
   authorizedIdentity: AuthorizedIdentity;
   origin: string;
   resolution: Extract<OptInResolution, { screen: "enable" }>;
+  /** What the user answered on the notification check of the sign-in, if it asked. */
+  checkAnswer: CheckAnswer | undefined;
 }
 
 /** What the user answers, asked on the screen only where they gave no answer before.
@@ -369,15 +378,18 @@ interface IdentityQuestion {
 const getAnswer = async (
   identityQuestion: IdentityQuestion,
 ): Promise<NotificationConsentOutcome | "lost-turn" | undefined> => {
-  const { question, authorizedIdentity, origin } = identityQuestion;
+  const { authorizedIdentity, checkAnswer } = identityQuestion;
   const earlierOutcome = await resolveUnlessSwitched(authorizedIdentity, () =>
     applyEarlierAnswer(identityQuestion),
   );
   if (earlierOutcome === "switched") {
     return "lost-turn";
   }
-  if (earlierOutcome !== undefined || question.isAskedByCheck(origin)) {
+  if (earlierOutcome !== undefined) {
     return earlierOutcome;
+  }
+  if (checkAnswer !== undefined) {
+    return checkAnswer.isDeclined ? "declined" : undefined;
   }
   // A sign-in that arrived meanwhile can have a screen of its own open.
   if (!question.hasTurn(authorizedIdentity.authorized)) {
