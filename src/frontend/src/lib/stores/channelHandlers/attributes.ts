@@ -434,13 +434,13 @@ const isSuperseded = ({
 
 /**
  * Resolve everything the consent handler needs before it can either show
- * the consent UI or certify an empty set: validate the derivation origin, ask
- * the canister for available attributes, and shape the groups for the UI.
+ * the consent UI or certify an empty set: ask the canister for available
+ * attributes, and shape the groups for the UI.
  * Errors are swallowed and reported via `onError` — returning `null` tells the
  * caller to give up without throwing (Svelte's `{#await}` doesn't render
  * rejected promises). Returns `"restart"`, and reports nothing, when the user
  * switched identity meanwhile: what was read, or failed to be, is then about
- * the earlier one.
+ * the earlier one. `derivationOrigin` has to be validated already.
  */
 const resolveConsentPipeline = async (params: {
   channel: Channel;
@@ -459,15 +459,6 @@ const resolveConsentPipeline = async (params: {
   const { authenticated, authorized } = authorizedIdentity;
   const { accountNumberPromise } = authorized;
   try {
-    const validationResult = await validateDerivationOrigin({
-      requestOrigin: channel.origin,
-      derivationOrigin,
-    });
-    if (validationResult.result === "invalid") {
-      onError("unverified-origin");
-      return null;
-    }
-
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
 
@@ -642,6 +633,7 @@ const certifyAndSend = async (params: {
  * mid-call never sends the earlier account's attributes or error. Resolves
  * `"done"` once the request is answered, or its failure reported through
  * `onError`. `releaseScreen` is called once the answer is certified.
+ * `derivationOrigin` has to be validated already.
  */
 const shareAsBefore = async (params: {
   channel: Channel;
@@ -665,14 +657,6 @@ const shareAsBefore = async (params: {
   } = params;
   const { authenticated, authorized } = authorizedIdentity;
   try {
-    const validationResult = await validateDerivationOrigin({
-      requestOrigin: channel.origin,
-      derivationOrigin,
-    });
-    if (validationResult.result === "invalid") {
-      onError("unverified-origin");
-      return "done";
-    }
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
     const accountNumber = await authorized.accountNumberPromise;
@@ -1015,6 +999,17 @@ export const handleIcrc3ConsentAttributes =
             const authorizedIdentity =
               await waitForAuthorizedIdentity(previousAuthorized);
             previousAuthorized = authorizedIdentity.authorized;
+
+            const derivationOrigin = paramsResult.data.icrc95DerivationOrigin;
+            const validationResult = await validateDerivationOrigin({
+              requestOrigin: channel.origin,
+              derivationOrigin,
+            });
+            if (validationResult.result === "invalid") {
+              onError("unverified-origin");
+              return "done";
+            }
+
             const knownRequestedKeys = [...new Set(requestedKeys)].filter(
               isKnownAttributeKey,
             );
@@ -1027,7 +1022,7 @@ export const handleIcrc3ConsentAttributes =
                 onError,
                 requestId,
                 nonce: paramsResult.data.nonce,
-                derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+                derivationOrigin,
                 requestedKeys: knownRequestedKeys,
                 authorizedIdentity,
                 releaseScreen: releasePassScreen,
@@ -1039,7 +1034,7 @@ export const handleIcrc3ConsentAttributes =
             return resolveConsentPipeline({
               channel,
               onError,
-              derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+              derivationOrigin,
               requestedKeys,
               authorizedIdentity,
             });
@@ -1079,9 +1074,8 @@ export const handleIcrc3ConsentAttributes =
           }
           const pipeline = answer;
           if (pipeline === null) {
-            // Error (or invalid origin) already reported — resolve the consent
-            // result so the UI transitions away from the loading state instead
-            // of hanging.
+            // Error already reported — resolve the consent result so the UI
+            // transitions away from the loading state instead of hanging.
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
