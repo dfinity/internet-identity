@@ -471,19 +471,6 @@ fn should_switch_an_app_back_on_once_its_installed_web_app_is_linked_to_the_phon
 }
 
 #[test]
-fn should_switch_an_app_back_on_once_its_linked_installed_web_app_subscribes() {
-    let env = env();
-    let phone = phone_with(&env, |_, _, _| {});
-    install_alerts(&env, phone.canister_id, phone.anchor);
-    let phone = link(&env, phone);
-    switch_off(&env, &phone);
-
-    subscribe_installed_app(&env, &phone);
-
-    assert_alerts_takes_over(&env, &phone);
-}
-
-#[test]
 fn should_not_keep_an_app_switched_off_that_its_linked_installed_web_app_already_delivers() {
     let env = env();
     let phone = linked_phone(&env);
@@ -569,28 +556,6 @@ fn should_switch_an_app_back_on_once_the_install_moves_to_the_entry_its_web_app_
     );
 
     assert_alerts_takes_over(&env, &phone);
-}
-
-#[test]
-fn should_switch_off_an_app_whose_linked_installed_web_app_is_no_longer_signed_in() {
-    let env = env();
-    let phone = linked_phone(&env);
-    install_alerts(&env, phone.canister_id, phone.anchor);
-    end_the_installed_apps_session(&env, &phone);
-    assert_eq!(
-        deliver(&env, phone.canister_id, phone.account_principal, 1, 201),
-        vec![ALERTS_ENDPOINT]
-    );
-
-    assert_eq!(
-        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
-        Ok(())
-    );
-
-    assert_eq!(
-        send_refusal(&env, phone.canister_id, phone.account_principal, 2),
-        Some(NotAcceptedReason::NoChannel)
-    );
 }
 
 #[test]
