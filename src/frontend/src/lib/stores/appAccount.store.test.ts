@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
-import { AnonymousIdentity } from "@icp-sdk/core/agent";
+import { type ActorSubclass, AnonymousIdentity } from "@icp-sdk/core/agent";
 import { get, type Writable } from "svelte/store";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
 
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
@@ -202,6 +203,55 @@ describe("selectAppAccount", () => {
       );
 
       expect(get(app.appAccountStore)).toEqual(isKept ? account : undefined);
+    },
+  );
+
+  it.each([
+    { name: "no hint", hint: undefined },
+    { name: "a hint for another identity", hint: HINT },
+  ])(
+    "keeps the account the user picked for its identity with $name, until it is gone",
+    async ({ hint }) => {
+      await app.rememberAppAccount(
+        { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
+        { accountPrincipal: HINT },
+      );
+      app.setHint(hint);
+      await app.selectAppAccount(ORIGIN, false);
+      const appAccount = get(app.appAccountStore);
+      const pickedAccount = {
+        identityNumber: LAST_USED_IDENTITY,
+        accountNumber: BigInt(8),
+      };
+      const refreshAs = (identityNumber: bigint, accountNumbers: bigint[]) =>
+        app.refreshAppAccount(
+          {
+            identityNumber,
+            actor: {
+              get_accounts: () =>
+                Promise.resolve({
+                  Ok: [[], ...accountNumbers.map((number) => [number])].map(
+                    (account_number) => ({
+                      name: [],
+                      origin: ORIGIN,
+                      account_number,
+                      last_used: [],
+                    }),
+                  ),
+                }),
+            } as unknown as ActorSubclass<_SERVICE>,
+          },
+          ORIGIN,
+        );
+
+      app.pickAppAccount(pickedAccount);
+
+      expect(await refreshAs(KNOWN_IDENTITY, [])).toEqual(appAccount);
+      expect(await refreshAs(LAST_USED_IDENTITY, [BigInt(8)])).toEqual(
+        pickedAccount,
+      );
+      expect(get(app.appAccountStore)).toEqual(appAccount);
+      expect(await refreshAs(LAST_USED_IDENTITY, [])).toBeUndefined();
     },
   );
 

@@ -150,47 +150,57 @@ export const appAccountStore: Readable<AppAccount | undefined> = {
   subscribe: appAccountInternal.subscribe,
 };
 
-/** Makes `account` the one the app is using, where the app's account is of the same
- *  identity: the user picked it instead. */
-export const pickAppAccount = (account: AppAccount): void =>
+/** The account the user picked in this window, which can be one of another identity than
+ *  the app's account. */
+let pickedAccount: AppAccount | undefined;
+
+/** Uses `account`, which the user picked, for its identity from now on. It replaces the
+ *  app's account where that is of the same identity. */
+export const pickAppAccount = (account: AppAccount): void => {
+  pickedAccount = account;
   appAccountInternal.update((appAccount) =>
     appAccount?.identityNumber === account.identityNumber
       ? account
       : appAccount,
   );
+};
 
-/** Forgets the app's account where it is one of `identityNumber` and is not in `accounts`,
- *  the accounts that identity has at the app. */
+/** Forgets the app's account and the one the user picked where they are of
+ *  `identityNumber` and not in `accounts`, the accounts that identity has at the app. */
 export const forgetMissingAppAccount = (
   identityNumber: bigint,
   accounts: AccountInfo[],
-): void =>
-  appAccountInternal.update((appAccount) =>
-    appAccount?.identityNumber === identityNumber &&
+): void => {
+  const keepExisting = (account: AppAccount | undefined) =>
+    account?.identityNumber === identityNumber &&
     !accounts.some(
-      ({ account_number }) => account_number[0] === appAccount.accountNumber,
+      ({ account_number }) => account_number[0] === account.accountNumber,
     )
       ? undefined
-      : appAccount,
-  );
+      : account;
+  pickedAccount = keepExisting(pickedAccount);
+  appAccountInternal.update(keepExisting);
+};
 
-/** The account the app at `effectiveOrigin` is using, or `undefined` where it is not known,
- *  is not one of the identity signed in, or no longer exists. */
+/** The account to use at `effectiveOrigin` for the identity signed in: the one the user
+ *  picked, or else the one the app is using. `undefined` where neither is known, is one of
+ *  this identity, or still exists. */
 export const refreshAppAccount = async (
   { identityNumber, actor }: Pick<Authenticated, "identityNumber" | "actor">,
   effectiveOrigin: string,
 ): Promise<AppAccount | undefined> => {
-  const isOfIdentity = (appAccount: AppAccount | undefined) =>
-    appAccount?.identityNumber === identityNumber;
-  if (!isOfIdentity(get(appAccountInternal))) {
+  const findAccount = () =>
+    [pickedAccount, get(appAccountInternal)].find(
+      (account) => account?.identityNumber === identityNumber,
+    );
+  if (findAccount() === undefined) {
     return undefined;
   }
   const accounts = await actor
     .get_accounts(identityNumber, effectiveOrigin)
     .then(throwCanisterError);
   forgetMissingAppAccount(identityNumber, accounts);
-  const appAccount = get(appAccountInternal);
-  return isOfIdentity(appAccount) ? appAccount : undefined;
+  return findAccount();
 };
 
 /** Selects the identity of the app's account for the regular sign-in screens, or forgets

@@ -1468,9 +1468,25 @@ test.describe("an app that hints at its user", () => {
       expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
     });
 
-    for (const { account, pickedAccount } of [
-      { account: "the hinted account", pickedAccount: undefined },
-      { account: "the account the user picked", pickedAccount: /^My / },
+    for (const { account, isHinted, pickedAccount, isWorkAccount } of [
+      {
+        account: "the hinted account",
+        isHinted: true,
+        pickedAccount: undefined,
+        isWorkAccount: true,
+      },
+      {
+        account: "the account the user picked",
+        isHinted: true,
+        pickedAccount: /^My /,
+        isWorkAccount: false,
+      },
+      {
+        account: "the account the user picked without a hint",
+        isHinted: false,
+        pickedAccount: "Work account",
+        isWorkAccount: true,
+      },
     ]) {
       test(`signs in with ${account} after a switch to another identity and back`, async ({
         identities,
@@ -1479,7 +1495,7 @@ test.describe("an app that hints at its user", () => {
       }) => {
         const authPage = await scriptedApp.open(
           [signInRequest(), notificationsRequest()],
-          { query: { hint: workHint } },
+          { query: isHinted ? { hint: workHint } : {} },
         );
         await signInWithIdentity(authPage, identities[0].identityNumber);
         await authPage
@@ -1503,7 +1519,7 @@ test.describe("an app that hints at its user", () => {
         await declineNotificationsButton(authPage).click();
 
         expect(await scriptedApp.signedInPublicKey()).toBe(
-          pickedAccount === undefined ? workPublicKey : hintedPublicKey,
+          isWorkAccount ? workPublicKey : hintedPublicKey,
         );
         await scriptedApp.response("notifications");
       });
