@@ -924,4 +924,36 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
     },
   );
+
+  it("reports an answer that can't be sent", async () => {
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      identity: new AnonymousIdentity(),
+      actor: {
+        prepare_icrc3_attributes: () =>
+          Promise.resolve({ Ok: { message: bytes("message") } }),
+        get_icrc3_attributes: () =>
+          Promise.resolve({ Ok: { signature: bytes("signature") } }),
+      },
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const channel = {
+      origin: "https://app.example",
+      send: vi.fn(() => Promise.reject(new Error("closed"))),
+    };
+    const onError = vi.fn();
+
+    await handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
+  });
 });
