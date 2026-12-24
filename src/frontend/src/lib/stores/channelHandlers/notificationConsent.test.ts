@@ -91,7 +91,7 @@ import {
   isOneClickStore,
 } from "$lib/stores/authorization.store";
 import { analytics } from "$lib/utils/analytics/analytics";
-import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 
 const consentStatus = vi.fn(() => Promise.resolve(true));
 
@@ -307,100 +307,66 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
   });
 
-  /** An app sends its sign-in and its consent request together, and consent can reach
-   *  II first. The sign-in carries the app's session duration and registers this
-   *  browser, which allowing needs, so it runs before the consent screen opens. */
-  it("hands its turn to a sign-in queued behind it", async () => {
-    (authorizedStore as unknown as Writable<unknown>).set(undefined);
-    const order: string[] = [];
-    const unsubscribe = notificationConsentStore.subscribe((context) => {
-      if (context !== undefined) {
-        order.push("consent screen");
-      }
-    });
+  /** Allowing needs the browser that a session sign-in registers as it mints, so the
+   *  screen waits for that, and the answer for the sign-in itself. */
+  it("asks once the sign-in it holds has minted, and answers once that goes out", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const consent = run({ settle: false });
+    const signIn = receiveSignIn();
+    await vi.waitFor(() => expect(readBrowserPushState).toHaveBeenCalled());
+    expect(get(notificationConsentStore)).toBeUndefined();
 
-    const consent = run();
-    await vi.waitFor(() => expect(setRequestOrigin).toHaveBeenCalled());
-    const signedIn = serializeSignInRequest(() => {
-      order.push("sign-in");
-      signInAs();
-      return Promise.resolve();
-    });
+    signIn.letNotificationsAsk(authorized, undefined);
+    const context = await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(context, "enabled");
+    await signIn.waitForAnswers(authorized);
 
+    signIn.commit();
+    signIn.close(true);
     const { sent } = await consent;
-    await signedIn;
-    unsubscribe();
-
-    expect(order).toEqual(["sign-in", "consent screen"]);
     expect(sent[0].result).toEqual({ granted: true });
   });
 
-  /** Signed in already, by a request that registered nothing, while the sign-in that
-   *  does is still waiting: the screen still waits for it. */
-  it("hands its turn to a waiting sign-in after the user has signed in", async () => {
-    const order: string[] = [];
-    const unsubscribe = notificationConsentStore.subscribe((context) => {
-      if (context !== undefined) {
-        order.push("consent screen");
-      }
-    });
-    let releaseBlocker = () => {};
-    const held = new Promise<void>((resolve) => (releaseBlocker = resolve));
-    const blocker = serializeSignInRequest(() => held);
+  it("closes an open screen for a sign-in that arrives after it", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const consent = run({ settle: false });
+    await waitForStore(notificationConsentStore);
 
-    const consent = run();
-    const signedIn = serializeSignInRequest(() => {
-      order.push("sign-in");
-      return Promise.resolve();
-    });
-    releaseBlocker();
-    await blocker;
+    const signIn = receiveSignIn();
+    await vi.waitFor(() =>
+      expect(get(notificationConsentStore)).toBeUndefined(),
+    );
 
-    await consent;
-    await signedIn;
-    unsubscribe();
-
-    expect(order).toEqual(["sign-in", "consent screen"]);
+    signIn.letNotificationsAsk(authorized, undefined);
+    notificationConsentStore.settle(
+      await waitForStore(notificationConsentStore),
+      "enabled",
+    );
+    await signIn.waitForAnswers(authorized);
+    signIn.commit();
+    signIn.close(true);
+    const { sent } = await consent;
+    expect(sent).toHaveLength(1);
+    expect(sent[0].result).toEqual({ granted: true });
   });
 
-  /** An app can ask for consent first and sign in later, so a sign-in can arrive with
-   *  the screen already up. Allowing needs the browser that sign-in registers, so the
-   *  screen steps aside for it and opens again once it has run. */
-  it("closes an open screen for a sign-in that arrives after it", async () => {
-    const sent: Record<string, unknown>[] = [];
-    const channel = {
-      origin: ORIGIN,
-      send: (message: Record<string, unknown>) => {
-        sent.push(message);
-        return Promise.resolve();
-      },
-    } as unknown as Channel;
-    const consent = handleNotificationConsentRequest(channel, () => {})({
-      jsonrpc: "2.0",
-      id: 1,
-      method: NOTIFICATION_CONSENT_METHOD,
-      params: {},
-    } as unknown as JsonRequest);
-    await waitForStore(notificationConsentStore);
-
-    const order: string[] = [];
-    const signedIn = serializeSignInRequest(() => {
-      order.push(
-        get(notificationConsentStore) === undefined
-          ? "sign-in, screen closed"
-          : "sign-in, screen open",
-      );
-      return Promise.resolve();
+  it("does not ask again what the notification check asked for the same app", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+    let numOpened = 0;
+    const unsubscribe = notificationConsentStore.subscribe((context) => {
+      numOpened += context === undefined ? 0 : 1;
     });
-    await signedIn;
 
-    await waitForStore(notificationConsentStore);
-    order.push("screen reopened");
-    notificationConsentStore.settle(get(notificationConsentStore), "enabled");
-    await consent;
+    signIn.letNotificationsAsk(authorized, ORIGIN);
+    await signIn.waitForAnswers(authorized);
+    signIn.commit();
+    signIn.close(true);
+    const { sent } = await consent;
+    unsubscribe();
 
-    expect(order).toEqual(["sign-in, screen closed", "screen reopened"]);
-    expect(sent).toHaveLength(1);
+    expect(numOpened).toBe(0);
     expect(sent[0].result).toEqual({ granted: true });
   });
 
@@ -558,16 +524,16 @@ describe("handleNotificationConsentRequest", () => {
         params: {},
       } as unknown as JsonRequest);
 
-    // Both accepted, so both probe, before either holds the queue.
+    // Both accepted, so both probe, before either has its turn.
     const first = ask(1);
     const second = ask(2);
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
-    // The first holds the queue. It reused its own probe, taken a moment earlier.
+    // The first has its turn. It reused its own probe, taken a moment earlier.
     await waitForStore(notificationConsentStore);
+    expect(readBrowserPushState).toHaveBeenCalledTimes(2);
     notificationConsentStore.settle(get(notificationConsentStore), "enabled");
     await first;
-    expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     // The second's turn, with its probe now predating a ceremony.
     await waitForStore(notificationConsentStore);
@@ -1286,14 +1252,14 @@ describe("handleNotificationConsentRequest", () => {
 
     it("asks only the new identity where the user switches as soon as the earlier one is authorized", async () => {
       (authorizedStore as unknown as Writable<unknown>).set(undefined);
-      vi.mocked(resolveOptIn).mockReturnValueOnce(new Promise(() => {}));
       const answered = run({ settle: false });
       await new Promise((resolve) => setTimeout(resolve));
 
       signInAs();
       const finishSwitch = startSwitch();
       const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
-      await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(resolveOptIn).not.toHaveBeenCalled();
       finishSwitch();
       const { sent } = await answered;
 

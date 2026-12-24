@@ -1,0 +1,262 @@
+/**
+ * Which questions a sign-in waits for, and which question may be asked now.
+ *
+ * An app's sign-in and its questions (attributes, notifications) arrive in any order.
+ * Switching identity on a question only makes sense while the app has not been signed in
+ * yet, so the user's continuing with the sign-in divides them. A question received before
+ * it holds the sign-in: the answers and the sign-in go out together, all for the identity
+ * the user ends on. One received after it waits until the sign-in is sent, and is asked
+ * for the identity the app was signed in with.
+ *
+ * A sign-in that arrives when the user has authorized already has no such moment. It
+ * takes the questions received until its credentials are there, so what an app sends
+ * together is treated the same in every order.
+ */
+import { derived, get, type Readable, writable } from "svelte/store";
+import {
+  type Authorized,
+  authorizedStore,
+} from "$lib/stores/authorization.store";
+import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
+import { waitForStore } from "$lib/utils/utils";
+
+type QuestionKind = "attributes" | "notifications";
+
+interface QuestionState {
+  kind: QuestionKind;
+  /** The authorization the user answered as. Another one asks again. */
+  answeredAs: Authorized | undefined;
+}
+
+interface SignInState {
+  /** The questions this sign-in is held for. */
+  questions: QuestionState[];
+  isTakingQuestions: boolean;
+  /** The authorization notifications may be asked about, once its credentials are
+   *  minted: a session sign-in registers this browser, which allowing them needs. */
+  notificationsReadyAs: Authorized | undefined;
+  /** The app the notification check asked about for that authorization. */
+  checkedOrigin: string | undefined;
+}
+
+interface RequestsState {
+  /** Received and not released yet, oldest first. */
+  questions: QuestionState[];
+  /** Received and not sent yet, oldest first. */
+  signIns: SignInState[];
+  isSignInSent: boolean;
+}
+
+const requestsInternal = writable<RequestsState>({
+  questions: [],
+  signIns: [],
+  isSignInSent: false,
+});
+
+const requestsStore = derived(
+  [requestsInternal, authorizedIdentityStore],
+  ([requests, authorizedIdentity]) => ({
+    ...requests,
+    authorized: authorizedIdentity?.authorized,
+  }),
+);
+type Requests = RequestsState & { authorized: Authorized | undefined };
+
+/** Whether the user can still choose which identity the app is signed in as: until the
+ *  sign-in is sent, and again once the app asks for another. */
+export const isIdentitySwitchableStore: Readable<boolean> = derived(
+  requestsInternal,
+  ({ signIns, isSignInSent }) => !isSignInSent || signIns.length > 0,
+);
+
+const isAnswered = (
+  { authorized }: Requests,
+  { answeredAs }: QuestionState,
+): boolean => authorized !== undefined && answeredAs === authorized;
+
+/** Whether `question` may be asked now: one of each kind at a time, oldest first, and
+ *  notifications after attributes. */
+const hasTurn = (requests: Requests, question: QuestionState): boolean => {
+  const [signIn] = requests.signIns;
+  const waitingQuestions = (signIn ?? requests).questions.filter(
+    (other) => !isAnswered(requests, other),
+  );
+  if (question.kind === "notifications") {
+    if (requests.authorized === undefined) {
+      return false;
+    }
+    if (
+      signIn !== undefined &&
+      (signIn.notificationsReadyAs !== requests.authorized ||
+        waitingQuestions.some(({ kind }) => kind === "attributes"))
+    ) {
+      return false;
+    }
+  }
+  return (
+    waitingQuestions.find(({ kind }) => kind === question.kind) === question
+  );
+};
+
+export interface Question {
+  /** Resolves once the question may be asked. */
+  waitForTurn: () => Promise<void>;
+  /** Resolves once a question asked as `authorized` may no longer be: the user switched
+   *  identity, or a sign-in that has to go first arrived. */
+  waitForLostTurn: (authorized: Authorized) => Promise<void>;
+  /** Whether the question may still be asked as `authorized`. */
+  hasTurn: (authorized: Authorized) => boolean;
+  /** Whether a sign-in is on its way to the app. */
+  isSignInPending: () => boolean;
+  /** Whether the sign-in this question holds asked about notifications for `origin`
+   *  already, through its notification check. */
+  isAskedByCheck: (origin: string) => boolean;
+  /** Reports that the user answered as `authorized`, and resolves once the answer may go
+   *  to the app: `"released"`, or `"switched"` where the user switched identity first and
+   *  has to be asked again. */
+  settle: (authorized: Authorized) => Promise<"released" | "switched">;
+  /** Gives the question up, or does nothing where its answer was released. */
+  close: () => void;
+}
+
+/** Takes in a question the moment its request is received. */
+export const receiveQuestion = (kind: QuestionKind): Question => {
+  const question: QuestionState = { kind, answeredAs: undefined };
+  requestsInternal.update((requests) => {
+    requests.signIns
+      .filter(({ isTakingQuestions }) => isTakingQuestions)
+      .forEach((signIn) => signIn.questions.push(question));
+    return { ...requests, questions: [...requests.questions, question] };
+  });
+
+  const isAskable = (requests: Requests, authorized: Authorized): boolean =>
+    requests.authorized === authorized && hasTurn(requests, question);
+  const close = () => release([question]);
+  return {
+    waitForTurn: async () => {
+      // Another question can take the turn between the store's change and this resuming.
+      while (!hasTurn(get(requestsStore), question)) {
+        await waitForStore(
+          requestsStore,
+          (requests) => hasTurn(requests, question) || undefined,
+        );
+      }
+    },
+    waitForLostTurn: async (authorized) => {
+      await waitForStore(
+        requestsStore,
+        (requests) => !isAskable(requests, authorized) || undefined,
+      );
+    },
+    hasTurn: (authorized) => isAskable(get(requestsStore), authorized),
+    isSignInPending: () => get(requestsInternal).signIns.length > 0,
+    isAskedByCheck: (origin) =>
+      get(requestsInternal).signIns.some(
+        ({ questions, checkedOrigin }) =>
+          questions.includes(question) && checkedOrigin === origin,
+      ),
+    settle: async (authorized) => {
+      question.answeredAs = authorized;
+      requestsInternal.update((requests) => ({ ...requests }));
+      const outcome = await waitForStore(requestsStore, (requests) => {
+        if (requests.authorized !== authorized) {
+          return "switched" as const;
+        }
+        return requests.signIns.some(({ questions }) =>
+          questions.includes(question),
+        )
+          ? undefined
+          : ("released" as const);
+      });
+      if (outcome === "released") {
+        close();
+      }
+      return outcome;
+    },
+    close,
+  };
+};
+
+/** Lets go of `questions`: no sign-in waits for them any more. */
+const release = (questions: QuestionState[]): void => {
+  const isKept = (question: QuestionState) => !questions.includes(question);
+  requestsInternal.update((requests) => {
+    requests.signIns.forEach((signIn) => {
+      signIn.questions = signIn.questions.filter(isKept);
+    });
+    return { ...requests, questions: requests.questions.filter(isKept) };
+  });
+};
+
+export interface SignIn {
+  /** Resolves once every question this sign-in is held for, or every one of `kind`, is
+   *  answered as `authorized`, or once the user is no longer authorized as that. */
+  waitForAnswers: (
+    authorized: Authorized,
+    kind?: QuestionKind,
+  ) => Promise<void>;
+  hasUnansweredQuestions: () => boolean;
+  /** Lets this sign-in's notification questions be asked as `authorized`, with the app
+   *  the notification check asked about already, if it did. */
+  letNotificationsAsk: (
+    authorized: Authorized,
+    checkedOrigin: string | undefined,
+  ) => void;
+  /** Settles who the app is signed in as, and releases the answers for that identity. */
+  commit: () => void;
+  /** Ends the sign-in, `isSent` where the app received it. */
+  close: (isSent: boolean) => void;
+}
+
+/** Takes in a sign-in the moment its request is received. */
+export const receiveSignIn = (): SignIn => {
+  const signIn: SignInState = {
+    questions: [...get(requestsInternal).questions],
+    isTakingQuestions: true,
+    notificationsReadyAs: undefined,
+    checkedOrigin: undefined,
+  };
+  requestsInternal.update((requests) => ({
+    ...requests,
+    signIns: [...requests.signIns, signIn],
+  }));
+  if (get(authorizedStore) === undefined) {
+    void waitForStore(authorizedStore).then(() => {
+      signIn.isTakingQuestions = false;
+    });
+  }
+
+  return {
+    waitForAnswers: async (authorized, kind) => {
+      await waitForStore(
+        requestsStore,
+        (requests) =>
+          requests.authorized !== authorized ||
+          signIn.questions
+            .filter((question) => kind === undefined || question.kind === kind)
+            .every((question) => isAnswered(requests, question)) ||
+          undefined,
+      );
+    },
+    hasUnansweredQuestions: () => {
+      const requests = get(requestsStore);
+      return signIn.questions.some(
+        (question) => !isAnswered(requests, question),
+      );
+    },
+    letNotificationsAsk: (authorized, checkedOrigin) => {
+      signIn.isTakingQuestions = false;
+      signIn.notificationsReadyAs = authorized;
+      signIn.checkedOrigin = checkedOrigin;
+      requestsInternal.update((requests) => ({ ...requests }));
+    },
+    commit: () => release(signIn.questions),
+    close: (isSent) => {
+      requestsInternal.update((requests) => ({
+        ...requests,
+        signIns: requests.signIns.filter((other) => other !== signIn),
+        isSignInSent: requests.isSignInSent || isSent,
+      }));
+    },
+  };
+};

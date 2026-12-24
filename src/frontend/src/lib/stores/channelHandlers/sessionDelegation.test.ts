@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
-import { get, type Readable, type Writable } from "svelte/store";
+import type { Writable } from "svelte/store";
 
 const CANISTER_ID_TEXT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
 const ORIGIN = "https://app.example.com";
@@ -78,14 +78,6 @@ vi.mock("$lib/stores/channelHandlers/describeBrowser", () => ({
   describeBrowser: () => Promise.resolve("a browser"),
 }));
 
-vi.mock("$lib/stores/attributeConsent.store", async () => {
-  const { writable } = await import("svelte/store");
-  return {
-    attributeConsentStore: writable<unknown>(undefined),
-    attributeConsentResultStore: writable<unknown>(undefined),
-  };
-});
-
 const setRequestContext = vi.fn();
 vi.mock("$lib/stores/authorization.store", async () => {
   const { writable } = await import("svelte/store");
@@ -103,7 +95,8 @@ import {
   handleSessionDelegationRequest,
 } from "./sessionDelegation";
 import { StaleBrowserKeyError } from "$lib/stores/browser-key.store";
-import { CanisterError } from "$lib/utils/utils";
+import { CanisterError, waitForStore } from "$lib/utils/utils";
+import { receiveQuestion } from "$lib/stores/signInQuestions.store";
 import {
   appAccountsForOrigin,
   appSessionsForOrigin,
@@ -184,10 +177,13 @@ const runCeremony = async (
   // scope here, and neither is writable or shaped like what the handler reads.
   (authenticationStore as unknown as Writable<unknown>).set({
     identityNumber,
+    // An identity number stands in for the `identity` of its sign-in.
+    identity: identityNumber,
     actor,
     authMethod: { passkey: { credentialId: new Uint8Array() } },
   });
   (authorizedStore as unknown as Writable<unknown>).set({
+    identity: identityNumber,
     accountNumberPromise: Promise.resolve(undefined),
     accessLevel: "full-access",
     maxTimeToLive: authorized,
@@ -844,10 +840,12 @@ describe("an identity change while notifications are checked", () => {
     notificationCheck.onIdentityChanged = () => {
       (authenticationStore as unknown as Writable<unknown>).set({
         identityNumber: BigInt(10_001),
+        identity: BigInt(10_001),
         actor: second.actor,
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
       (authorizedStore as unknown as Writable<unknown>).set({
+        identity: BigInt(10_001),
         accountNumberPromise: Promise.resolve(undefined),
         accessLevel: "full-access",
         maxTimeToLive: undefined,
@@ -877,8 +875,10 @@ describe("an identity change while notifications are checked", () => {
       signedIn.update((current) => ({
         ...current,
         identityNumber: BigInt(10_001),
+        identity: BigInt(10_001),
       }));
       (authorizedStore as unknown as Writable<unknown>).set({
+        identity: BigInt(10_001),
         accountNumberPromise: Promise.resolve(undefined),
         accessLevel: "full-access",
         maxTimeToLive: undefined,
@@ -959,46 +959,33 @@ describe("asBrowserKeyError", () => {
   });
 });
 
-describe("an identity switched mid-consent", () => {
+describe("an identity switched while a question holds the sign-in", () => {
   it("mints for the identity the user switched to, not the one they left", async () => {
-    const { attributeConsentStore, attributeConsentResultStore } =
-      await import("$lib/stores/attributeConsent.store");
     const { authorizedStore } = await import("$lib/stores/authorization.store");
-    (attributeConsentStore as unknown as Writable<unknown>).set({});
-    (attributeConsentResultStore as unknown as Writable<unknown>).set(
-      undefined,
-    );
+    const { authenticationStore } =
+      await import("$lib/stores/authentication.store");
+    const question = receiveQuestion("attributes");
+    await question.waitForTurn();
 
-    try {
-      const { prepared } = await runCeremony(undefined, {}, async () => {
-        // Reach the consent screen before switching.
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        // The same actor, so its calls are still the ones read below.
-        const { authenticationStore } =
-          await import("$lib/stores/authentication.store");
-        const left = get(
-          authenticationStore as unknown as Readable<Record<string, unknown>>,
-        );
-        (authenticationStore as unknown as Writable<unknown>).set({
-          ...left,
+    const { prepared } = await runCeremony(undefined, {}, async () => {
+      // The same actor, so its calls are still the ones read below.
+      (authenticationStore as unknown as Writable<object>).update(
+        (authenticated) => ({
+          ...authenticated,
           identityNumber: BigInt(10_001),
-        });
-        (authorizedStore as unknown as Writable<unknown>).set({
-          accountNumberPromise: Promise.resolve(BigInt(7)),
-          accessLevel: "full-access",
-        });
-        (attributeConsentResultStore as unknown as Writable<unknown>).set({
-          attributes: [],
-        });
-      });
-
-      expect(prepared[0].identity_number).toBe(BigInt(10_001));
-      expect(prepared[0].account_number).toEqual([BigInt(7)]);
-    } finally {
-      (attributeConsentStore as unknown as Writable<unknown>).set(undefined);
-      (attributeConsentResultStore as unknown as Writable<unknown>).set(
-        undefined,
+          identity: BigInt(10_001),
+        }),
       );
-    }
+      (authorizedStore as unknown as Writable<unknown>).set({
+        identity: BigInt(10_001),
+        accountNumberPromise: Promise.resolve(BigInt(7)),
+        accessLevel: "full-access",
+      });
+      void question.settle(await waitForStore(authorizedStore));
+    });
+
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0].identity_number).toBe(BigInt(10_001));
+    expect(prepared[0].account_number).toEqual([BigInt(7)]);
   });
 });

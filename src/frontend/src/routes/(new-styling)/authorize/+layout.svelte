@@ -121,8 +121,8 @@
   // Whether the user signs in on the regular screens, which also follow a 1-click sign-in
   // that failed or was canceled.
   const isRegularFlow = $derived($authorizationStore?.flow?.type === "regular");
-  // The screens that ask something keep the header, so the user can switch identities
-  // or sign out before answering, and a held screen keeps what it was shown with.
+  // The screens that ask something keep the header, and a held screen keeps what it was
+  // shown with.
   const showHeaderFooter = $derived.by(() => {
     if (!isReady) {
       return false;
@@ -290,7 +290,7 @@
     {#if showHeaderFooter}
       <div class="h-[env(safe-area-inset-top)]"></div>
       <Header>
-        {#if selectedIdentity !== undefined}
+        {#if selectedIdentity !== undefined && $authorizeScreenStore.isIdentitySwitchable}
           <button
             bind:this={identityButtonRef}
             class="btn btn-tertiary ms-auto gap-2.5 pe-3 md:-me-3"
