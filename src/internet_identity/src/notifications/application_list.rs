@@ -166,9 +166,14 @@ fn merge_subscriptions(
 }
 
 fn can_any_wake(subscriptions: &[InstalledAppSubscription]) -> bool {
+    use PathState::*;
+
     subscriptions
         .iter()
-        .any(|subscription| matches!(subscription.state, PathState::Wakes(_)))
+        .any(|subscription| match subscription.state {
+            Wakes(_) => true,
+            Disabled(_) => false,
+        })
 }
 
 /// What delivers the notifications of the app numbered `application_number`, whose config is
