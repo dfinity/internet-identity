@@ -1,9 +1,17 @@
-import { test as base, type Request } from "@playwright/test";
+import {
+  test as base,
+  type BrowserContext,
+  type Request,
+} from "@playwright/test";
 
-/** Canister calls of one method, stopped before they leave the browser. */
+/** The calls to one canister method, which a test stops before they leave the browser. */
 export interface HeldCalls {
   /** Resolves once a call has been stopped, so the page is known to be waiting on it. */
   waitForCall: () => Promise<void>;
+  /** Lets every later call go, while the stopped ones stay stopped. */
+  passLaterCalls: () => void;
+  /** Resolves once the browser has the answer to the first stopped call. */
+  waitForAnswer: () => Promise<void>;
   /** Lets the stopped calls go, and every later one. */
   release: () => void;
   /** Refuses the stopped calls, and every later one, as a canister that is down. */
@@ -24,6 +32,51 @@ const isCallTo = (request: Request, method: string): boolean => {
   return body?.includes(Buffer.concat([header, name])) ?? false;
 };
 
+/** Stops the requests to `url` that `isHeld` picks. */
+const holdRequests = async (
+  context: BrowserContext,
+  url: string,
+  isHeld: (request: Request) => boolean,
+): Promise<HeldCalls> => {
+  let decide: (decision: "release" | "refuse") => void = () => {};
+  const decided = new Promise<"release" | "refuse">((resolve) => {
+    decide = resolve;
+  });
+  let reportCall: (request: Request) => void = () => {};
+  const called = new Promise<Request>((resolve) => {
+    reportCall = resolve;
+  });
+  let isPassing = false;
+  await context.route(url, async (route) => {
+    const request = route.request();
+    if (isPassing || !isHeld(request)) {
+      await route.fallback();
+      return;
+    }
+    reportCall(request);
+    if ((await decided) === "refuse") {
+      await route.fulfill({ status: 400, body: "refused by the test" });
+    } else {
+      await route.fallback();
+    }
+  });
+  return {
+    waitForCall: async () => {
+      await called;
+    },
+    passLaterCalls: () => {
+      isPassing = true;
+    },
+    waitForAnswer: async () => {
+      const request = await called;
+      const response = await request.response();
+      await response?.finished();
+    },
+    release: () => decide("release"),
+    refuse: () => decide("refuse"),
+  };
+};
+
 export const test = base.extend<{
   /**
    * Stops every call to `method` until the test releases it.
@@ -35,35 +88,15 @@ export const test = base.extend<{
   holdCanisterCalls: (method: string) => Promise<HeldCalls>;
 }>({
   holdCanisterCalls: async ({ context }, use) => {
-    const releases: (() => void)[] = [];
+    const heldCalls: HeldCalls[] = [];
     await use(async (method) => {
-      let decide: (decision: "release" | "refuse") => void = () => {};
-      const decided = new Promise<"release" | "refuse">((resolve) => {
-        decide = resolve;
-      });
-      const release = () => decide("release");
-      releases.push(release);
-      let reportCall = () => {};
-      const called = new Promise<void>((resolve) => {
-        reportCall = resolve;
-      });
-      await context.route("**/api/**", async (route) => {
-        if (isCallTo(route.request(), method)) {
-          reportCall();
-          if ((await decided) === "refuse") {
-            await route.fulfill({ status: 400, body: "refused by the test" });
-            return;
-          }
-        }
-        await route.fallback();
-      });
-      return {
-        waitForCall: () => called,
-        release,
-        refuse: () => decide("refuse"),
-      };
+      const held = await holdRequests(context, "**/api/**", (request) =>
+        isCallTo(request, method),
+      );
+      heldCalls.push(held);
+      return held;
     });
-    releases.forEach((release) => release());
+    heldCalls.forEach(({ release }) => release());
     await context.unrouteAll({ behavior: "ignoreErrors" });
   },
 });

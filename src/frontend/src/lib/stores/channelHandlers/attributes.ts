@@ -332,36 +332,67 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
+/** The signed-in identity, and the authorization the user gave as that identity. */
+interface AuthorizedIdentity {
+  authenticated: Authenticated;
+  authorized: Authorized;
+}
+
+/**
+ * Resolves once the user has authorized as the identity that is signed in. A switch
+ * replaces the identity first and the authorization once the new one's account is read,
+ * so in between the two are about different identities. `previousAuthorized` is an
+ * authorization to wait past, `undefined` to take the one that stands.
+ */
+const waitForAuthorizedIdentity = (
+  previousAuthorized: Authorized | undefined,
+): Promise<AuthorizedIdentity> =>
+  waitForStore(
+    derived([authenticationStore, authorizedStore], (stores) => stores),
+    ([authenticated, authorized]) =>
+      authenticated !== undefined &&
+      authorized !== undefined &&
+      authorized !== previousAuthorized &&
+      authorized.identityNumber === authenticated.identityNumber
+        ? { authenticated, authorized }
+        : undefined,
+  );
+
+/** Whether the user has switched identity or authorized again since. */
+const isSuperseded = ({
+  authenticated,
+  authorized,
+}: AuthorizedIdentity): boolean =>
+  get(authorizedStore) !== authorized ||
+  get(authenticationStore)?.identityNumber !== authenticated.identityNumber;
+
 /**
  * Resolve everything the consent handler needs before it can either show
- * the consent UI or certify an empty set: wait for auth, validate the
- * derivation origin, ask the canister for available attributes, and shape
- * the groups for the UI. Errors are swallowed and reported via `onError`
- * — returning `null` tells the caller to give up without throwing (Svelte's
- * `{#await}` doesn't render rejected promises).
+ * the consent UI or certify an empty set: validate the derivation origin, ask
+ * the canister for available attributes, and shape the groups for the UI.
+ * Errors are swallowed and reported via `onError` — returning `null` tells the
+ * caller to give up without throwing (Svelte's `{#await}` doesn't render
+ * rejected promises). Returns `"restart"`, and reports nothing, when the user
+ * switched identity meanwhile: what was read, or failed to be, is then about
+ * the earlier one.
  */
 const resolveConsentPipeline = async (params: {
   channel: Channel;
   onError: (error: ChannelError) => void;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
-  /** An authorization to wait past, `undefined` to take the one that stands. */
-  restartedAuthorized: Authorized | undefined;
-}): Promise<ConsentPipeline | null> => {
+  authorizedIdentity: AuthorizedIdentity;
+}): Promise<ConsentPipeline | "restart" | null> => {
   const {
     channel,
     onError,
     derivationOrigin,
     requestedKeys,
-    restartedAuthorized,
+    authorizedIdentity,
   } = params;
+  const { authenticated, authorized } = authorizedIdentity;
+  const { accountNumberPromise } = authorized;
   try {
-    const authorized = await waitForStore(authorizedStore, (current) =>
-      current !== restartedAuthorized ? current : undefined,
-    );
-    const { accountNumberPromise } = authorized;
-    const authenticated = await waitForStore(authenticationStore);
-
     const validationResult = await validateDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin,
@@ -409,6 +440,10 @@ const resolveConsentPipeline = async (params: {
       .filter((e): e is string => e !== undefined);
 
     const groups = resolveAttributeGroups(requestedKeys, available);
+    const ssoNames = await discoverSsoNames(groups);
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     return {
       accountNumberPromise,
       authenticated,
@@ -416,12 +451,15 @@ const resolveConsentPipeline = async (params: {
       origin,
       unmappedOrigin,
       groups,
-      ssoNames: await discoverSsoNames(groups),
+      ssoNames,
       recoveryAddresses,
       verifiedAddresses,
       openidAddresses,
     };
   } catch (error) {
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     console.error(error);
     onError("attributes-failed");
     return null;
@@ -739,37 +777,48 @@ export const handleIcrc3ConsentAttributes =
           return name === "email" || name === "verified_email";
         });
 
-        // The authorization of the identity the user switched away from. The switch
-        // replaces the identity first and `authorizedStore` once it has read the new
-        // one's default account, so the next pass waits for a different one rather
-        // than pairing the new identity with the earlier account.
-        let restartedAuthorized: Authorized | undefined;
+        // The authorization the previous pass asked with. Switching back to its
+        // identity authorizes again, and this is not that authorization.
+        let previousAuthorized: Authorized | undefined;
         for (;;) {
           // Kick off the pipeline but don't await it yet — we want to set the
           // consent context synchronously from the (still-pending) promise so
           // the consent view can paint its loading skeleton while auth
           // resolves and `list_available_attributes` runs in the background.
-          const pipelinePromise = resolveConsentPipeline({
-            channel,
-            onError,
-            derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-            requestedKeys,
-            restartedAuthorized,
+          const pipelinePromise = waitForAuthorizedIdentity(
+            previousAuthorized,
+          ).then((authorizedIdentity) => {
+            previousAuthorized = authorizedIdentity.authorized;
+            return resolveConsentPipeline({
+              channel,
+              onError,
+              derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+              requestedKeys,
+              authorizedIdentity,
+            });
           });
 
           attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) => ({
-              groups: pipeline?.groups ?? [],
-              ssoNames: pipeline?.ssoNames ?? {},
-              effectiveOrigin: pipeline?.origin ?? "",
-              requestedKeys,
-              recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-              verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-              openidAddresses: pipeline?.openidAddresses ?? [],
-            })),
+            pipelinePromise.then((pipeline) =>
+              pipeline === "restart"
+                ? // Never settles, so it stays loading until the next pass replaces it.
+                  new Promise<never>(() => {})
+                : {
+                    groups: pipeline?.groups ?? [],
+                    ssoNames: pipeline?.ssoNames ?? {},
+                    effectiveOrigin: pipeline?.origin ?? "",
+                    requestedKeys,
+                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                    openidAddresses: pipeline?.openidAddresses ?? [],
+                  },
+            ),
           );
 
           const pipeline = await pipelinePromise;
+          if (pipeline === "restart") {
+            continue;
+          }
           if (pipeline === null) {
             // Error (or invalid origin) already reported — resolve the consent
             // result so the UI transitions away from the loading state instead
@@ -816,7 +865,6 @@ export const handleIcrc3ConsentAttributes =
               },
             );
             if (outcome.type === "restart") {
-              restartedAuthorized = pipeline.authorized;
               continue;
             }
             attributeSpecs = outcome.consent.attributes.map((attr) => ({

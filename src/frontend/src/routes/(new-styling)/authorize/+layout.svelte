@@ -256,22 +256,29 @@
   });
   const authorizeDefault = async () => {
     const { identityNumber, actor } = $authenticationStore!;
+    // The user can switch again while the account is read, and what was read is then
+    // about an identity they moved on from.
+    const isStale = () =>
+      $authenticationStore?.identityNumber !== identityNumber;
     try {
       const origin = $authorizationContextStore.effectiveOrigin;
       const accountNumber = await actor
         .get_default_account(identityNumber, origin)
         .then(throwCanisterError)
         .then((account) => account.account_number[0]);
+      if (isStale()) {
+        return;
+      }
       authorizationStore.authorize(
         Promise.resolve(accountNumber),
         "full-access",
       );
     } catch (error) {
-      handleError(error);
-      // An identity the user has moved on from does not end the requests of the next.
-      if ($authenticationStore?.identityNumber === identityNumber) {
-        authorizationStore.failAuthorization(error);
+      if (isStale()) {
+        return;
       }
+      handleError(error);
+      authorizationStore.failAuthorization(error);
     }
   };
 
