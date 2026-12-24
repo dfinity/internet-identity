@@ -727,6 +727,19 @@ describe("handleNotificationConsentRequest", () => {
       expect(turnOnNotifications).not.toHaveBeenCalled();
     });
 
+    it("does not keep what was allowed on the Continue screen where the request fails", async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      vi.mocked(resolveOptIn).mockRejectedValueOnce(new Error("offline"));
+
+      const { sent, errors } = await run({ settle: false });
+
+      expect(sent).toEqual([]);
+      expect(errors).toEqual(["notification-consent-failed"]);
+      expect(
+        notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN),
+      ).toBe(false);
+    });
+
     it.each([
       {
         during: "the app's state is read",

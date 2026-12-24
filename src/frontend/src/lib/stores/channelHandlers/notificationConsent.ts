@@ -183,6 +183,9 @@ const answerConsent = async (
   probedAt: number,
   releaseScreen: () => void,
 ): Promise<TurnOutcome> => {
+  const effectiveOrigin = remapToLegacyDomain(
+    params.icrc95DerivationOrigin ?? channel.origin,
+  );
   try {
     const validation = await validateDerivationOrigin({
       requestOrigin: channel.origin,
@@ -192,10 +195,6 @@ const answerConsent = async (
       onError("unverified-origin");
       return "answered";
     }
-
-    const effectiveOrigin = remapToLegacyDomain(
-      params.icrc95DerivationOrigin ?? channel.origin,
-    );
 
     const granted = await runConsentCeremony(
       effectiveOrigin,
@@ -217,6 +216,7 @@ const answerConsent = async (
     return "answered";
   } catch (error) {
     console.error(error);
+    notificationDeclinesStore.forgetAllowed(effectiveOrigin);
     onError("notification-consent-failed");
     return "answered";
   }
