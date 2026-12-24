@@ -323,8 +323,7 @@ const repairContext = async ({
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
  *  the identity it asks about is switched away from. A "Not now" also answers the app's
- *  own request, which would otherwise ask the same question right after, except in a
- *  1-click sign-in, where none is kept. */
+ *  own request, which would otherwise ask the same question right after. */
 const askToRepair = async (
   context: NotificationConsentContext,
 ): Promise<void> => {
@@ -341,8 +340,11 @@ const askToRepair = async (
           : undefined,
       ),
     ]);
-    if (outcome === "declined" && !get(isOneClickStore)) {
-      notificationDeclinesStore.decline(identityNumber, effectiveOrigin);
+    if (outcome === "declined") {
+      const decline = get(isOneClickStore)
+        ? notificationDeclinesStore.declineOnce
+        : notificationDeclinesStore.decline;
+      decline(identityNumber, effectiveOrigin);
     }
   } finally {
     notificationConsentStore.clear();

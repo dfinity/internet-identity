@@ -7,7 +7,8 @@
  * kept in memory only: it answers the request the user is signing in for.
  *
  * A 1-click OpenID or SSO sign-in never shows the Continue screen, so there a "Not now" is
- * neither kept nor answers for the user, and the app may ask again.
+ * neither kept nor answers for the user, and the app may ask again. One given before the
+ * app asked still answers its next request, from memory.
  */
 import { get, type Readable } from "svelte/store";
 import { z } from "zod";
@@ -38,6 +39,9 @@ const declinesStore = writableStored<NotificationDeclines>({
 
 /** The apps allowed on the Continue screen whose request has yet to be answered. */
 const allowedApps = new Set<string>();
+
+/** The apps declined in a 1-click sign-in before their own request, as {@link allowedAppKey}s. */
+const appsDeclinedOnce = new Set<string>();
 
 /** Starts every {@link allowedAppKey} of `identityNumber`, and of no other identity. */
 const allowedAppKeyPrefix = (identityNumber: bigint): string =>
@@ -105,6 +109,10 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
    *  and drops every one that no longer answers. One from an identity that was removed
    *  while the question was open is not kept. */
   decline: (identityNumber: bigint, origin: string) => void;
+  /** Lets a "Not now" answer the app's next request without keeping it. */
+  declineOnce: (identityNumber: bigint, origin: string) => void;
+  /** Whether {@link declineOnce} was called for this app since the last time this was asked. */
+  takeDeclinedOnce: (identityNumber: bigint, origin: string) => boolean;
   forget: (identityNumber: bigint, origin: string) => void;
   /** Forgets every "Not now" of an identity that is removed from this browser, and every
    *  {@link allow} of it no request has used yet. */
@@ -136,6 +144,11 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       };
     });
   },
+  declineOnce: (identityNumber, origin) => {
+    appsDeclinedOnce.add(allowedAppKey(identityNumber, origin));
+  },
+  takeDeclinedOnce: (identityNumber, origin) =>
+    appsDeclinedOnce.delete(allowedAppKey(identityNumber, origin)),
   forget: forgetDecline,
   forgetIdentity: (identityNumber) => {
     removedIdentities.add(identityNumber);
