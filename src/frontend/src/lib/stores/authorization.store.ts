@@ -49,6 +49,9 @@ export type AuthorizationPromptContext = {
   prompt?: "none" | "login";
   hint?: string;
   resumable?: boolean;
+  /** Whether the page is on its way to the provider of a 1-click sign-in, or back from
+   *  it. */
+  isOneClickSignIn?: boolean;
 };
 
 /** Kept out of `AuthorizationContext`, whose presence is what makes the sign-in UI
