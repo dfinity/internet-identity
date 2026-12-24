@@ -641,6 +641,23 @@ const certifyAndSend = async (params: {
   }
 };
 
+/** Whether `error`, from `prepare_icrc3_attributes`, means the user has to be asked. */
+const needsConsent = (error: unknown): boolean => {
+  if (!isCanisterError<PrepareIcrc3AttributeError>(error)) {
+    return false;
+  }
+  switch (error.type) {
+    case "ConsentRequired":
+    case "ValidationError":
+    case "AttributeMismatch":
+      return true;
+    case "AuthorizationError":
+    case "GetAccountError":
+    case "InternalCanisterError":
+      return false;
+  }
+};
+
 /**
  * Answer the request with what the account `authorizedIdentity` names shared
  * with this app before, without the consent screen: every requested key goes to
@@ -682,7 +699,7 @@ const shareAsBefore = async (params: {
     const origin = remapToLegacyDomain(unmappedOrigin);
     const accountNumber = await authorized.accountNumberPromise;
 
-    const { message } = await authenticated.actor
+    const prepared = await authenticated.actor
       .prepare_icrc3_attributes({
         origin,
         unmapped_origin: [unmappedOrigin],
@@ -697,9 +714,18 @@ const shareAsBefore = async (params: {
         declined_attributes: [],
         include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
-      .then(throwCanisterError);
+      .then(throwCanisterError)
+      .catch((error: unknown) => {
+        if (needsConsent(error)) {
+          return undefined;
+        }
+        throw error;
+      });
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
+    }
+    if (prepared === undefined) {
+      return "ask";
     }
     releaseScreen();
 
@@ -707,7 +733,7 @@ const shareAsBefore = async (params: {
       authenticated,
       accountNumber,
       origin,
-      message,
+      message: prepared.message,
     });
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
@@ -717,18 +743,6 @@ const shareAsBefore = async (params: {
   } catch (error) {
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
-    }
-    if (isCanisterError<PrepareIcrc3AttributeError>(error)) {
-      switch (error.type) {
-        case "ConsentRequired":
-        case "ValidationError":
-        case "AttributeMismatch":
-          return "ask";
-        case "AuthorizationError":
-        case "GetAccountError":
-        case "InternalCanisterError":
-          break;
-      }
     }
     console.error(error);
     onError("attributes-failed");

@@ -699,4 +699,45 @@ describe("handleIcrc3ConsentAttributes", () => {
     await handled;
     expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
   });
+
+  it("fails rather than asks when the signature of the earlier choices can't be read", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const actor = {
+      prepare_icrc3_attributes: vi.fn(() =>
+        Promise.resolve({ Ok: { message: bytes("message") } }),
+      ),
+      get_icrc3_attributes: vi.fn(() =>
+        Promise.resolve({ Err: { ValidationError: { problems: [] } } }),
+      ),
+      list_available_attributes: vi.fn(() => Promise.resolve({ Ok: [] })),
+      identity_info: vi.fn(() => new Promise(() => {})),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      actor,
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+
+    void handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+    await vi.runAllTimersAsync();
+
+    expect(actor.get_icrc3_attributes).toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
+    expect(actor.list_available_attributes).not.toHaveBeenCalled();
+    expect(channel.send).not.toHaveBeenCalled();
+  });
 });
