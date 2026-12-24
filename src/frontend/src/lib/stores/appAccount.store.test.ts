@@ -147,6 +147,38 @@ describe("selectAppAccount", () => {
     expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
   });
 
+  it.each([
+    { name: "is gone", accountNumbers: [undefined, 8], isKept: false },
+    { name: "still exists", accountNumbers: [undefined, 7], isKept: true },
+  ])(
+    "keeps the app's account where it $name: $isKept",
+    async ({ accountNumbers, isKept }) => {
+      const account = {
+        identityNumber: KNOWN_IDENTITY,
+        accountNumber: BigInt(7),
+      };
+      await app.rememberAppAccount(
+        { ...account, origin: ORIGIN },
+        { accountPrincipal: HINT },
+      );
+      app.setHint(HINT);
+      await app.selectAppAccount(ORIGIN, false);
+
+      app.forgetMissingAppAccount(
+        KNOWN_IDENTITY,
+        accountNumbers.map((accountNumber) => ({
+          name: [],
+          origin: ORIGIN,
+          account_number:
+            accountNumber === undefined ? [] : [BigInt(accountNumber)],
+          last_used: [],
+        })),
+      );
+
+      expect(get(app.appAccountStore)).toEqual(isKept ? account : undefined);
+    },
+  );
+
   it("leaves the user a choice of identity only while a sign-in is on its way", async () => {
     await app.rememberAppAccount(
       { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },

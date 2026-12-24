@@ -14,8 +14,11 @@ import { get, type Readable, writable } from "svelte/store";
 import { z } from "zod";
 import { storeSessionStorageKey } from "$lib/constants/store.constants";
 import { appAccountsForOrigin } from "$lib/stores/app-session.store";
+import type { AccountInfo } from "$lib/generated/internet_identity_types";
+import type { Authenticated } from "$lib/stores/authentication.store";
 import { authorizationPromptStore } from "$lib/stores/authorization.store";
 import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
+import { throwCanisterError } from "$lib/utils/utils";
 
 /** An account of an identity at an app. */
 export interface AppAccount {
@@ -138,6 +141,40 @@ const appAccountInternal = writable<AppAccount | undefined>();
 /** `undefined` where this window cannot tell, or this browser does not know the identity. */
 export const appAccountStore: Readable<AppAccount | undefined> = {
   subscribe: appAccountInternal.subscribe,
+};
+
+/** Forgets the app's account where it is one of `identityNumber` and is not in `accounts`,
+ *  the accounts that identity has at the app. */
+export const forgetMissingAppAccount = (
+  identityNumber: bigint,
+  accounts: AccountInfo[],
+): void =>
+  appAccountInternal.update((appAccount) =>
+    appAccount?.identityNumber === identityNumber &&
+    !accounts.some(
+      ({ account_number }) => account_number[0] === appAccount.accountNumber,
+    )
+      ? undefined
+      : appAccount,
+  );
+
+/** The account the app at `effectiveOrigin` is using, or `undefined` where it is not known,
+ *  is not one of the identity signed in, or no longer exists. */
+export const refreshAppAccount = async (
+  { identityNumber, actor }: Pick<Authenticated, "identityNumber" | "actor">,
+  effectiveOrigin: string,
+): Promise<AppAccount | undefined> => {
+  const isOfIdentity = (appAccount: AppAccount | undefined) =>
+    appAccount?.identityNumber === identityNumber;
+  if (!isOfIdentity(get(appAccountInternal))) {
+    return undefined;
+  }
+  const accounts = await actor
+    .get_accounts(identityNumber, effectiveOrigin)
+    .then(throwCanisterError);
+  forgetMissingAppAccount(identityNumber, accounts);
+  const appAccount = get(appAccountInternal);
+  return isOfIdentity(appAccount) ? appAccount : undefined;
 };
 
 let accountSelection: Promise<void> | undefined;
