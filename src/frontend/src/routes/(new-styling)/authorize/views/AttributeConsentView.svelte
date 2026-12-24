@@ -375,7 +375,6 @@
     onConsent({
       attributes: [],
       offeredAttributes: [],
-      isEmailPromptSkipped: true,
     });
   };
 
@@ -407,7 +406,6 @@
       offeredAttributes: groups.flatMap((group) =>
         group.options.flatMap((option) => option.originals),
       ),
-      isEmailPromptSkipped,
     });
   };
 

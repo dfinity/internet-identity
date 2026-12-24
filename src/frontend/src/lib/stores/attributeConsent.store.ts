@@ -38,10 +38,6 @@ export interface AttributeConsent {
    *  not. The user declined a requested key that has attributes here and none in
    *  `attributes`. */
   offeredAttributes: AvailableAttribute[];
-  /** Whether the user answered "Skip for now" to the prompt to verify an email address,
-   *  which the screen shows when the app asks for an unscoped `email` or `verified_email`
-   *  and the account has no address to offer for it. */
-  isEmailPromptSkipped: boolean;
 }
 
 interface AttributeConsentState {

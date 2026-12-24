@@ -1068,7 +1068,6 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
-              isEmailPromptSkipped: false,
             });
             return;
           }
@@ -1079,7 +1078,6 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
-              isEmailPromptSkipped: false,
             });
             return;
           }
@@ -1099,7 +1097,6 @@ export const handleIcrc3ConsentAttributes =
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
-              isEmailPromptSkipped: false,
             });
           } else {
             const outcome = await waitForStore(
@@ -1144,11 +1141,8 @@ export const handleIcrc3ConsentAttributes =
             // An email key with no row of its own counts as declined: the
             // screen offered adding an email, either as the verify prompt or
             // as "Add another email" on the email row.
-            const declinedEmailKeys = outcome.consent.isEmailPromptSkipped
-              ? requestedEmailKeys
-              : requestedEmailKeys.filter((key) => !offeredKeys.has(key));
             declinedAttributes = [
-              ...new Set([...declinedEmailKeys, ...offeredKeys]),
+              ...new Set([...requestedEmailKeys, ...offeredKeys]),
             ].filter((key) => !sharedKeys.has(key));
           }
 
