@@ -86,7 +86,8 @@
   // work, which throws "Authorization context is not available yet": the
   // dapp's authorize request cannot have arrived yet on a freshly resumed
   // channel. The early exits below (and a failure in `resumeOpenId`) set this
-  // back to `false`, which is what surfaces the regular fall-back UI.
+  // back to `false`, which surfaces the regular fall-back UI once that request
+  // has arrived.
   let openIdResumeProcessing = $state(data.flow === "openid-resume");
   // The redirect to Apple is waiting behind the native Sign in with Apple
   // sheet, which keeps this page on screen.
@@ -135,6 +136,11 @@
   // --- View selection ---
   const selectedIdentity = $derived($lastUsedIdentitiesStore.selected);
   const screen = $derived($authorizeScreenStore);
+  const isResumingOpenId = $derived(
+    data.flow === "openid-resume" &&
+      (openIdResumeProcessing ||
+        $authorizationStore?.effectiveOrigin === undefined),
+  );
   // Upgrading signs in as the upgraded identity, so it is offered only until the user has
   // authorized: a question asked after that is about the identity they authorized as.
   const isUpgradeOffered = $derived(
@@ -681,7 +687,7 @@
   {@render panelWrapper(notificationConsentContent)}
 {:else if screen.type === "notification-check"}
   {@render panelWrapper(notificationProbeContent)}
-{:else if screen.type === "redirect" || (data.flow === "openid-resume" && openIdResumeProcessing)}
+{:else if screen.type === "redirect" || isResumingOpenId}
   <RedirectAnimationView isHeld={screen.isHeld} />
   <!-- The sign-in screens. Which one is this page's own choice, and it stays while the
        screen is held. -->

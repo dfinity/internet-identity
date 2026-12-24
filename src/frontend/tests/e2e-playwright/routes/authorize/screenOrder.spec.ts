@@ -440,6 +440,7 @@ test.describe("1-click sign-ins", () => {
       expect((await scriptedApp.response("attributes")).result).toBeDefined();
       await authorizeScreens.expectShown(authPage, [
         ...connectingScreens,
+        "redirect",
         "sign-in methods",
         "account picker",
         "email prompt",

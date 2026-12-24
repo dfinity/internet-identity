@@ -130,7 +130,9 @@
     }
     switch ($authorizeScreenStore.type) {
       case "sign-in":
-        return isRegularFlow;
+        return (
+          isRegularFlow && $authorizationStore?.effectiveOrigin !== undefined
+        );
       case "attributes":
       case "notifications":
       case "notification-check":
