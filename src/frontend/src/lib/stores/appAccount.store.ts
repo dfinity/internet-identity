@@ -145,6 +145,15 @@ export const appAccountStore: Readable<AppAccount | undefined> = {
   subscribe: appAccountInternal.subscribe,
 };
 
+/** Makes `account` the one the app is using, where the app's account is of the same
+ *  identity: the user picked it instead. */
+export const pickAppAccount = (account: AppAccount): void =>
+  appAccountInternal.update((appAccount) =>
+    appAccount?.identityNumber === account.identityNumber
+      ? account
+      : appAccount,
+  );
+
 /** Forgets the app's account where it is one of `identityNumber` and is not in `accounts`,
  *  the accounts that identity has at the app. */
 export const forgetMissingAppAccount = (
