@@ -777,6 +777,39 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it.each([ONE_CLICK_OPENID, ONE_CLICK_SSO])(
+    "refuses details a silent $type sign-in doesn't approve, and still sends the sign-in the app asks for",
+    async (flow) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      for (const name of ["delegation", "consentAttributes"] as const) {
+        page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      }
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(2));
+      expect(page.responses).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "delegation",
+            result: expect.anything(),
+          }),
+          expect.objectContaining({
+            id: "consentAttributes",
+            error: {
+              code: INTERACTION_REQUIRED_ERROR_CODE,
+              message: "Interaction required",
+            },
+          }),
+        ]),
+      );
+      expect(questions).toEqual([]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
   it.each(oneClickDetails)(
     "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
     async ({ flow, name }) => {
