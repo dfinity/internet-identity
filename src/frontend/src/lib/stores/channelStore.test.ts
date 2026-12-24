@@ -31,6 +31,8 @@ vi.mock("$lib/stores/authentication.store", async () => {
 });
 
 const APP_ORIGIN = "https://app.example.com";
+/** Another origin of the app, which lists `APP_ORIGIN` as one that may use it. */
+const DERIVATION_ORIGIN = "https://rwlgt-iiaaa-aaaaa-aaaaa-cai.icp0.io";
 const ISSUER = "https://accounts.example.com";
 const SSO_DOMAIN = "example.org";
 const IDENTITY_NUMBER = BigInt(10_000);
@@ -204,7 +206,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   await loadFirst?.();
   const { channelErrorStore, channelStore } =
     await import("$lib/stores/channelStore");
-  const { authorizationStore } =
+  const { authorizationPromptStore, authorizationStore } =
     await import("$lib/stores/authorization.store");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
@@ -214,6 +216,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/notificationConsent.store");
   const { authenticationStore } =
     await import("$lib/stores/authentication.store");
+  const { waitForStore } = await import("$lib/utils/utils");
   const { default: featureFlags } = await import("$lib/state/featureFlags");
   featureFlags.PUSH_NOTIFICATIONS.set(true);
   const signedInStore = authenticationStore as unknown as Writable<unknown>;
@@ -254,6 +257,8 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   return {
     responses,
     errors,
+    /** Opens the window with a 1-click sign-in in its URL. */
+    askOneClick: () => authorizationPromptStore.set({ isOneClick: true }),
     /** The canister calls and the answers to the app, in the order they were made. */
     steps,
     send,
@@ -285,8 +290,16 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
         ),
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
+      // A 1-click sign-in reads its account for the origin that a request sets.
+      const accountNumberPromise =
+        flow.type === "regular"
+          ? Promise.resolve(undefined)
+          : waitForStore(
+              authorizationStore,
+              (context) => context?.effectiveOrigin,
+            ).then(() => undefined);
       authorizationStore.authorize(
-        Promise.resolve(undefined),
+        accountNumberPromise,
         "full-access",
         undefined,
         false,
@@ -619,6 +632,68 @@ describe("the order of an app's requests", () => {
     expect(page.steps.filter((step) => mint.includes(step))).toEqual(mint);
     expect(page.errors).toEqual([]);
   });
+
+  const oneClickDetails = [
+    { flow: ONE_CLICK_OPENID, name: "oneClickOpenIdAttributes" },
+    { flow: ONE_CLICK_SSO, name: "oneClickSsoAttributes" },
+    { flow: ONE_CLICK_OPENID, name: "consentAttributes" },
+    { flow: ONE_CLICK_SSO, name: "consentAttributes" },
+  ] as const;
+  it.each(oneClickDetails)(
+    "answers $name asked for alone after a $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askOneClick();
+      page.answerQuestions();
+      page.connect();
+      await page.continueToApp(flow);
+
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(requestOf(orderCase));
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each(oneClickDetails)(
+    "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
+    async ({ flow, name }) => {
+      let allowOrigin = () => {};
+      const fetchOrigins = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            allowOrigin = () =>
+              resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] }));
+          }),
+      );
+      vi.stubGlobal("fetch", fetchOrigins);
+      const page = await openPage();
+      page.askOneClick();
+      page.answerQuestions();
+      page.connect();
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(
+        requestOf({
+          ...orderCase,
+          params: {
+            ...orderCase.params,
+            icrc95DerivationOrigin: DERIVATION_ORIGIN,
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(fetchOrigins).toHaveBeenCalled());
+
+      await page.continueToApp(flow);
+      fetchOrigins.mockImplementation(() =>
+        Promise.resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+      );
+      allowOrigin();
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
 
   it("answers every request where a request handler is loaded before the channel", async () => {
     const page = await openPage(

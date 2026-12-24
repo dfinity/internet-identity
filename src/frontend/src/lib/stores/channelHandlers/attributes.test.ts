@@ -537,6 +537,7 @@ describe("the derivation origin of a consent request", () => {
       identityNumber: BigInt(10_000),
       actor,
     });
+    authorizationStore.setRequestOrigin("https://main.example");
     authorizationStore.setFlow({ type: "regular" });
     authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     const channel = { origin: "https://app.example", send: vi.fn() };
