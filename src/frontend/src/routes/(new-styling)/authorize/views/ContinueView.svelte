@@ -15,7 +15,6 @@
     authenticationV2Funnel,
   } from "$lib/utils/analytics/authenticationV2Funnel";
   import { appAccountStore } from "$lib/stores/appAccount.store";
-  import { isIdentitySwitchableStore } from "$lib/stores/signInQuestions.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -94,6 +93,8 @@
     /** The user is signed in and this view only stays up until the next screen is known,
      *  so it shows that it is working and takes no input. */
     isHeld?: boolean;
+    /** Whether the user can still choose which identity and account to use. */
+    isIdentitySwitchable: boolean;
   }
 
   const {
@@ -104,6 +105,7 @@
     header,
     continueLabel,
     isHeld = false,
+    isIdentitySwitchable,
   }: Props = $props();
 
   const id = $props.id();
@@ -220,9 +222,7 @@
       : undefined,
   );
   // Without a sign-in to choose an account for, only the app's account can answer.
-  const fixedAccount = $derived(
-    $isIdentitySwitchableStore ? undefined : appAccount,
-  );
+  const fixedAccount = $derived(isIdentitySwitchable ? undefined : appAccount);
 
   // The account picked in the list, or `null` until the user picks one, in
   // which case Continue signs in with the app's or else the remembered account
