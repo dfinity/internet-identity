@@ -923,6 +923,7 @@ describe("handleIcrc3ConsentAttributes", () => {
     async ({ handleRequest, flow, response }) => {
       const signInAs = async (
         identityNumber: bigint,
+        accountNumber: bigint,
         prepare: () => Promise<unknown>,
         shouldShareAsBefore: boolean,
       ) => {
@@ -947,7 +948,7 @@ describe("handleIcrc3ConsentAttributes", () => {
           actor,
         });
         authorizationStore.authorize(
-          Promise.resolve(undefined),
+          Promise.resolve(accountNumber),
           "full-access",
           undefined,
           shouldShareAsBefore,
@@ -961,6 +962,7 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
       const earlierSignIn = await signInAs(
         BigInt(10_000),
+        BigInt(7),
         () => signingResult,
         false,
       );
@@ -991,6 +993,7 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
       const latestSignIn = await signInAs(
         BigInt(10_001),
+        BigInt(8),
         () => Promise.resolve({ Ok: { message: bytes("latest") } }),
         true,
       );
@@ -1006,6 +1009,15 @@ describe("handleIcrc3ConsentAttributes", () => {
         id: 1,
         result: { data: btoa("latest"), signature: btoa("signature") },
       });
+      expect(
+        [earlierSignIn, latestSignIn].map(
+          ({ actor }) => actor.prepare_icrc3_attributes.mock.calls,
+        ),
+      ).toEqual(
+        [BigInt(7), BigInt(8)].map((accountNumber) => [
+          [expect.objectContaining({ account_number: [accountNumber] })],
+        ]),
+      );
     },
   );
 
