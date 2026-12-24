@@ -111,7 +111,9 @@ const findSignedInAccount = (
     : undefined;
 };
 
-/** The account `hint` names, unless it names none or several. */
+/** The account `hint` names, or `undefined` where it names none. An identity's primary
+ *  account gets a number once it has a name, and keeps its principal, so both of its
+ *  records can match: only the numbered one still names an account then. */
 const findHintedAccount = async (
   effectiveOrigin: string,
   hint: string | undefined,
@@ -119,16 +121,16 @@ const findHintedAccount = async (
   if (hint === undefined) {
     return undefined;
   }
-  const matchingAccounts = (await appAccountsForOrigin(effectiveOrigin)).filter(
-    ({ record }) => record.accountPrincipal === hint,
+  const hintedAccounts = (await appAccountsForOrigin(effectiveOrigin))
+    .filter(({ record }) => record.accountPrincipal === hint)
+    .map(({ identityNumber, accountNumber }) => ({
+      identityNumber,
+      accountNumber,
+    }));
+  return (
+    hintedAccounts.find(({ accountNumber }) => accountNumber !== undefined) ??
+    hintedAccounts.at(0)
   );
-  const [matchingAccount] = matchingAccounts;
-  return matchingAccounts.length === 1
-    ? {
-        identityNumber: matchingAccount.identityNumber,
-        accountNumber: matchingAccount.accountNumber,
-      }
-    : undefined;
 };
 
 const isKnownIdentity = (account: AppAccount | undefined): boolean =>
