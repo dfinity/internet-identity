@@ -165,6 +165,15 @@ export const authorizationContextStore: Readable<
 export const requestedMaxTimeToLiveStore: Readable<bigint | undefined> =
   derived(contextInternal, (context) => context?.maxTimeToLive);
 
+/** Whether the app picked the sign-in method (1-click OpenID or SSO), so the user signs in
+ *  without the Continue screen and the options on it. */
+export const isOneClickStore: Readable<boolean> = derived(
+  contextInternal,
+  (context) =>
+    context?.flow?.type === "1-click-openid" ||
+    context?.flow?.type === "1-click-sso",
+);
+
 /** Store that holds the authorization outcome once the user has authorized. */
 export const authorizedStore: Readable<Authorized | undefined> = {
   subscribe: authorizedInternal.subscribe,

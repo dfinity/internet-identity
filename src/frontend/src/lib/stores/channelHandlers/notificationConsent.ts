@@ -9,6 +9,7 @@ import {
   authorizationPromptStore,
   authorizationStore,
   authorizedStore,
+  isOneClickStore,
 } from "$lib/stores/authorization.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import {
@@ -340,6 +341,7 @@ const askUntilSettled = async (
     );
     if (
       !isAllowed &&
+      !get(isOneClickStore) &&
       notificationDeclinesStore.isDeclined(
         authenticated.identityNumber,
         effectiveOrigin,
@@ -408,10 +410,12 @@ const askUntilSettled = async (
     releaseScreen();
 
     if (outcome === "declined") {
-      notificationDeclinesStore.decline(
-        authenticated.identityNumber,
-        effectiveOrigin,
-      );
+      if (!get(isOneClickStore)) {
+        notificationDeclinesStore.decline(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
     } else {
       notificationDeclinesStore.forget(
         authenticated.identityNumber,
