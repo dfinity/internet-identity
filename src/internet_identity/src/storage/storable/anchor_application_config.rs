@@ -216,7 +216,8 @@ impl AnchorApplicationConfig {
         notifications.is_some()
     }
 
-    /// The config with every permission decision undone, and what followed from them.
+    /// The config without its permission decisions, what followed from them, and the
+    /// attribute choices of every account.
     pub fn forgotten(self) -> Self {
         let Self {
             default_account_number,
