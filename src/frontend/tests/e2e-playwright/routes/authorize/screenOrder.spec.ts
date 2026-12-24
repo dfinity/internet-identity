@@ -4,6 +4,7 @@ import { test } from "../../fixtures";
 import {
   declineNotificationsButton,
   skipEmailButton,
+  switchIdentityButton,
   type AuthorizeScreenName,
 } from "../../fixtures/authorizeScreens";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
@@ -12,6 +13,7 @@ import { armPushNotifications } from "../../fixtures/notifications";
 import {
   attributesRequest,
   notificationsRequest,
+  sessionSignInRequest,
   signInRequest,
   standardsRequest,
 } from "../../fixtures/scriptedApp";
@@ -130,6 +132,9 @@ test.describe("requests sent together", () => {
         signInWithIdentity,
       )(authPage);
       await skipEmailButton(authPage).click();
+      await expect(declineNotificationsButton(authPage)).toBeEnabled();
+      await scriptedApp.expectUnanswered("sign-in");
+      await scriptedApp.expectUnanswered("attributes");
       await declineNotificationsButton(authPage).click();
 
       expect((await scriptedApp.response("sign-in")).result).toBeDefined();
@@ -163,6 +168,8 @@ test.describe("requests sent later", () => {
     await scriptedApp.response("sign-in");
 
     await scriptedApp.send([attributesRequest(["email"])]);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
     await skipEmailButton(authPage).click();
     await scriptedApp.response("attributes");
     await authorizeScreens.expectShown(authPage, [
@@ -174,6 +181,8 @@ test.describe("requests sent later", () => {
     ]);
 
     await scriptedApp.send([notificationsRequest()]);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
     await declineNotificationsButton(authPage).click();
     await scriptedApp.response("notifications");
     await authorizeScreens.expectShown(authPage, [
@@ -238,8 +247,9 @@ test.describe("requests sent later", () => {
 
     const reading = await holdCanisterCalls("list_available_attributes");
     await scriptedApp.send([attributesRequest(["email"])]);
-    await reading.waitForCall();
     await declineNotificationsButton(authPage).click();
+    await scriptedApp.response("sign-in");
+    await reading.waitForCall();
     await authorizeScreens.expectHeld(authPage);
     reading.release();
     await skipEmailButton(authPage).click();
@@ -280,9 +290,11 @@ test.describe("requests sent later", () => {
     await authorizeScreens.expectHeld(authPage);
     await expect(addIdentity).toBeHidden();
     minting.release();
-    await scriptedApp.response("sign-in");
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await scriptedApp.expectUnanswered("sign-in");
     await declineNotificationsButton(authPage).click();
 
+    await scriptedApp.response("sign-in");
     await scriptedApp.response("notifications");
     await authorizeScreens.expectShown(authPage, [
       "sign-in methods",
@@ -290,6 +302,190 @@ test.describe("requests sent later", () => {
       "notifications",
       "redirect",
     ]);
+  });
+});
+
+test.describe("questions a sign-in waits for", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Test 1" }, { name: "Test 2" }],
+    },
+  });
+
+  test("signs in before a question that came after Continue, and offers no other identity on it", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+    await scriptedApp.send([notificationsRequest()]);
+
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await skipEmailButton(authPage).click();
+
+    const publicKey = await scriptedApp.signedInPublicKey();
+    await scriptedApp.response("attributes");
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await scriptedApp.expectUnanswered("notifications");
+    await declineNotificationsButton(authPage).click();
+    await scriptedApp.response("notifications");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "email prompt",
+      "notifications",
+      "redirect",
+    ]);
+
+    await authPage.close();
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
+  });
+
+  test("signs in as the identity switched to on the notifications question, with its own details", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await skipEmailButton(authPage).click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await skipEmailButton(authPage).click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("attributes");
+    await declineNotificationsButton(authPage).click();
+
+    const publicKey = await scriptedApp.signedInPublicKey();
+    await scriptedApp.response("attributes");
+    await scriptedApp.response("notifications");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "notifications",
+      "email prompt",
+      "notifications",
+      "redirect",
+    ]);
+
+    await authPage.close();
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
+  });
+
+  test("allows notifications for an identity switched to that is new to this browser", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open([
+      sessionSignInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    const allowButton = authPage.getByRole("button", {
+      name: "Allow",
+      exact: true,
+    });
+    await expect(allowButton).toBeEnabled();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await allowButton.click();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await authPage.close();
+
+    // Allowed for the identity switched to only.
+    const nextAuthPage = await scriptedApp.open([
+      sessionSignInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[1].identityNumber,
+      signInWithIdentity,
+    )(nextAuthPage);
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await nextAuthPage.close();
+
+    const otherAuthPage = await scriptedApp.open([
+      sessionSignInRequest(),
+      notificationsRequest(),
+    ]);
+    await signInWithIdentity(otherAuthPage, identities[0].identityNumber);
+    await expect(switchIdentityButton(otherAuthPage)).toContainText(
+      identities[0].name,
+    );
+    await otherAuthPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(otherAuthPage)).toBeEnabled();
+  });
+
+  test("does not sign in when the window is closed on a question", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+
+    await authPage.close();
+
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("notifications");
   });
 });
 
@@ -459,7 +655,7 @@ test.describe("1-click sign-ins", () => {
         exact: true,
       });
       await expect(continueButton).toBeEnabled();
-      await scriptedApp.response("shared");
+      await scriptedApp.expectUnanswered("shared");
 
       const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
       await continueButton.click();
@@ -473,6 +669,49 @@ test.describe("1-click sign-ins", () => {
       sharing.release();
 
       expect((await scriptedApp.response("asked")).result).toBeDefined();
+      expect((await scriptedApp.response("shared")).result).toBeDefined();
+    });
+
+    test(`signs a 1-click ${name} app in as the identity switched to on its question`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      identities,
+      signInWithIdentity,
+      scriptedApp,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [
+          signInRequest(),
+          attributesRequest([ownEmailKey(user.issuer.url)]),
+          notificationsRequest(),
+        ],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      await expect(declineNotificationsButton(authPage)).toBeEnabled();
+      await scriptedApp.expectUnanswered("sign-in");
+      await scriptedApp.expectUnanswered("attributes");
+
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await expect(switchIdentityButton(authPage)).toContainText(
+        identities[0].name,
+      );
+      await declineNotificationsButton(authPage).click();
+
+      const publicKey = await scriptedApp.signedInPublicKey();
+      expect(await scriptedApp.sharedDetails()).not.toContain(
+        user.claims.email,
+      );
+      await scriptedApp.response("notifications");
+      await authPage.close();
+      expect(publicKey).toBe(
+        await scriptedApp.publicKeyFor(
+          continueAs(identities[0].identityNumber, signInWithIdentity),
+        ),
+      );
     });
 
     test(`asks for details after a canceled 1-click ${name} sign-in`, async ({
@@ -993,38 +1232,45 @@ test.describe("details shared as before", () => {
   test("asks the identity switched to while the earlier one's details are read", async ({
     identities,
     signInWithIdentity,
-    addAuthenticatorForIdentity,
     scriptedApp,
     authorizeScreens,
     holdCanisterCalls,
   }) => {
     const authPage = await scriptedApp.open([
       signInRequest(),
-      notificationsRequest(),
+      attributesRequest(["email"]),
     ]);
-    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
     await authPage
       .getByRole("button", { name: "Continue", exact: true })
       .click();
-    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(skipEmailButton(authPage)).toBeEnabled();
 
     const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
-    await scriptedApp.send([attributesRequest(["email"])]);
+    await signInWithIdentity(authPage, identities[0].identityNumber);
     await sharing.waitForCall();
     await signInWithIdentity(authPage, identities[1].identityNumber);
-    await expect(declineNotificationsButton(authPage)).toBeEnabled();
-    await declineNotificationsButton(authPage).click();
-    await authorizeScreens.expectHeld(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
     sharing.release();
     await skipEmailButton(authPage).click();
 
     expect((await scriptedApp.response("attributes")).result).toBeDefined();
-    await scriptedApp.response("notifications");
+    const publicKey = await scriptedApp.signedInPublicKey();
     await authorizeScreens.expectShown(authPage, [
       "account picker",
-      "notifications",
+      "email prompt",
+      "attributes loading",
       "email prompt",
       "redirect",
     ]);
+    await authPage.close();
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
   });
 });
