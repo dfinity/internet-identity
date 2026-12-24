@@ -338,6 +338,7 @@
                   await authorizeDefault();
                 }}
                 onUseAnotherIdentity={() => {
+                  sessionStore.reset();
                   isIdentityPopoverOpen = false;
                   isAuthDialogOpen = true;
                 }}

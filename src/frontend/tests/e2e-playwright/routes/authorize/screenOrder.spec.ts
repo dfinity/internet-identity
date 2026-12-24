@@ -17,6 +17,7 @@ import {
   signInRequest,
   standardsRequest,
 } from "../../fixtures/scriptedApp";
+import { readSessionPublicKey } from "../../utils";
 import { continueAs } from "./app-sessions/helpers";
 
 /**
@@ -401,6 +402,48 @@ test.describe("questions a sign-in waits for", () => {
       "redirect",
     ]);
 
+    await authPage.close();
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
+  });
+
+  test("signs in an identity added on the question with a session key of its own", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    const earlierSessionKey = await readSessionPublicKey(authPage);
+
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    expect(await readSessionPublicKey(authPage)).not.toEqual(earlierSessionKey);
+    await declineNotificationsButton(authPage).click();
+
+    const publicKey = await scriptedApp.signedInPublicKey();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
     await authPage.close();
     expect(publicKey).toBe(
       await scriptedApp.publicKeyFor(

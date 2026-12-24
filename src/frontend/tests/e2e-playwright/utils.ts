@@ -432,6 +432,17 @@ export const clearStorage = async (page: Page): Promise<void> => {
   await page.evaluate(() => localStorage.clear());
 };
 
+/** The public key of the session that Internet Identity in `page` signs identities in
+ *  with. */
+export const readSessionPublicKey = (page: Page): Promise<unknown> =>
+  page.evaluate(() => {
+    const session = sessionStorage.getItem("ii-session");
+    if (session === null) {
+      throw new Error("Internet Identity has no session");
+    }
+    return JSON.parse(session).publicJwk;
+  });
+
 export const addPasskeyCurrentDevice = async (
   page: Page,
   dummyAuth: DummyAuthFn,
