@@ -891,7 +891,9 @@ test.describe("details shared as before", () => {
     scriptedApp,
     authorizeScreens,
     holdCanisterCalls,
+    context,
   }) => {
+    await context.clock.install();
     const signing = await holdCanisterCalls("get_icrc3_attributes");
     const authPage = await scriptedApp.open([
       signInRequest(),
@@ -906,13 +908,13 @@ test.describe("details shared as before", () => {
       "account picker",
       "redirect",
     ]);
-    await authPage.clock.install();
     signing.refuse();
-    // Signing is tried again for over half a minute before it counts as failed.
+    // Signing is tried again for over half a minute before it counts as failed. The steps
+    // stay well below the ten seconds without a heartbeat that close the connection.
     await expect
       .poll(
         async () => {
-          await authPage.clock.fastForward("00:08");
+          await context.clock.fastForward("00:01");
           return authPage
             .getByRole("heading", { name: "Attribute sharing failed" })
             .isVisible();

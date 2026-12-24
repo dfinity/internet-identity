@@ -211,15 +211,15 @@ export const reportPageError = (message: ConsoleMessage): void => {
  * @returns Lets the held calls through, and every later one.
  */
 export const holdUpdateCalls = async (page: Page): Promise<() => void> => {
-  let release = () => {};
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
+  let releaseUpdateCalls = () => {};
+  const updateCallsReleased = new Promise<void>((resolve) => {
+    releaseUpdateCalls = resolve;
   });
   await page.route("**/api/*/canister/*/call", async (route) => {
-    await released;
+    await updateCallsReleased;
     await route.continue();
   });
-  return release;
+  return releaseUpdateCalls;
 };
 
 /**
