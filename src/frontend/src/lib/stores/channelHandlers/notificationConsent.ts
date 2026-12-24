@@ -193,6 +193,7 @@ const answerConsent = async (
       derivationOrigin: params.icrc95DerivationOrigin,
     });
     if (validation.result === "invalid") {
+      notificationDeclinesStore.forgetAllowed(effectiveOrigin);
       onError("unverified-origin");
       return "answered";
     }
