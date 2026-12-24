@@ -156,13 +156,15 @@ const sessionActor = async (
 
 /** Drives one ceremony to the point where the session it created is either kept or
  *  discarded, which is the whole of what `resumable` decides. `firstLifetimeMs` is how
- *  long the first session created is valid for. */
+ *  long the first session created is valid for, and `isAnsweredByRedirect` whether the
+ *  app's request came over a redirect. */
 const runCeremony = async (
   resumable?: boolean,
   extraParams: Record<string, unknown> = {},
   whileRunning?: () => Promise<void>,
   authorized?: bigint,
   firstLifetimeMs = 60 * 60 * 1000,
+  isAnsweredByRedirect = false,
 ) => {
   const { authorizationPromptStore, authorizedStore } =
     await import("$lib/stores/authorization.store");
@@ -191,7 +193,7 @@ const runCeremony = async (
 
   const { channel, sent } = channelWith();
   const pending = handleSessionDelegationRequest(
-    channel,
+    { ...channel, isAnsweredByRedirect },
     vi.fn(),
   )({
     jsonrpc: "2.0",
@@ -1027,4 +1029,48 @@ describe("an identity switched while a question holds the sign-in", () => {
     expect(prepared[0].identity_number).toBe(BigInt(10_001));
     expect(prepared[0].account_number).toEqual([BigInt(7)]);
   });
+});
+
+describe("who a sign-in over a redirect was for", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { outcome: "sent", isKept: true },
+    { outcome: "not sent because its session can't be kept", isKept: false },
+  ])(
+    "is remembered where the sign-in is $outcome: $isKept",
+    async ({ isKept }) => {
+      sessionStorage.clear();
+      const putRecord = IDBObjectStore.prototype.put;
+      vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        value: unknown,
+        key?: IDBValidKey,
+      ) {
+        if (!isKept && this.name === "sessions") {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        return putRecord.call(this, value, key);
+      });
+
+      const { sent } = await runCeremony(
+        true,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+
+      expect(sent).toHaveLength(isKept ? 1 : 0);
+      const storedAccounts = JSON.parse(
+        sessionStorage.getItem("ii-signed-in-accounts") ?? "{}",
+      );
+      expect(storedAccounts[ORIGIN]?.identityNumber).toBe(
+        isKept ? "10000" : undefined,
+      );
+    },
+  );
 });

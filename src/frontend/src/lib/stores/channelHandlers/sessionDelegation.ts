@@ -307,8 +307,7 @@ export const handleSessionDelegationRequest =
           effectiveOrigin,
           params.maxTimeToLive,
         );
-        const session = await completeSignIn({
-          channel,
+        const { credentials: session, account } = await completeSignIn({
           signIn,
           origin: effectiveOrigin,
           mint: (authorizedIdentity) =>
@@ -339,6 +338,9 @@ export const handleSessionDelegationRequest =
           params.sessionPublicKey,
         );
         await session.keepSession();
+        if (channel.isAnsweredByRedirect) {
+          rememberSignedInAccount(effectiveOrigin, account);
+        }
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,
