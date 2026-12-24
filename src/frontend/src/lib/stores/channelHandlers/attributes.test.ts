@@ -952,7 +952,7 @@ describe("handleIcrc3ConsentAttributes", () => {
         },
       });
     };
-    const authorize = (shouldShareAsBefore: boolean) =>
+    const authorizeIdentity = (shouldShareAsBefore: boolean) =>
       authorizationStore.authorize(
         Promise.resolve(undefined),
         "full-access",
@@ -991,11 +991,11 @@ describe("handleIcrc3ConsentAttributes", () => {
             }),
           );
         signInAs(BigInt(10_000));
-        authorize(true);
+        authorizeIdentity(true);
         authorizationStore.setFlow(flow);
         const channel = { origin: "https://app.example", send: vi.fn() };
         const onError = vi.fn();
-        const handled = handleRequest(
+        const handledRequest = handleRequest(
           channel as unknown as Channel,
           onError,
         )({
@@ -1012,9 +1012,9 @@ describe("handleIcrc3ConsentAttributes", () => {
         );
 
         signInAs(BigInt(10_001));
-        authorize(true);
+        authorizeIdentity(true);
         failOriginCheck();
-        await handled;
+        await handledRequest;
 
         expect(onError).not.toHaveBeenCalled();
         expect(channel.send).toHaveBeenCalledExactlyOnceWith({
@@ -1028,11 +1028,13 @@ describe("handleIcrc3ConsentAttributes", () => {
     it("shows a second question as loading until the new identity is authorized", async () => {
       authorizationStore.setFlow({ type: "regular" });
       signInAs(BigInt(10_000));
-      authorize(false);
+      authorizeIdentity(false);
       const signIn = receiveSignIn();
       const channel = { origin: "https://app.example", send: vi.fn() };
       const onError = vi.fn();
-      const handled = [1, 2].map((id) => requestEmail(channel, onError, id));
+      const handledRequests = [1, 2].map((id) =>
+        requestEmail(channel, onError, id),
+      );
       const waitForQuestion = () =>
         vi.waitFor(() => expect(get(attributeConsentResolvedStore)).toBe(true));
       await waitForQuestion();
@@ -1051,11 +1053,11 @@ describe("handleIcrc3ConsentAttributes", () => {
       const isResolvedBeforeAuthorizing = get(attributeConsentResolvedStore);
       const contextBeforeAuthorizing = get(attributeConsentStore);
 
-      authorize(true);
+      authorizeIdentity(true);
       const { authorized } = await waitForStore(authorizedIdentityStore);
       await signIn.waitForSettledAnswers(authorized);
       signIn.markSent();
-      await Promise.all(handled);
+      await Promise.all(handledRequests);
 
       expect(isResolvedBeforeAuthorizing).toBe(false);
       expect(contextBeforeAuthorizing).toBeDefined();
