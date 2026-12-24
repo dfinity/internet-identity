@@ -307,7 +307,7 @@ test.describe("an identity with a name but no email address", () => {
   ]) {
     test(`goes from the email prompt straight to the name when asked for ${requests}`, async ({
       openIdUsers,
-      signInWithOpenIdPopup,
+      signUpWithOpenIdPopup,
       attributeConsentView,
       scriptedApp,
       authorizeScreens,
@@ -318,15 +318,11 @@ test.describe("an identity with a name but no email address", () => {
         attributesRequest(["email", "name"]),
         ...(isAskedForNotifications ? [notificationsRequest()] : []),
       ]);
-      await signInWithOpenIdPopup(
+      await signUpWithOpenIdPopup(
         authPage,
         () => authPage.getByRole("button", { name: user.issuer.name }).click(),
         user.id,
       );
-      await authPage
-        .getByRole("dialog")
-        .getByRole("button", { name: "Sign up", exact: true })
-        .click();
       await authPage
         .getByRole("button", { name: "Continue", exact: true })
         .click();
@@ -539,7 +535,7 @@ test.describe("1-click sign-ins", () => {
   test("continues on the regular screens after a failed 1-click sign-in", async ({
     openIdUsers,
     signInWithOpenId,
-    signInWithOpenIdPopup,
+    signUpWithOpenIdPopup,
     attributeConsentView,
     scriptedApp,
     authorizeScreens,
@@ -563,15 +559,11 @@ test.describe("1-click sign-ins", () => {
     signingIn.passLaterCalls();
 
     await authPage.context().clearCookies();
-    await signInWithOpenIdPopup(
+    await signUpWithOpenIdPopup(
       authPage,
       () => providerButton.click(),
       user.id,
     );
-    await authPage
-      .getByRole("dialog")
-      .getByRole("button", { name: "Sign up", exact: true })
-      .click();
     await authPage
       .getByRole("button", { name: "Continue", exact: true })
       .click();
