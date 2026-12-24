@@ -674,7 +674,7 @@ impl Anchor {
         account_principal: Principal,
         shared_values: BTreeMap<String, String>,
         declined_attributes: &[AttributeKey],
-        now: Timestamp,
+        now_ns: Timestamp,
     ) -> Result<(), PrepareIcrc3AttributeError> {
         let recording_result = attribute_decisions::record_attribute_decisions(
             self.anchor_number(),
@@ -682,7 +682,7 @@ impl Anchor {
             account_principal,
             shared_values,
             declined_attributes,
-            now,
+            now_ns,
         );
         if let Err(err) = recording_result {
             ic_cdk::println!(

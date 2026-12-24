@@ -3726,13 +3726,13 @@ impl<M: Memory + Clone> Storage<M> {
         origin: &FrontendHostname,
         account_principal: Principal,
         decisions: BTreeMap<String, AttributeDecision>,
-        now: Timestamp,
+        now_ns: Timestamp,
     ) -> Result<(), StorageError> {
         let mut config = self
             .read_anchor_application_config(anchor_number, origin)
             .unwrap_or_default();
         config.set_attribute_decisions(account_principal, decisions);
-        self.write_anchor_application_config(anchor_number, origin, config, now)?;
+        self.write_anchor_application_config(anchor_number, origin, config, now_ns)?;
 
         self.evict_attribute_decisions(anchor_number, account_principal);
         Ok(())

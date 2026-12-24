@@ -57,7 +57,7 @@ pub fn check_declined_attributes(
 
 /// Remembers, for the account of `anchor_number` whose principal is `account_principal` at
 /// `origin`, the values in `shared_values` (by the key as the app asked for it) as shared
-/// and the keys in `declined_attributes` as declined, at `now`. A key both shared and
+/// and the keys in `declined_attributes` as declined, at `now_ns`. A key both shared and
 /// declined is remembered as shared. Choices for other keys stay.
 pub fn record_attribute_decisions(
     anchor_number: AnchorNumber,
@@ -65,7 +65,7 @@ pub fn record_attribute_decisions(
     account_principal: Principal,
     shared_values: BTreeMap<String, String>,
     declined_attributes: &[AttributeKey],
-    now: Timestamp,
+    now_ns: Timestamp,
 ) -> Result<(), StorageError> {
     if shared_values.is_empty() && declined_attributes.is_empty() {
         return Ok(());
@@ -84,7 +84,7 @@ pub fn record_attribute_decisions(
                 key.clone(),
                 AttributeDecision {
                     choice,
-                    decided_at_ns: now,
+                    decided_at_ns: now_ns,
                 },
             );
         }
@@ -97,12 +97,18 @@ pub fn record_attribute_decisions(
                 key,
                 AttributeDecision {
                     choice: AttributeChoice::Declined,
-                    decided_at_ns: now,
+                    decided_at_ns: now_ns,
                 },
             );
         }
 
-        storage.write_attribute_decisions(anchor_number, origin, account_principal, decisions, now)
+        storage.write_attribute_decisions(
+            anchor_number,
+            origin,
+            account_principal,
+            decisions,
+            now_ns,
+        )
     })
 }
 
