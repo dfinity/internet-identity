@@ -3304,8 +3304,10 @@ impl<M: Memory + Clone> Storage<M> {
             .collect()
     }
 
-    /// Forgets the apps at `origins`: undoes every permission decision for them, drops what
-    /// they queued for the identity's browsers and signs out every session at them.
+    /// Forgets the apps at `origins`: undoes every permission decision for them, deletes the
+    /// remembered attribute choices of all accounts at them, drops what they queued for the
+    /// identity's browsers and signs out every session at them. Later consent screens start
+    /// without remembered choices.
     ///
     /// One write for all of them, so forgetting several never stops part way. Accounts and
     /// the default account stay, so signing in again lands where it did before. An origin

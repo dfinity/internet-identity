@@ -2957,10 +2957,11 @@ service : (opt InternetIdentityInit) -> {
     // Every app the identity decided a permission for, so the user can change or forget
     // what they decided. Authorized by the identity's own access methods.
     list_applications : (ListApplicationsRequest) -> (variant { Ok : vec ApplicationInfo; Err : ListApplicationsError }) query;
-    // Undoes every permission decision for the apps, drops what they queued for the
-    // identity's browsers and signs out every session at them, as one write. Accounts and
-    // the default account stay. An origin the identity holds nothing at is already
-    // forgotten.
+    // Undoes every permission decision for the apps, deletes the remembered attribute
+    // choices of all accounts at them, drops what they queued for the identity's browsers
+    // and signs out every session at them, as one write. Later consent screens start
+    // without remembered choices. Accounts and the default account stay. An origin the
+    // identity holds nothing at is already forgotten.
     forget_applications : (ForgetApplicationsRequest) -> (variant { Ok; Err : ForgetApplicationsError });
 
     create_account : (

@@ -52,8 +52,8 @@ export const appNameStore = (origin: string): Readable<string> =>
 /** {@link appNameStore} as it reads now. */
 export const appName = (origin: string): string => get(appNameStore(origin));
 
-/** Undoes every permission the identity decided for the apps and signs it out of them,
- *  in one call. */
+/** Undoes every permission the identity decided for the apps, deletes the attribute
+ *  choices remembered for them and signs it out of them, in one call. */
 export const forgetApps = ({
   identityNumber,
   origins,

@@ -3677,10 +3677,11 @@ export interface _SERVICE {
    */
   'fetch_entries' : ActorMethod<[], Array<BufferedArchiveEntry>>,
   /**
-   * Undoes every permission decision for the apps, drops what they queued for the
-   * identity's browsers and signs out every session at them, as one write. Accounts and
-   * the default account stay. An origin the identity holds nothing at is already
-   * forgotten.
+   * Undoes every permission decision for the apps, deletes the remembered attribute
+   * choices of all accounts at them, drops what they queued for the identity's browsers
+   * and signs out every session at them, as one write. Later consent screens start
+   * without remembered choices. Accounts and the default account stay. An origin the
+   * identity holds nothing at is already forgotten.
    */
   'forget_applications' : ActorMethod<
     [ForgetApplicationsRequest],
