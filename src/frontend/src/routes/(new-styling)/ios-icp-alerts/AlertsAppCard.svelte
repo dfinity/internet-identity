@@ -11,16 +11,24 @@
     app: AlertsApp;
     /** Another app in the list goes by the same name, so this one shows its hostname. */
     isNameShared: boolean;
+    /** The identity the switch is for, where the list shows several. */
+    identityLabel?: string;
     onSwitch: (isMuted: boolean) => Promise<void>;
   }
 
-  const { app, isNameShared, onSwitch }: Props = $props();
+  const { app, isNameShared, identityLabel, onSwitch }: Props = $props();
 
   const metadataStore = $derived(getAppMetadataStore(app.origin));
   const hostname = $derived(originLabel(appUrl(app.origin)));
   const name = $derived($metadataStore.name ?? hostname);
   const isOff = $derived(app.isMuted || app.delivery === "own-app-off");
   const isDuplicate = $derived(app.maybeNotifiesTwice && !app.isMuted);
+
+  const switchLabel = $derived(
+    [name, isNameShared ? hostname : undefined, identityLabel]
+      .filter((part) => part !== undefined)
+      .join(", "),
+  );
 
   let isSwitching = $state(false);
 
@@ -81,7 +89,7 @@
       checked={!app.isMuted}
       disabled={isSwitching}
       onchange={() => void handleSwitch()}
-      aria-label={isNameShared ? `${name}, ${hostname}` : name}
+      aria-label={switchLabel}
     />
   {/if}
 </div>

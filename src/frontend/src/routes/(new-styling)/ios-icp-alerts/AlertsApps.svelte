@@ -112,11 +112,11 @@
         {@const identityName =
           identity.name ?? identity.identityNumber.toString()}
         {@const distinction = distinctionOf(identity)}
-        <section
-          aria-label={distinction === undefined
+        {@const identityLabel =
+          distinction === undefined
             ? identityName
             : `${identityName}, ${distinction}`}
-        >
+        <section aria-label={identityLabel}>
           {#if identities.length > 1}
             <h2
               class="text-text-primary mb-3 flex items-center gap-2.5 px-1.5 text-[15px]/5 font-semibold"
@@ -138,6 +138,9 @@
                 <AlertsAppCard
                   {app}
                   isNameShared={$sharedNameOrigins.has(app.origin)}
+                  identityLabel={identities.length > 1
+                    ? identityLabel
+                    : undefined}
                   onSwitch={(isMuted) =>
                     onSwitch(identity.identityNumber, app.origin, isMuted)}
                 />
