@@ -99,6 +99,18 @@ type RequestHandler = (
   onError: (error: ChannelError) => void,
 ) => (request: JsonRequest) => void | Promise<void>;
 
+/** Makes `handleQuestion` keep every sign-in back once it fails. An invalid request is
+ *  answered with an error, and so keeps none back. */
+const holdingSignIns =
+  (handleQuestion: RequestHandler): RequestHandler =>
+  (channel, onError) =>
+    handleQuestion(channel, (error) => {
+      if (error !== "invalid-request") {
+        holdSignIns();
+      }
+      onError(error);
+    });
+
 /** Every request handler, in the order they listen in. Requests that arrived before
  *  them reach the first handler, then the next, so handlers and not the app decide the
  *  order those are taken in. */
@@ -107,11 +119,11 @@ export const channelRequestHandlers = {
   permissions: handlePermissions,
   delegation: handleDelegationRequest,
   sessionDelegation: handleSessionDelegationRequest,
-  notificationConsent: handleNotificationConsentRequest,
+  notificationConsent: holdingSignIns(handleNotificationConsentRequest),
   legacyAttributes: handleLegacyAttributes,
-  oneClickOpenIdAttributes: handleIcrc3OneClickOpenIdAttributes,
-  oneClickSsoAttributes: handleIcrc3OneClickSsoAttributes,
-  consentAttributes: handleIcrc3ConsentAttributes,
+  oneClickOpenIdAttributes: holdingSignIns(handleIcrc3OneClickOpenIdAttributes),
+  oneClickSsoAttributes: holdingSignIns(handleIcrc3OneClickSsoAttributes),
+  consentAttributes: holdingSignIns(handleIcrc3ConsentAttributes),
 } satisfies Record<string, RequestHandler>;
 
 // ---------------------------------------------------------------------------
@@ -137,13 +149,7 @@ export const channelStore: ChannelStore = {
       );
       channelInternalStore.set(channel);
 
-      const onError = (error: ChannelError) => {
-        // An invalid request is answered with an error, and so not waited for.
-        if (error !== "invalid-request") {
-          holdSignIns();
-        }
-        channelErrorStore.set(error);
-      };
+      const onError = (error: ChannelError) => channelErrorStore.set(error);
 
       for (const makeListener of Object.values(channelRequestHandlers)) {
         const handleRequest = makeListener(channel, onError);

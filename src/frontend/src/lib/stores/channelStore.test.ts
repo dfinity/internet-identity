@@ -571,6 +571,23 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it("sends the sign-in where a legacy request for details fails", async () => {
+    const page = await openPage();
+    page.connect();
+    page.send(requestOf({ name: "delegation", ...ORDER_CASES.delegation }));
+    page.send(
+      requestOf({ name: "legacyAttributes", ...ORDER_CASES.legacyAttributes }),
+    );
+
+    await page.continueToApp(ONE_CLICK_OPENID, "prepare_attributes");
+
+    await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+    expect(page.responses).toEqual([
+      expect.objectContaining({ id: "delegation", result: expect.anything() }),
+    ]);
+    expect(page.errors).toEqual(["attributes-failed"]);
+  });
+
   it.each([
     {
       failure: "the details can't be read",
