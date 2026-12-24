@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 // Mocked before the unit is imported: the device registration reaches for a browser,
 // and what is under test is which steps run and in what order.
 vi.mock("./subscribeDevice", () => ({
@@ -354,10 +354,31 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
   });
 
+  it("only records the consent for a dapp the app doesn't list yet", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    vi.mocked(isAppSwitchedOff).mockResolvedValue(undefined);
+    const { actor, grant } = actorAnswering(ok);
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(switchAppOn).not.toHaveBeenCalled();
+  });
+
   it("leaves the dapp's switch alone where its own Home Screen app may notify instead", async () => {
     appStatus.mockResolvedValue(appInfo(false));
     prove.mockResolvedValue(true);
-    vi.mocked(isAppSwitchedOff).mockResolvedValue(false);
+    vi.mocked(isAppSwitchedOff)
+      .mockRejectedValueOnce(new Error("not on yet"))
+      .mockResolvedValue(false);
     const { actor } = actorAnswering();
 
     await expect(
@@ -383,7 +404,11 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     vi.mocked(isAppSwitchedOff).mockRejectedValue(new Error("offline"));
     const { actor, grant } = actorAnswering(ok);
 
-    await expect(
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const rejection = expect(
       turnOnNotifications({
         identityNumber: IDENTITY,
         origin: ORIGIN,
@@ -392,6 +417,8 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
         consented: false,
       }),
     ).rejects.toThrow("offline");
+    await vi.runAllTimersAsync();
+    await rejection;
 
     expect(switchAppOn).not.toHaveBeenCalled();
     expect(grant).not.toHaveBeenCalled();

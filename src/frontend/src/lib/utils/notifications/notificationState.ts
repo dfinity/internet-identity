@@ -177,8 +177,8 @@ const unreadBrowserState: BrowserDeviceState = {
 
 /** {@link asAppState} for the app at `origin`, which the user may have switched off in an
  *  app that otherwise delivers. Only an app that holds consent can be switched off. Where
- *  that can't be read it counts as switched off, so the user is asked rather than the app
- *  told that it notifies. */
+ *  it isn't listed or that can't be read it counts as switched off, so the user is asked
+ *  rather than the app told that it notifies. */
 const readAppState = async (
   identityNumber: bigint,
   origin: string,
@@ -192,10 +192,10 @@ const readAppState = async (
   const isSwitchedOff = await isAppSwitchedOff(identityNumber, origin).catch(
     (error: unknown) => {
       console.error(error);
-      return true;
+      return undefined;
     },
   );
-  return { ...state, enabled: !isSwitchedOff };
+  return { ...state, enabled: isSwitchedOff === false };
 };
 
 export type OptInScreen = "enable" | "skip";

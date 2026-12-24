@@ -1,24 +1,21 @@
-import { describe, expect, it } from "vitest";
-import type { AlertsApp, AlertsIdentity } from "./alertsApps";
-import { isSwitchedOffIn } from "./appSwitch";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("./browserActor", () => ({ browserKeyActor: vi.fn() }));
+import type { ActorSubclass } from "@icp-sdk/core/agent";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
+import type { AlertsApp } from "./alertsApps";
+import { isAppSwitchedOff, isSwitchedOffIn } from "./appSwitch";
+import { browserKeyActor } from "./browserActor";
 
 const ORIGIN = "https://app.example";
 
-const listing = (app: Partial<AlertsApp>): AlertsIdentity[] => [
+const listing = (app: Partial<AlertsApp>): AlertsApp[] => [
   {
-    identityNumber: BigInt(10_000),
-    name: undefined,
-    createdAtMillis: undefined,
-    apps: [
-      {
-        origin: ORIGIN,
-        lastNotifiedMillis: undefined,
-        isMuted: true,
-        delivery: "icp-alerts",
-        maybeNotifiesTwice: false,
-        ...app,
-      },
-    ],
+    origin: ORIGIN,
+    lastNotifiedMillis: undefined,
+    isMuted: true,
+    delivery: "icp-alerts",
+    maybeNotifiesTwice: false,
+    ...app,
   },
 ];
 
@@ -55,13 +52,26 @@ describe("isSwitchedOffIn", () => {
     ).toBe(false);
   });
 
-  it("is true for an app that is not listed", () => {
+  it("is undefined for an app that is not listed", () => {
     expect(
       isSwitchedOffIn(
         listing({ origin: "https://other.example", isMuted: false }),
         ORIGIN,
       ),
-    ).toBe(true);
-    expect(isSwitchedOffIn([], ORIGIN)).toBe(true);
+    ).toBeUndefined();
+    expect(isSwitchedOffIn([], ORIGIN)).toBeUndefined();
+  });
+});
+
+describe("isAppSwitchedOff", () => {
+  it("rejects where ICP Alerts is off for the identity", async () => {
+    vi.mocked(browserKeyActor).mockResolvedValue({
+      list_notification_app_applications: () =>
+        Promise.resolve({ Err: { NoNotificationApp: null } }),
+    } as unknown as ActorSubclass<_SERVICE>);
+
+    await expect(
+      isAppSwitchedOff(BigInt(10_000), ORIGIN),
+    ).rejects.toMatchObject({ type: "NoNotificationApp" });
   });
 });

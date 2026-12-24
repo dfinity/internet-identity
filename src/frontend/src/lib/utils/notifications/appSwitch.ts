@@ -3,26 +3,24 @@
 
 import { describeBrowser } from "$lib/utils/describeBrowser";
 import { throwCanisterError } from "$lib/utils/utils";
-import { readAlertsApps, type AlertsIdentity } from "./alertsApps";
+import { identityFrom, type AlertsApp } from "./alertsApps";
 import { browserKeyActor } from "./browserActor";
 
 /**
- * Whether ICP Alerts does not notify for the app at `origin`, going by `identities`, with
- * nothing else that may be notifying for it on this phone: the user switched it off, or it
- * is not listed at all.
+ * Whether the user switched the app at `origin` off, going by `apps`, the ones ICP Alerts
+ * lists for an identity on this phone, with nothing else that may be notifying for it here.
+ * `undefined` where it is not listed: it isn't allowed, or was only just.
  *
- * An app whose own Home Screen app notifies here, or may, is not one: switching it off is
- * how the user stops getting its notifications twice.
+ * `false` too where the app's own Home Screen app notifies here, or may: switching it off
+ * is how the user stops getting its notifications twice.
  */
 export const isSwitchedOffIn = (
-  identities: AlertsIdentity[],
+  apps: AlertsApp[],
   origin: string,
-): boolean => {
-  const app = identities
-    .flatMap(({ apps }) => apps)
-    .find((listedApp) => listedApp.origin === origin);
+): boolean | undefined => {
+  const app = apps.find((listedApp) => listedApp.origin === origin);
   if (app === undefined) {
-    return true;
+    return undefined;
   }
   switch (app.delivery) {
     case "icp-alerts":
@@ -35,17 +33,20 @@ export const isSwitchedOffIn = (
 };
 
 /** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. Rejects where the list
- *  can't be read. */
+ *  can't be read, also where ICP Alerts is off for the identity `identityNumber`. */
 export const isAppSwitchedOff = async (
   identityNumber: bigint,
   origin: string,
-): Promise<boolean> => {
+): Promise<boolean | undefined> => {
   const [actor, thisDevice] = await Promise.all([
     browserKeyActor(identityNumber),
     describeBrowser(),
   ]);
-  const identities = await readAlertsApps(actor, [identityNumber], thisDevice);
-  return isSwitchedOffIn(identities, origin);
+  const applications = await actor
+    .list_notification_app_applications({ anchor_number: identityNumber })
+    .then(throwCanisterError);
+  const { apps } = identityFrom(identityNumber, applications, thisDevice);
+  return isSwitchedOffIn(apps, origin);
 };
 
 /** Switches the app at `origin` on in ICP Alerts on this phone, which changes nothing for
