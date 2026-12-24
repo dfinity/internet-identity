@@ -287,6 +287,9 @@ const askUntilReleased = async ({
     }
     releaseScreen();
 
+    if ((await question.waitForSignIn(authorized)) === "switched") {
+      continue;
+    }
     // What the app is told is both halves: the consent this identity holds, and a
     // browser that delivers.
     const readGrantedState = () =>
