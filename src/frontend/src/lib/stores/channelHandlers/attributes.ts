@@ -433,7 +433,6 @@ const resolveConsentPipeline = async (params: {
 
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
-    const accountNumber = await accountNumberPromise;
 
     // TODO: pass `[requestedKeys]` once the canister silently drops unknown
     // keys. Today it errors on anything it doesn't recognise, which would
@@ -441,15 +440,17 @@ const resolveConsentPipeline = async (params: {
     // now we ask for everything available on the anchor and filter below.
     const availablePromise: Promise<ListAvailableAttributesResponse> =
       requestedKeys.length > 0
-        ? authenticated.actor
-            .list_available_attributes({
-              identity_number: authenticated.identityNumber,
-              attributes: [],
-              include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
-              origin: [origin],
-              account_number:
-                accountNumber !== undefined ? [accountNumber] : [],
-            })
+        ? accountNumberPromise
+            .then((accountNumber) =>
+              authenticated.actor.list_available_attributes({
+                identity_number: authenticated.identityNumber,
+                attributes: [],
+                include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+                origin: [origin],
+                account_number:
+                  accountNumber !== undefined ? [accountNumber] : [],
+              }),
+            )
             .then(throwCanisterError)
         : Promise.resolve([]);
     const identityInfoPromise = authenticated.actor

@@ -1,12 +1,21 @@
 import {
   discoverSsoNames,
+  handleIcrc3ConsentAttributes,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
 import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import { authenticationStore } from "$lib/stores/authentication.store";
+import { authorizationStore } from "$lib/stores/authorization.store";
+import type { Channel } from "$lib/utils/transport/utils";
+import type { Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
+vi.mock("$lib/stores/authentication.store", async () => {
+  const { writable } = await import("svelte/store");
+  return { authenticationStore: writable<unknown>(undefined) };
+});
 
 const GOOGLE_ISSUER = "https://accounts.google.com";
 const APPLE_ISSUER = "https://appleid.apple.com";
@@ -538,5 +547,45 @@ describe("discoverSsoNames", () => {
     await expect(
       discoverSsoNames([group("sso:acme.example:email")]),
     ).resolves.toEqual({});
+  });
+});
+
+describe("handleIcrc3ConsentAttributes", () => {
+  it("reads the identity info while the account is still being looked up", async () => {
+    const actor = {
+      identity_info: vi.fn(() => new Promise(() => {})),
+      list_available_attributes: vi.fn(() => new Promise(() => {})),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      actor,
+    });
+    let failAccountLookup: (error: Error) => void = () => {};
+    const accountNumberPromise = new Promise<bigint | undefined>(
+      (_, reject) => (failAccountLookup = reject),
+    );
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(accountNumberPromise, "full-access");
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+
+    const handled = handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+
+    await vi.waitFor(() =>
+      expect(actor.identity_info).toHaveBeenCalledWith(BigInt(10_000)),
+    );
+    expect(actor.list_available_attributes).not.toHaveBeenCalled();
+
+    failAccountLookup(new Error("no account"));
+    await handled;
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
   });
 });
