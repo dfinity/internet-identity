@@ -15,13 +15,17 @@ import { z } from "zod";
 import { storeSessionStorageKey } from "$lib/constants/store.constants";
 import { appAccountsForOrigin } from "$lib/stores/app-session.store";
 import type { AccountInfo } from "$lib/generated/internet_identity_types";
-import type { Authenticated } from "$lib/stores/authentication.store";
 import {
+  type Authenticated,
+  authenticationStore,
+} from "$lib/stores/authentication.store";
+import {
+  type AuthorizationFlow,
   authorizationPromptStore,
   authorizationStore,
 } from "$lib/stores/authorization.store";
 import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
-import { throwCanisterError } from "$lib/utils/utils";
+import { throwCanisterError, waitForStore } from "$lib/utils/utils";
 
 /** An account of an identity at an app. */
 export interface AppAccount {
@@ -234,6 +238,20 @@ export const refreshAppAccount = async (
     .then(throwCanisterError);
   await updateAppAccount({ identityNumber, accounts, effectiveOrigin });
   return findAccount();
+};
+
+/** Authorizes the identity a 1-click sign-in signed in, with the account the app is
+ *  using where that is one of this identity. */
+export const authorizeOneClick = (flow: AuthorizationFlow): void => {
+  const accountNumberPromise = Promise.all([
+    waitForStore(authenticationStore),
+    waitForStore(authorizationStore, (context) => context?.effectiveOrigin),
+  ])
+    .then(([authenticated, origin]) => refreshAppAccount(authenticated, origin))
+    .then((account) => account?.accountNumber);
+  authorizationStore.setFlow(flow);
+  // 1-click flow: no access-level toggle, always full access.
+  authorizationStore.authorize(accountNumberPromise, "full-access");
 };
 
 /** Selects the identity of the app's account for the regular sign-in screens, or forgets
