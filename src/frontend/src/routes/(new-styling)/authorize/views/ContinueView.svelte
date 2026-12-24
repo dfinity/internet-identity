@@ -402,15 +402,15 @@
         );
       }
       if (fixedAccount === undefined) {
+        // The accounts listed are those of the identity that signed in, which the
+        // provider's account picker can make another one than the selected identity.
+        const { identityNumber } = $authenticationStore!;
         lastUsedIdentitiesStore.setAuthorizeOptions(
-          selectedIdentityNumber,
+          identityNumber,
           effectiveOrigin,
           { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
         );
-        pickAppAccount({
-          identityNumber: selectedIdentityNumber,
-          accountNumber,
-        });
+        pickAppAccount({ identityNumber, accountNumber });
       }
       onAuthorize(
         Promise.resolve(accountNumber),
