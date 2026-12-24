@@ -20,6 +20,7 @@
     pickAppAccount,
     refreshAppAccount,
   } from "$lib/stores/appAccount.store";
+  import { rememberPrimaryAccountNumber } from "$lib/stores/app-session.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -621,6 +622,7 @@
         const isAppAccount =
           appAccount !== undefined &&
           isEditAccountDialogVisibleForNumber === appAccount.accountNumber;
+        const [previousAccountNumber] = accounts[index].account_number;
         accounts[index] = await authenticated.actor
           .update_account(
             authenticated.identityNumber,
@@ -634,10 +636,21 @@
           defaultAccountNumber = accounts[index].account_number[0];
         }
         // The primary account gets a number with its first name.
+        const [accountNumber] = accounts[index].account_number;
         if (isAppAccount) {
           pickAppAccount({
-            identityNumber: selectedIdentityNumber,
-            accountNumber: accounts[index].account_number[0],
+            identityNumber: authenticated.identityNumber,
+            accountNumber,
+          });
+        }
+        if (
+          previousAccountNumber === undefined &&
+          accountNumber !== undefined
+        ) {
+          await rememberPrimaryAccountNumber({
+            identityNumber: authenticated.identityNumber,
+            accountNumber,
+            origin: effectiveOrigin,
           });
         }
       }

@@ -38,7 +38,7 @@ const loadPage = async () => {
   // is in scope here.
   const signedInStore = authenticationStore as unknown as Writable<unknown>;
   signedInStore.set(undefined);
-  const { purgeAppSessions, rememberAppAccount } =
+  const { purgeAppSessions, rememberAppAccount, rememberPrimaryAccountNumber } =
     await import("$lib/stores/app-session.store");
   await Promise.all(
     [KNOWN_IDENTITY, LAST_USED_IDENTITY, FORGOTTEN_IDENTITY].map(
@@ -60,6 +60,7 @@ const loadPage = async () => {
     setHint: (hint: string | undefined, isOneClick = false) =>
       authorizationPromptStore.set({ hint, isOneClick }),
     rememberAppAccount,
+    rememberPrimaryAccountNumber,
     selectedIdentityNumber: () =>
       get(lastUsedIdentitiesStore).selected?.identityNumber,
   };
@@ -106,6 +107,32 @@ describe("selectAppAccount", () => {
     await app.selectAppAccount(ORIGIN, false);
 
     expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+    expect(get(app.appAccountStore)).toEqual({
+      identityNumber: KNOWN_IDENTITY,
+      accountNumber: BigInt(7),
+    });
+  });
+
+  it("selects the hinted primary account by its number once the user has named it", async () => {
+    await Promise.all([
+      app.rememberAppAccount(
+        { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
+        { accountPrincipal: HINT },
+      ),
+      app.rememberAppAccount(
+        { identityNumber: LAST_USED_IDENTITY, origin: ORIGIN },
+        { accountPrincipal: OTHER_PRINCIPAL },
+      ),
+    ]);
+
+    await app.rememberPrimaryAccountNumber({
+      identityNumber: KNOWN_IDENTITY,
+      accountNumber: BigInt(7),
+      origin: ORIGIN,
+    });
+    app.setHint(HINT);
+    await app.selectAppAccount(ORIGIN, false);
+
     expect(get(app.appAccountStore)).toEqual({
       identityNumber: KNOWN_IDENTITY,
       accountNumber: BigInt(7),
