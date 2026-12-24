@@ -255,13 +255,14 @@ export const listApps = async (identityNumbers: bigint[]): Promise<Screen> => {
 };
 
 /** Switches the app at `origin` off, or back on, for one identity on this device.
- *  `not-served` where ICP Alerts no longer notifies the identity here, because it signed
- *  out or switched ICP Alerts off since the apps were listed. */
+ *  `list-outdated` where that is no longer possible since the apps were listed: ICP Alerts
+ *  stopped notifying the identity here, because it signed out or switched ICP Alerts off,
+ *  or the identity withdrew the app's permission. */
 export const switchApp = async (
   identityNumber: bigint,
   origin: string,
   isMuted: boolean,
-): Promise<"switched" | "not-served"> => {
+): Promise<"switched" | "list-outdated"> => {
   const actor = await appKeyActor(await ensureAppKey());
   try {
     await actor
@@ -277,7 +278,8 @@ export const switchApp = async (
       switch (error.type) {
         case "NoNotificationApp":
         case "InvalidBrowserKey":
-          return "not-served";
+        case "NotificationsNotAllowed":
+          return "list-outdated";
         case "InternalCanisterError":
           throw error;
       }
