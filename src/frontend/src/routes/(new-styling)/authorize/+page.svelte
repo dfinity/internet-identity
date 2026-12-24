@@ -779,6 +779,7 @@
     displayOrigin={$establishedChannelStore.origin}
     requestedMaxTimeToLive={$requestedMaxTimeToLiveStore}
     isHeld={screen.isHeld}
+    isIdentitySwitchable={screen.isIdentitySwitchable}
     onAuthorize={handleAuthorize}
   />
 {/snippet}
