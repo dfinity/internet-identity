@@ -7,7 +7,10 @@ import {
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
-import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import type {
+  ListAvailableAttributesResponse,
+  PrepareIcrc3AttributeRequest,
+} from "$lib/generated/internet_identity_types";
 import {
   attributeConsentResolvedStore,
   attributeConsentStore,
@@ -817,6 +820,75 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
     },
   );
+
+  it("leaves out what the user declines on an earlier question that is answered but not signed yet", async () => {
+    let isEmailDeclined = false;
+    const actor = {
+      prepare_icrc3_attributes: ({
+        attributes,
+        declined_attributes: [declinedKeys = []],
+      }: PrepareIcrc3AttributeRequest) => {
+        if (attributes.some(({ key }) => key === "name")) {
+          return Promise.resolve({ Err: { ConsentRequired: null } });
+        }
+        isEmailDeclined ||= declinedKeys.includes("email");
+        return Promise.resolve({
+          Ok: {
+            message: bytes(isEmailDeclined ? "without email" : "with email"),
+          },
+        });
+      },
+      get_icrc3_attributes: () =>
+        Promise.resolve({ Ok: { signature: bytes("signature") } }),
+      list_available_attributes: () => Promise.resolve({ Ok: fullyAvailable }),
+      identity_info: () =>
+        Promise.resolve({
+          Ok: {
+            email_recovery: [],
+            verified_emails: [],
+            openid_credentials: [],
+          },
+        }),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      identity: new AnonymousIdentity(),
+      actor,
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    const signIn = receiveSignIn();
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+    const handled = [["name", "email"], ["email"]].map((keys, index) =>
+      handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: index + 1,
+        method: "ii-icrc3-attributes",
+        params: { keys, nonce: btoa("n".repeat(32)) },
+      }),
+    );
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const { authorized } = await waitForStore(authorizedIdentityStore);
+    await vi.waitFor(() =>
+      expect(get(attributeConsentResolvedStore)).toBe(true),
+    );
+    attributeConsentStore.setConsent({ attributes: [], offeredAttributes: [] });
+    await signIn.waitForAnswers(authorized);
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+    await Promise.all(handled);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(channel.send).toHaveBeenCalledTimes(2);
+    expect(channel.send).toHaveBeenCalledWith({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { data: btoa("without email"), signature: btoa("signature") },
+    });
+  });
 
   const oneClickSignIn = {
     name: "a 1-click sign-in",

@@ -182,6 +182,9 @@ export interface Question {
   /** Returns what the user answered about notifications for `origin` on the notification
    *  check of the sign-in this question holds, or `undefined` where it didn't ask. */
   getCheckAnswer: (origin: string) => CheckAnswer | undefined;
+  /** Whether the answers to earlier questions of this kind are made for `authorized`, so
+   *  the canister remembers every choice the user made on them. */
+  areEarlierAnswersMade: (authorized: Authorized) => boolean;
   /** Reports that the user answered as `authorized`, and resolves once the answer to the
    *  app may be made: `"ready"` once nothing else has to be asked before the sign-in goes
    *  out and the answers to earlier questions of this kind are made, or `"switched"` where
@@ -220,6 +223,14 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
       return { ...requests, questions: requests.questions.filter(isKept) };
     });
   const holds = ({ questions }: SignInState) => questions.includes(question);
+  const isFirstUnsettled = (
+    { questions }: RequestsState,
+    authorized: Authorized,
+  ): boolean =>
+    questions.find(
+      ({ kind, settledAs }) =>
+        kind === question.kind && settledAs !== authorized,
+    ) === question;
   return {
     waitForTurn: async (signal) => {
       question.answeredAs = undefined;
@@ -247,18 +258,16 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
       get(requestsInternal).signIns.find(
         (signIn) => holds(signIn) && signIn.checkAnswer?.origin === origin,
       )?.checkAnswer,
+    areEarlierAnswersMade: (authorized) =>
+      isFirstUnsettled(get(requestsInternal), authorized),
     waitForSignIn: async (authorized) => {
       question.answeredAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
       const outcome = await waitUnlessSwitched(authorized, (requests) => {
         const signIn = requests.signIns.find(holds);
-        const unsettledQuestion = requests.questions.find(
-          ({ kind, settledAs }) =>
-            kind === question.kind && settledAs !== authorized,
-        );
         return (
           (signIn === undefined || signIn.readyAs === authorized) &&
-          unsettledQuestion === question
+          isFirstUnsettled(requests, authorized)
         );
       });
       return outcome === "switched" ? outcome : "ready";
