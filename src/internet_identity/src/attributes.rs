@@ -5,6 +5,7 @@ use crate::{
     storage::{account::Account, anchor::Anchor},
     update_root_hash, MINUTE_NS,
 };
+use candid::Principal;
 use ic_canister_sig_creation::signature_map::{CanisterSigInputs, SignatureMap};
 use ic_representation_independent_hash::{representation_independent_hash, Value};
 use internet_identity_interface::internet_identity::types::{
@@ -15,7 +16,7 @@ use internet_identity_interface::internet_identity::types::{
     },
     icrc3::Icrc3Value,
     verified_email::VerifiedEmail,
-    Timestamp,
+    FrontendHostname, Timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -365,6 +366,26 @@ fn insert_certified_pair(
     }
 }
 
+/// The values in `certified_pairs` that answer `attribute_specs`, by the key as the app asked
+/// for it.
+fn collect_shared_values(
+    attribute_specs: &[ValidatedAttributeSpec],
+    certified_pairs: &BTreeMap<String, Icrc3Value>,
+) -> BTreeMap<String, String> {
+    let mut shared_values = BTreeMap::new();
+    for spec in attribute_specs {
+        let requested_key = if spec.omit_scope {
+            spec.key.attribute_name.to_string()
+        } else {
+            spec.key.to_string()
+        };
+        if let Some(Icrc3Value::Text(value)) = certified_pairs.get(&requested_key) {
+            shared_values.insert(requested_key, value.clone());
+        }
+    }
+    shared_values
+}
+
 /// The SSO session deadline entry for a certified bundle, or `None` when the
 /// bundle carries no attribute for that SSO domain.
 ///
@@ -456,7 +477,10 @@ impl Anchor {
         sso_session_expiry_ns: Option<u64>,
         declined_attributes: Vec<AttributeKey>,
     ) -> Result<Vec<u8>, PrepareIcrc3AttributeError> {
-        let problems = attribute_decisions::check_declined_attributes(self, &declined_attributes);
+        let problems = attribute_decisions::check_declined_attributes(
+            &self.openid_credentials,
+            &declined_attributes,
+        );
         if !problems.is_empty() {
             return Err(PrepareIcrc3AttributeError::ValidationError { problems });
         }
@@ -594,17 +618,7 @@ impl Anchor {
             return Err(PrepareIcrc3AttributeError::AttributeMismatch { problems });
         }
 
-        let mut shared_values = BTreeMap::new();
-        for spec in &attribute_specs {
-            let requested_key = if spec.omit_scope {
-                spec.key.attribute_name.to_string()
-            } else {
-                spec.key.to_string()
-            };
-            if let Some(Icrc3Value::Text(value)) = certified_pairs.get(&requested_key) {
-                shared_values.insert(requested_key, value.clone());
-            }
-        }
+        let shared_values = collect_shared_values(&attribute_specs, &certified_pairs);
         let decisions_origin = origin.clone();
 
         if let Some((key, value)) = sso_session_expiry_entry(
@@ -629,22 +643,13 @@ impl Anchor {
 
         let seed = account.calculate_seed();
         let account_principal = delegation::canister_sig_principal(ic_cdk::id(), seed.to_vec());
-        if let Err(err) = attribute_decisions::record_attribute_decisions(
-            self.anchor_number(),
+        self.remember_attribute_choices(
             &decisions_origin,
             account_principal,
             shared_values,
             &declined_attributes,
             issued_at_timestamp_ns,
-        ) {
-            ic_cdk::println!(
-                "ERROR: failed to remember the attribute choices of identity {}: {err}",
-                self.anchor_number()
-            );
-            return Err(PrepareIcrc3AttributeError::InternalCanisterError(
-                err.to_string(),
-            ));
-        }
+        )?;
 
         state::signature_map_mut(|sigs| {
             let inputs = CanisterSigInputs {
@@ -658,6 +663,37 @@ impl Anchor {
         update_root_hash();
 
         Ok(message)
+    }
+
+    /// Remembers what the user chose for the account whose principal is `account_principal`
+    /// at `origin` (see [`attribute_decisions::record_attribute_decisions`]). A failure is
+    /// logged and becomes an `InternalCanisterError`.
+    fn remember_attribute_choices(
+        &self,
+        origin: &FrontendHostname,
+        account_principal: Principal,
+        shared_values: BTreeMap<String, String>,
+        declined_attributes: &[AttributeKey],
+        now: Timestamp,
+    ) -> Result<(), PrepareIcrc3AttributeError> {
+        let recording_result = attribute_decisions::record_attribute_decisions(
+            self.anchor_number(),
+            origin,
+            account_principal,
+            shared_values,
+            declined_attributes,
+            now,
+        );
+        if let Err(err) = recording_result {
+            ic_cdk::println!(
+                "ERROR: failed to remember the attribute choices of identity {}: {err}",
+                self.anchor_number()
+            );
+            return Err(PrepareIcrc3AttributeError::InternalCanisterError(
+                err.to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Looks up the single ICRC-3 attribute signature for the given message blob.

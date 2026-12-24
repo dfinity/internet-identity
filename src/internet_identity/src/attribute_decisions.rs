@@ -9,8 +9,8 @@
 
 use crate::account_management;
 use crate::delegation;
+use crate::openid::OpenIdCredential;
 use crate::state;
-use crate::storage::anchor::Anchor;
 use crate::storage::StorageError;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::attributes::{
@@ -42,14 +42,15 @@ pub struct AttributeDecision {
 }
 
 /// Checks `declined_attributes`, keys an app asked for that the user did not share, and
-/// returns one problem per key whose scope `anchor` holds no linked account for.
+/// returns one problem per key whose scope none of `openid_credentials`, the linked accounts
+/// of the identity, has.
 pub fn check_declined_attributes(
-    anchor: &Anchor,
+    openid_credentials: &[OpenIdCredential],
     declined_attributes: &[AttributeKey],
 ) -> Vec<String> {
     declined_attributes
         .iter()
-        .filter(|key| !holds_scope(anchor, key.scope.as_ref()))
+        .filter(|key| !holds_scope(openid_credentials, key.scope.as_ref()))
         .map(|key| format!("No linked account holds the declined attribute {key}"))
         .collect()
 }
@@ -105,14 +106,13 @@ pub fn record_attribute_decisions(
     })
 }
 
-/// Whether `anchor` holds a linked account for `scope`. Every identity holds the absent
-/// scope.
-fn holds_scope(anchor: &Anchor, scope: Option<&AttributeScope>) -> bool {
+/// Whether one of `openid_credentials` is a linked account for `scope`. The absent scope
+/// needs none.
+fn holds_scope(openid_credentials: &[OpenIdCredential], scope: Option<&AttributeScope>) -> bool {
     let Some(scope) = scope else {
         return true;
     };
-    anchor
-        .openid_credentials
+    openid_credentials
         .iter()
         .any(|credential| credential.matched_attribute_scope().as_ref() == Some(scope))
 }
