@@ -1044,7 +1044,7 @@ export const handleIcrc3ConsentAttributes =
  * known which account the app is using. A window with another request is opened by that
  * one. A 1-click window shows those screens only once its sign-in was canceled or failed,
  * and reads the app's account for the origin set here, known or not. A silent window opens
- * nothing.
+ * nothing: it only finds the account for a 1-click sign-in that succeeded.
  * An unverified `derivationOrigin` is reported once the attributes are read for it.
  */
 const openScreensWithoutSignIn = async ({
@@ -1058,7 +1058,13 @@ const openScreensWithoutSignIn = async ({
 }): Promise<void> => {
   const { prompt, isOneClick } = get(authorizationPromptStore);
   if (prompt === "none") {
-    return;
+    if (isOneClick !== true) {
+      return;
+    }
+    const flow = await waitForSettledFlow();
+    if (flow.type === "regular") {
+      return;
+    }
   }
 
   const isOpened = () =>

@@ -262,6 +262,11 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     /** The canister calls and the answers to the app, in the order they were made. */
     steps,
     send,
+    /** Opens the window with `prompt=none` and a 1-click sign-in in its URL. */
+    askSilentOneClick: () =>
+      authorizationPromptStore.set({ prompt: "none", isOneClick: true }),
+    /** The origin the sign-in screens are open for. */
+    requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
@@ -655,6 +660,38 @@ describe("the order of an app's requests", () => {
       expect(page.errors).toEqual([]);
     },
   );
+
+  it.each(oneClickDetails)(
+    "answers $name asked for alone after a silent $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      page.answerQuestions();
+      page.connect();
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(requestOf(orderCase));
+      await page.continueToApp(flow);
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it("opens no sign-in screens for details where a silent 1-click sign-in failed", async () => {
+    const page = await openPage();
+    page.askSilentOneClick();
+    page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(page.requestOrigin()).toBeUndefined();
+  });
 
   it.each(oneClickDetails)(
     "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
