@@ -2,6 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   AttributesParamsSchema,
   Icrc3AttributesParamsSchema,
+  INTERACTION_REQUIRED_ERROR_CODE,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
@@ -133,6 +134,23 @@ const isOneClickOpenIdKey = (key: string, configIssuer: string): boolean =>
  *  consent the user should still see for any other requested key. */
 const isOneClickSsoKey = (key: string, domain: string): boolean =>
   key === `sso:${domain}:name` || key === `sso:${domain}:email`;
+
+/** Whether signing in with `flow` approved sharing every one of `requestedKeys`. */
+const isApprovedByOneClick = (
+  flow: AuthorizationFlow,
+  requestedKeys: string[],
+): boolean => {
+  switch (flow.type) {
+    case "1-click-openid":
+      return requestedKeys.every((key) =>
+        isOneClickOpenIdKey(key, flow.issuer),
+      );
+    case "1-click-sso":
+      return requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain));
+    case "regular":
+      return false;
+  }
+};
 
 /** Resolve a single requested key against available attributes.
  *  A scoped request (e.g. `openid:google:email`) matches only the exact
@@ -999,6 +1017,23 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     const question = receiveQuestion("attributes");
     try {
+      const { prompt, isOneClick } = get(authorizationPromptStore);
+      if (
+        prompt === "none" &&
+        isOneClick === true &&
+        !isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)
+      ) {
+        await channel.send({
+          jsonrpc: "2.0",
+          id: requestId,
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        });
+        return;
+      }
+
       const isVerified = await openScreensWithoutSignIn({
         channel,
         question,
@@ -1013,13 +1048,7 @@ export const handleIcrc3ConsentAttributes =
       // it would wait behind another request's question.
       const flow = await waitForSettledFlow();
       const oneClickHandlerWillHandle =
-        requestedKeys.length > 0 &&
-        ((flow.type === "1-click-openid" &&
-          requestedKeys.every((key) =>
-            isOneClickOpenIdKey(key, flow.issuer),
-          )) ||
-          (flow.type === "1-click-sso" &&
-            requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
+        requestedKeys.length > 0 && isApprovedByOneClick(flow, requestedKeys);
       if (oneClickHandlerWillHandle) {
         return;
       }
@@ -1045,7 +1074,7 @@ export const handleIcrc3ConsentAttributes =
  * the app is using where that is known. A window with a sign-in is opened by that one. A
  * 1-click window shows those screens only once its sign-in was canceled or failed, and
  * reads the app's account for the origin set here. A silent window opens nothing: it only
- * finds the account for a 1-click sign-in that succeeded.
+ * finds the account for a 1-click sign-in that succeeded and approved the details.
  * Resolves `false` where the app may not use `derivationOrigin` and no other request
  * opened the window, which would leave the failure unreported.
  */
@@ -1059,14 +1088,8 @@ const openScreensWithoutSignIn = async ({
   derivationOrigin: string | undefined;
 }): Promise<boolean> => {
   const { prompt, isOneClick } = get(authorizationPromptStore);
-  if (prompt === "none") {
-    if (isOneClick !== true) {
-      return true;
-    }
-    const flow = await waitForSettledFlow();
-    if (flow.type === "regular") {
-      return true;
-    }
+  if (prompt === "none" && isOneClick !== true) {
+    return true;
   }
 
   const isOpened = () =>

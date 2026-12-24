@@ -7,7 +7,11 @@ import { get, type Writable } from "svelte/store";
 import type { PrepareIcrc3AttributeRequest } from "$lib/generated/internet_identity_types";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
 import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
-import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
+import {
+  INTERACTION_REQUIRED_ERROR_CODE,
+  type JsonRequest,
+  type JsonResponse,
+} from "$lib/utils/transport/utils";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -690,7 +694,7 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it.each(oneClickDetails)(
+  it.each(oneClickDetails.filter(({ name }) => name !== "consentAttributes"))(
     "answers $name asked for alone after a silent $flow.type sign-in",
     async ({ flow, name }) => {
       const page = await openPage();
@@ -706,21 +710,37 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it("opens no sign-in screens for details where a silent 1-click sign-in failed", async () => {
-    const page = await openPage();
-    page.askSilentOneClick();
-    page.answerQuestions();
-    page.connect();
-    const orderCase = {
-      name: "consentAttributes",
-      ...ORDER_CASES.consentAttributes,
-    };
-    page.send(requestOf(orderCase));
-    await page.continueToApp(REGULAR);
+  it.each([
+    { flow: ONE_CLICK_OPENID, name: "consentAttributes" },
+    { flow: ONE_CLICK_SSO, name: "consentAttributes" },
+    { flow: REGULAR, name: "consentAttributes" },
+    { flow: REGULAR, name: "oneClickOpenIdAttributes" },
+    { flow: REGULAR, name: "oneClickSsoAttributes" },
+  ] as const)(
+    "refuses $name in a silent 1-click window that ends in a $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      await page.continueToApp(flow);
 
-    await expectOneResultEach(page.responses, [orderCase]);
-    expect(page.requestOrigin()).toBeUndefined();
-  });
+      await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+      expect(page.responses).toEqual([
+        expect.objectContaining({
+          id: name,
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ]);
+      expect(questions).toEqual([]);
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.errors).toEqual([]);
+    },
+  );
 
   it.each(oneClickDetails)(
     "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
