@@ -99,11 +99,13 @@ const appFrom = (
   };
 };
 
-/** Apps that may notify twice first, because those are the ones to do something about,
- *  then the ones that notified most recently. */
+/** Apps that are on and may notify twice first, because those are the ones to do something
+ *  about, then the ones that notified most recently. */
 const byAttention = (a: AlertsApp, b: AlertsApp): number => {
-  if (a.maybeNotifiesTwice !== b.maybeNotifiesTwice) {
-    return a.maybeNotifiesTwice ? -1 : 1;
+  const isADuplicate = a.maybeNotifiesTwice && !a.isMuted;
+  const isBDuplicate = b.maybeNotifiesTwice && !b.isMuted;
+  if (isADuplicate !== isBDuplicate) {
+    return isADuplicate ? -1 : 1;
   }
   const byTime = (b.lastNotifiedMillis ?? -1) - (a.lastNotifiedMillis ?? -1);
   return byTime !== 0 ? byTime : a.origin.localeCompare(b.origin);

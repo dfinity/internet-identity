@@ -53,7 +53,7 @@ const appsOf = (...applications: NotificationAppApplication[]) =>
   identityFrom(BigInt(10_000), listed(...applications), IPHONE).apps;
 
 describe("identityFrom", () => {
-  it("lists apps that may notify twice first, then the most recently notifying", () => {
+  it("lists apps that are on and may notify twice first, then the most recently notifying", () => {
     expect(
       appsOf(
         application("https://never.example"),
@@ -62,6 +62,10 @@ describe("identityFrom", () => {
         }),
         application("https://newer.example", {
           last_notified: notifiedAt(5_000),
+        }),
+        application("https://off.example", {
+          muted: true,
+          unlinked_installed_apps: [IPHONE],
         }),
         application("https://twice.example", {
           unlinked_installed_apps: [IPHONE],
@@ -72,6 +76,7 @@ describe("identityFrom", () => {
       "https://newer.example",
       "https://older.example",
       "https://never.example",
+      "https://off.example",
     ]);
   });
 
