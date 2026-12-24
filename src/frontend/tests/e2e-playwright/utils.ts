@@ -206,6 +206,23 @@ export const reportPageError = (message: ConsoleMessage): void => {
 };
 
 /**
+ * Holds back the update calls `page` makes from now on, as a slow network would.
+ * @param page The page whose calls to hold.
+ * @returns Lets the held calls through, and every later one.
+ */
+export const holdUpdateCalls = async (page: Page): Promise<() => void> => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/*/canister/*/call", async (route) => {
+    await released;
+    await route.continue();
+  });
+  return release;
+};
+
+/**
  * States which identity provider the test app signs in with.
  *
  * The canister id is filled in beside the URL, because a session chain names
