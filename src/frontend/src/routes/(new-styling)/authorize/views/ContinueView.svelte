@@ -428,11 +428,15 @@
         );
       }
       if (fixedAccount === undefined) {
+        // The accounts listed are those of the identity that signed in, which the
+        // provider's account picker can make another one than the selected identity.
+        const { identityNumber } = $authenticationStore!;
         lastUsedIdentitiesStore.setAuthorizeOptions(
-          selectedIdentityNumber,
+          identityNumber,
           effectiveOrigin,
           { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
         );
+        pickAppAccount({ identityNumber, accountNumber });
       }
       if (notificationsAllowedFor !== undefined) {
         notificationDeclinesStore.allow(
@@ -440,12 +444,6 @@
           notificationsAllowedFor.origin,
           $authenticationStore?.identityNumber,
         );
-      }
-      if (fixedAccount === undefined) {
-        pickAppAccount({
-          identityNumber: selectedIdentityNumber,
-          accountNumber,
-        });
       }
       onAuthorize(
         Promise.resolve(accountNumber),
