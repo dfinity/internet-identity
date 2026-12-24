@@ -10,7 +10,6 @@ use crate::authz_utils::NotificationKey;
 use crate::notifications::application_switches;
 use crate::notifications::dispatch;
 use crate::notifications::dispatch::{InstalledAppSubscription, PathState};
-use crate::notifications::installed_app::NotificationApp;
 use crate::origin::OriginSha256;
 use crate::storage::anchor::{Anchor, Browser};
 use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
@@ -23,12 +22,11 @@ use internet_identity_interface::internet_identity::types::{
 };
 use std::collections::BTreeSet;
 
-/// The ICP Alerts install `app` the apps are listed for, and the browser entry of `anchor` that
-/// delivers through it.
+/// The browser entry of `anchor` that delivers through the ICP Alerts install the apps are
+/// listed for.
 struct Install<'a> {
     anchor: &'a Anchor,
     browser: &'a Browser,
-    app: NotificationApp,
 }
 
 /// Every app `anchor` allows to notify it, as the ICP Alerts install `key` speaks for
@@ -40,12 +38,8 @@ pub(crate) fn list_applications<M: Memory + Clone>(
     now_ns: Timestamp,
 ) -> Option<NotificationAppApplications> {
     let (browser, app_id) = application_switches::find_delivering_app(anchor, key)?;
-    let app = storage.notification_app(app_id)?;
-    let install = Install {
-        anchor,
-        browser,
-        app,
-    };
+    storage.notification_app(app_id)?;
+    let install = Install { anchor, browser };
 
     let mut applications = Vec::new();
     for (origin, _, config) in storage.list_applications(anchor.anchor_number()) {
@@ -126,9 +120,7 @@ fn describe_application<M: Memory + Clone>(
         ),
         origin,
         last_notified: config.last_notified_at_ns,
-        muted: install
-            .app
-            .is_application_muted(anchor_number, application_number),
+        muted: install.browser.is_application_muted(application_number),
         unlinked_installed_apps,
     }
 }
