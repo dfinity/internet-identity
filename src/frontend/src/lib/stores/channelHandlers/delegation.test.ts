@@ -25,6 +25,7 @@ vi.mock("$lib/stores/authorization.store", async () => {
   return {
     authorizationStore: { setRequestContext: () => {} },
     authorizedStore: writable<unknown>(undefined),
+    authorizationPromptStore: writable<unknown>({}),
   };
 });
 
@@ -132,6 +133,7 @@ const runRequest = async (
     origin: ORIGIN,
     closed: false,
     resumeToken: "token",
+    isAnsweredByRedirect: false,
     addEventListener: () => () => {},
     send: (response: unknown) => {
       sent.push(response);

@@ -49,6 +49,8 @@ export type AuthorizationPromptContext = {
   prompt?: "none" | "login";
   hint?: string;
   resumable?: boolean;
+  /** The window signs in with the OpenID provider or SSO domain its URL names. */
+  isOneClick?: boolean;
 };
 
 /** Kept out of `AuthorizationContext`, whose presence is what makes the sign-in UI

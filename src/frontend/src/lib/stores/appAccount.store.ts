@@ -1,0 +1,175 @@
+/**
+ * The account the app is using, as far as this window can tell, which the sign-in screens
+ * open on.
+ *
+ * It saves the user from picking the identity themselves, and from picking another one
+ * than the app is using. It proves nothing, so the user still signs in. It comes from:
+ *
+ * - The principal the app opened the window with, its hint.
+ * - Over the redirect transport, the sign-in this tab answered just before. Every request
+ *   is a page load of its own there, and a client sends all of them to the URL its flow
+ *   started with, so the hint is still the one from before that sign-in.
+ */
+import { get, type Readable, writable } from "svelte/store";
+import { z } from "zod";
+import { storeSessionStorageKey } from "$lib/constants/store.constants";
+import { appAccountsForOrigin } from "$lib/stores/app-session.store";
+import { authorizationPromptStore } from "$lib/stores/authorization.store";
+import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
+
+/** An account of an identity at an app. */
+export interface AppAccount {
+  identityNumber: bigint;
+  /** `undefined` for the identity's primary account at the app. */
+  accountNumber: bigint | undefined;
+}
+
+/** How long a question still belongs to the sign-in before it: as long as the flows of
+ *  `@icp-sdk/signer`'s URL transport last, after which a client starts another one. */
+const SIGNED_IN_ACCOUNT_LIFETIME_MS = 10 * 60 * 1000;
+
+const NumberTextSchema = z.string().regex(/^\d+$/).transform(BigInt);
+
+/** The accounts this tab signed apps in with over the redirect transport, by the origin
+ *  their principals are derived for. */
+const SignedInAccountsSchema = z.record(
+  z.string(),
+  z.object({
+    identityNumber: NumberTextSchema,
+    accountNumber: NumberTextSchema.optional(),
+    /** The hint in the URL of that sign-in. */
+    hint: z.string().optional(),
+    signedInAtMillis: z.number(),
+  }),
+);
+
+const readSignedInAccounts = (): z.infer<typeof SignedInAccountsSchema> => {
+  const storedText = sessionStorage.getItem(
+    storeSessionStorageKey.SignedInAccounts,
+  );
+  if (storedText === null) {
+    return {};
+  }
+  try {
+    const storedAccounts = SignedInAccountsSchema.parse(JSON.parse(storedText));
+    return Object.fromEntries(
+      Object.entries(storedAccounts).filter(
+        ([, { signedInAtMillis }]) =>
+          Date.now() - signedInAtMillis < SIGNED_IN_ACCOUNT_LIFETIME_MS,
+      ),
+    );
+  } catch {
+    return {};
+  }
+};
+
+/** Remembers in this tab that the app at `effectiveOrigin` is signed in with `account`,
+ *  in place of an earlier sign-in there. */
+export const rememberSignedInAccount = (
+  effectiveOrigin: string,
+  account: AppAccount,
+): void => {
+  const signedInAccounts = {
+    ...readSignedInAccounts(),
+    [effectiveOrigin]: {
+      ...account,
+      hint: get(authorizationPromptStore).hint,
+      signedInAtMillis: Date.now(),
+    },
+  };
+  sessionStorage.setItem(
+    storeSessionStorageKey.SignedInAccounts,
+    JSON.stringify(signedInAccounts, (_, value: unknown) =>
+      typeof value === "bigint" ? value.toString() : value,
+    ),
+  );
+};
+
+/** The account of the sign-in before this page load, unless the app has changed its hint
+ *  since, and so its user. */
+const findSignedInAccount = (
+  effectiveOrigin: string,
+  hint: string | undefined,
+): AppAccount | undefined => {
+  const signedInAccount = new Map(Object.entries(readSignedInAccounts())).get(
+    effectiveOrigin,
+  );
+  return signedInAccount !== undefined && signedInAccount.hint === hint
+    ? {
+        identityNumber: signedInAccount.identityNumber,
+        accountNumber: signedInAccount.accountNumber,
+      }
+    : undefined;
+};
+
+/** The account `hint` names, unless it names none or several. */
+const findHintedAccount = async (
+  effectiveOrigin: string,
+  hint: string | undefined,
+): Promise<AppAccount | undefined> => {
+  if (hint === undefined) {
+    return undefined;
+  }
+  const matchingAccounts = (await appAccountsForOrigin(effectiveOrigin)).filter(
+    ({ record }) => record.accountPrincipal === hint,
+  );
+  const [matchingAccount] = matchingAccounts;
+  return matchingAccounts.length === 1
+    ? {
+        identityNumber: matchingAccount.identityNumber,
+        accountNumber: matchingAccount.accountNumber,
+      }
+    : undefined;
+};
+
+const isKnownIdentity = (account: AppAccount | undefined): boolean =>
+  account !== undefined &&
+  get(lastUsedIdentitiesStore).identities[`${account.identityNumber}`] !==
+    undefined;
+
+const appAccountInternal = writable<AppAccount | undefined>();
+
+/** `undefined` where this window cannot tell, or this browser does not know the identity. */
+export const appAccountStore: Readable<AppAccount | undefined> = {
+  subscribe: appAccountInternal.subscribe,
+};
+
+let accountSelection: Promise<void> | undefined;
+
+/**
+ * Selects the identity the app at `effectiveOrigin` is using, which has to be an origin
+ * the requesting app may use. `isAfterSignIn` tells that the app may be asking about the
+ * sign-in this tab answered before: a request over the redirect transport that comes
+ * without one.
+ *
+ * Call it before the request makes the sign-in screens render, so they open on that
+ * identity. Only the window's first call selects anything: whoever the user picks
+ * afterwards stays selected. A 1-click sign-in is for the identity its provider names, so
+ * there it selects nothing.
+ */
+export const selectAppAccount = (
+  effectiveOrigin: string,
+  isAfterSignIn: boolean,
+): Promise<void> => {
+  accountSelection ??= (async () => {
+    const { hint, isOneClick } = get(authorizationPromptStore);
+    if (isOneClick === true) {
+      return;
+    }
+    const signedInAccount = isAfterSignIn
+      ? findSignedInAccount(effectiveOrigin, hint)
+      : undefined;
+    const appAccount = isKnownIdentity(signedInAccount)
+      ? signedInAccount
+      : await findHintedAccount(effectiveOrigin, hint).catch(
+          // Without this browser's records the hint names nobody it knows.
+          () => undefined,
+        );
+    if (appAccount === undefined || !isKnownIdentity(appAccount)) {
+      return;
+    }
+    lastUsedIdentitiesStore.selectIdentity(appAccount.identityNumber);
+    appAccountInternal.set(appAccount);
+  })();
+  return accountSelection;
+};

@@ -32,6 +32,9 @@ export interface Channel {
   // `ChannelOptions.resumeToken`, so a transport can prove a resume belongs to
   // the channel that started the flow rather than inferring it from the origin.
   resumeToken: string;
+  // The answer goes back by navigating this tab to the app, so the app's next
+  // request comes in a page load of its own.
+  isAnsweredByRedirect: boolean;
   addEventListener(event: "close", listener: () => void): () => void;
   addEventListener(
     event: "request",

@@ -213,6 +213,7 @@ const channelWith = () => {
       origin: ORIGIN,
       closed: false,
       resumeToken: "token",
+      isAnsweredByRedirect: false,
       addEventListener: () => () => {},
       send: (response: unknown) => {
         sent.push(response);

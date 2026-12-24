@@ -32,6 +32,7 @@ import {
   turnsOnWithoutPress,
 } from "$lib/utils/notifications/enableNotifications";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
@@ -161,6 +162,11 @@ export const handleNotificationConsentRequest =
         onError("unverified-origin");
         return;
       }
+
+      await selectAppAccount(
+        effectiveOrigin,
+        channel.isAnsweredByRedirect && !question.isSignInPending(),
+      );
 
       const granted = await askUntilReleased({
         question,

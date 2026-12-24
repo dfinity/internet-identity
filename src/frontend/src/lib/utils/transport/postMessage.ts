@@ -19,6 +19,7 @@ class PostMessageChannel implements Channel {
   // `allowedOrigin`), not by resuming a persisted flow. Transports that do
   // resume a persisted flow gate on it.
   readonly resumeToken = crypto.randomUUID();
+  readonly isAnsweredByRedirect = false;
   #origin: string;
   #source: WindowProxy;
   #windowListener: (event: MessageEvent) => void;
