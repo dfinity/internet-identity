@@ -427,11 +427,13 @@
           effectiveOrigin,
         );
       }
-      lastUsedIdentitiesStore.setAuthorizeOptions(
-        selectedIdentityNumber,
-        effectiveOrigin,
-        { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
-      );
+      if (fixedAccount === undefined) {
+        lastUsedIdentitiesStore.setAuthorizeOptions(
+          selectedIdentityNumber,
+          effectiveOrigin,
+          { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
+        );
+      }
       if (notificationsAllowedFor !== undefined) {
         notificationDeclinesStore.allow(
           notificationsAllowedFor.identityNumber,
@@ -439,7 +441,12 @@
           $authenticationStore?.identityNumber,
         );
       }
-      pickAppAccount({ identityNumber: selectedIdentityNumber, accountNumber });
+      if (fixedAccount === undefined) {
+        pickAppAccount({
+          identityNumber: selectedIdentityNumber,
+          accountNumber,
+        });
+      }
       onAuthorize(
         Promise.resolve(accountNumber),
         effectiveAccessLevel,
