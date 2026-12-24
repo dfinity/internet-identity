@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { AuthorizePage } from "./authorize";
 
 export const DEFAULT_OPENID_PORT = 11105;
 export const ALTERNATE_OPENID_PORT = 11106;
@@ -44,9 +45,11 @@ export const test = base.extend<{
   /** Signs up as `user` through Add identity in the header, which leaves them signed in
    *  and selected on `authPage`. */
   addOpenIdIdentity: (authPage: Page, user: OpenIdUser) => Promise<void>;
-  /** Signs up as `user` like `addOpenIdIdentity`, and continues to the app. */
+  /** Signs up as `user` like `addOpenIdIdentity`, and continues to the app, with a new
+   *  account named `accountName` if there is one. */
   continueAsNewOpenIdUser: (
     user: OpenIdUser,
+    accountName?: string,
   ) => (authPage: Page) => Promise<void>;
 }>({
   openIdConfig: {
@@ -149,8 +152,11 @@ export const test = base.extend<{
     });
   },
   continueAsNewOpenIdUser: async ({ addOpenIdIdentity }, use) => {
-    await use((user) => async (authPage) => {
+    await use((user, accountName) => async (authPage) => {
       await addOpenIdIdentity(authPage, user);
+      if (accountName !== undefined) {
+        await new AuthorizePage(authPage).addAccount(accountName);
+      }
       await authPage
         .getByRole("button", { name: "Continue", exact: true })
         .click();
