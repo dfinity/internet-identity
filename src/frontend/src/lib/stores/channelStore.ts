@@ -99,15 +99,12 @@ type RequestHandler = (
   onError: (error: ChannelError) => void,
 ) => (request: JsonRequest) => void | Promise<void>;
 
-/** Makes `handleQuestion` keep every sign-in back once it fails. An invalid request is
- *  answered with an error, and so keeps none back. */
+/** Makes `handleQuestion` keep every sign-in back once it fails. */
 const holdingSignIns =
   (handleQuestion: RequestHandler): RequestHandler =>
   (channel, onError) =>
     handleQuestion(channel, (error) => {
-      if (error !== "invalid-request") {
-        holdSignIns();
-      }
+      holdSignIns();
       onError(error);
     });
 

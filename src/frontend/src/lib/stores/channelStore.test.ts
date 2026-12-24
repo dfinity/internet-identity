@@ -445,6 +445,7 @@ describe("the order of an app's requests", () => {
         [name, false],
         ["delegation", true],
       ]);
+      expect(page.errors).toEqual([]);
     },
   );
 

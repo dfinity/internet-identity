@@ -106,11 +106,6 @@ export const handleNotificationConsentRequest =
           message: z.prettifyError(parsed.error),
         },
       });
-      // A malformed request is a protocol error rather than a denial, so the code
-      // stays INVALID_PARAMS. A silent request still must not render, however it fails.
-      if (!isSilent) {
-        onError("invalid-request");
-      }
       return;
     }
 
