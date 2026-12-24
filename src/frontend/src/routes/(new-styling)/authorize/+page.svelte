@@ -691,7 +691,7 @@
 {:else if screen.type === "notification-check"}
   {@render panelWrapper(notificationProbeContent)}
 {:else if screen.type === "redirect" || isResumingOpenId}
-  <RedirectAnimationView isHeld={screen.isHeld} />
+  <RedirectAnimationView isHeld={screen.isHeld || screen.type === "sign-in"} />
   <!-- The sign-in screens. Which one is this page's own choice, and it stays while the
        screen is held. -->
 {:else if upgradeSuccess && $isAuthenticatedStore}
