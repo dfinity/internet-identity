@@ -33,9 +33,13 @@ vi.mock("$lib/stores/authentication.store", async () => {
 const APP_ORIGIN = "https://app.example.com";
 /** Another origin of the app, which lists `APP_ORIGIN` as one that may use it. */
 const DERIVATION_ORIGIN = "https://rwlgt-iiaaa-aaaaa-aaaaa-cai.icp0.io";
+/** A third origin of the app, which lists `APP_ORIGIN` too. */
+const QUESTION_ORIGIN = "https://rrkah-fqaaa-aaaaa-aaaaq-cai.icp0.io";
 const ISSUER = "https://accounts.example.com";
 const SSO_DOMAIN = "example.org";
 const IDENTITY_NUMBER = BigInt(10_000);
+/** The principal the app knows the user by. */
+const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
 const NONCE = btoa("n".repeat(32));
 
 const REGULAR: AuthorizationFlow = { type: "regular" };
@@ -208,6 +212,11 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/channelStore");
   const { authorizationPromptStore, authorizationStore } =
     await import("$lib/stores/authorization.store");
+  const { appAccountStore } = await import("$lib/stores/appAccount.store");
+  const { rememberAppAccount } = await import("$lib/stores/app-session.store");
+  const { lastUsedIdentitiesStore } =
+    await import("$lib/stores/last-used-identities.store");
+  const { remapToLegacyDomain } = await import("$lib/utils/urlUtils");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
   const { attributeConsentStore } =
@@ -265,6 +274,23 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     /** Opens the window with `prompt=none` and a 1-click sign-in in its URL. */
     askSilentOneClick: () =>
       authorizationPromptStore.set({ prompt: "none", isOneClick: true }),
+    /** Opens the window with `hint`, in a browser that knows it as the user's first
+     *  account at `origin`. */
+    openWithHint: async (hint: string, origin: string) => {
+      lastUsedIdentitiesStore.addLastUsedIdentity({
+        identityNumber: IDENTITY_NUMBER,
+        authMethod: { passkey: { credentialId: new Uint8Array() } },
+      });
+      await rememberAppAccount(
+        {
+          identityNumber: IDENTITY_NUMBER,
+          origin: remapToLegacyDomain(origin),
+        },
+        { accountPrincipal: hint },
+      );
+      authorizationPromptStore.set({ hint });
+    },
+    appAccount: () => get(appAccountStore),
     /** The origin the sign-in screens are open for. */
     requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
     connect: () => {
@@ -729,6 +755,56 @@ describe("the order of an app's requests", () => {
 
       await expectOneResultEach(page.responses, [orderCase]);
       expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each(["notificationConsent", "consentAttributes"] as const)(
+    "opens a sign-in on the hinted account where the origin of a %s request is checked first",
+    async (name) => {
+      const allowOrigins: (() => void)[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise((resolve) => {
+              allowOrigins.push(() =>
+                resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+              );
+            }),
+        ),
+      );
+      const page = await openPage();
+      await page.openWithHint(HINT, DERIVATION_ORIGIN);
+      page.connect();
+
+      const orderCases = [
+        { name, icrc95DerivationOrigin: QUESTION_ORIGIN },
+        { name: "delegation", icrc95DerivationOrigin: DERIVATION_ORIGIN },
+      ] as const;
+      for (const [index, { name: caseName, icrc95DerivationOrigin }] of [
+        ...orderCases.entries(),
+      ]) {
+        const { params, ...orderCase } = ORDER_CASES[caseName];
+        page.send(
+          requestOf({
+            name: caseName,
+            ...orderCase,
+            params: { ...params, icrc95DerivationOrigin },
+          }),
+        );
+        await vi.waitFor(() => expect(allowOrigins).toHaveLength(index + 1));
+      }
+      for (const allowOrigin of allowOrigins) {
+        allowOrigin();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      await vi.waitFor(() =>
+        expect(page.appAccount()).toEqual({
+          identityNumber: IDENTITY_NUMBER,
+          accountNumber: undefined,
+        }),
+      );
     },
   );
 

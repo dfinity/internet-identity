@@ -150,10 +150,10 @@ export const handleNotificationConsentRequest =
       const effectiveOrigin = remapToLegacyDomain(
         parsed.data.icrc95DerivationOrigin ?? channel.origin,
       );
-      await selectAppAccount(
-        effectiveOrigin,
-        channel.isAnsweredByRedirect && !question.isSignInPending(),
-      );
+      // A sign-in selects the account for its own origin, which can be another one.
+      if (!question.isSignInPending()) {
+        await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
+      }
 
       const granted = await askUntilReleased({
         question,
