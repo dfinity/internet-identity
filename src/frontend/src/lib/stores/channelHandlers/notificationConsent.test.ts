@@ -788,6 +788,21 @@ describe("handleNotificationConsentRequest", () => {
       ).toBe(false);
     });
 
+    it("does not keep what was allowed on the Continue screen where the derivation origin is refused", async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      vi.mocked(validateDerivationOrigin).mockResolvedValueOnce({
+        result: "invalid",
+        message: "not listed",
+      });
+
+      const { errors } = await run({ settle: false });
+
+      expect(errors).toEqual(["unverified-origin"]);
+      expect(
+        notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN),
+      ).toBe(false);
+    });
+
     it.each([
       {
         during: "the app's state is read",
