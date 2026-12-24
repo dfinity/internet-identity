@@ -670,7 +670,13 @@ describe("handleIcrc3ConsentAttributes", () => {
       (_, reject) => (failAccountLookup = reject),
     );
     authorizationStore.setFlow({ type: "regular" });
-    authorizationStore.authorize(accountNumberPromise, "full-access");
+    const shouldShareAsBefore = false;
+    authorizationStore.authorize(
+      accountNumberPromise,
+      "full-access",
+      undefined,
+      shouldShareAsBefore,
+    );
     const channel = { origin: "https://app.example", send: vi.fn() };
     const onError = vi.fn();
 
