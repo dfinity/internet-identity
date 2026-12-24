@@ -51,6 +51,13 @@ vi.mock("$lib/utils/transport/legacy", () => ({
 
 import { channelErrorStore, channelStore } from "./channelStore";
 
+const SIGN_IN_REQUEST: JsonRequest = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "icrc34_delegation",
+  params: { publicKey: "AA==" },
+};
+
 /** A connection to an app that has asked for `requests`. */
 const channelWith = (requests: JsonRequest[]): Channel => {
   const closeListeners: (() => void)[] = [];
@@ -92,14 +99,7 @@ describe("channelErrorStore", () => {
   });
 
   it("keeps saying the connection closed when the sign-in under way fails after it", async () => {
-    const channel = channelWith([
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "icrc34_delegation",
-        params: { publicKey: "AA==" },
-      },
-    ]);
+    const channel = channelWith([SIGN_IN_REQUEST]);
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     await connect(channel);
     expect(get(channelErrorStore)).toBeUndefined();
@@ -120,9 +120,29 @@ describe("channelErrorStore", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     channelStore.establish();
-    expect(get(channelErrorStore)).toBeUndefined();
     await vi.waitFor(() =>
       expect(get(channelErrorStore)).toBe("unable-to-connect"),
+    );
+  });
+
+  it("ignores a sign-in of an earlier connection that fails once there is a new one", async () => {
+    const earlierChannel = channelWith([SIGN_IN_REQUEST]);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { fail: failNothing } = signIn;
+    await connect(earlierChannel);
+    await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
+    const failEarlierSignIn = signIn.fail;
+    await earlierChannel.close();
+    await connect(channelWith([SIGN_IN_REQUEST]));
+
+    failEarlierSignIn();
+    await vi.waitFor(() => expect(signIn.fail).not.toBe(failEarlierSignIn));
+    expect(logged).toHaveBeenCalledOnce();
+    expect(get(channelErrorStore)).toBe("connection-closed");
+
+    signIn.fail();
+    await vi.waitFor(() =>
+      expect(get(channelErrorStore)).toBe("delegation-failed"),
     );
   });
 });

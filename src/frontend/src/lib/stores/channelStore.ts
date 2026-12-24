@@ -84,9 +84,8 @@ const getTransports = (): Transport[] => {
 // Stores
 // ---------------------------------------------------------------------------
 
-/** Set when the channel encounters an unrecoverable error. The first error of a
- *  connection attempt stays, since a closed connection makes the work still under way
- *  fail too. */
+/** Set when the channel encounters an unrecoverable error. Each connection reports its
+ *  first error only, since a closed one makes the work still under way fail too. */
 export const channelErrorStore = writable<ChannelError | undefined>();
 
 const channelInternalStore = writable<Channel | undefined>();
@@ -99,15 +98,20 @@ export const channelStore: ChannelStore = {
       if (existingChannel?.closed === false) {
         return;
       }
-      channelErrorStore.set(undefined);
 
       const channel = await Promise.any(
         getTransports().map((transport) => transport.establishChannel(options)),
       );
       channelInternalStore.set(channel);
 
-      const onError = (error: ChannelError) =>
-        channelErrorStore.update((firstError) => firstError ?? error);
+      let hasFailed = false;
+      const onError = (error: ChannelError) => {
+        if (hasFailed) {
+          return;
+        }
+        hasFailed = true;
+        channelErrorStore.set(error);
+      };
 
       channel.addEventListener("request", handleSupportedStandards(channel));
       channel.addEventListener("request", handlePermissions(channel));
