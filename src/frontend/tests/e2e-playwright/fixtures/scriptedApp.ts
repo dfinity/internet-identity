@@ -26,6 +26,15 @@ export interface AppResponse {
  *  two seconds without. */
 const HEARTBEAT_INTERVAL_MS = 200;
 
+/** The callback the test app declares for the redirect transport. */
+const CALLBACK_URL = new URL("/callback", TEST_APP_URL).href;
+
+/** Stands in for the test app's callback page, which would consume the answers itself. */
+const CALLBACK_PAGE = `<!doctype html><script>
+  const params = new URLSearchParams(location.hash.slice(1));
+  window.__iiResponses = JSON.parse(params.get("message"));
+</script>`;
+
 /** What the page keeps between the calls of a test. */
 interface AppWindow {
   __iiWindow?: Window | null;
@@ -133,6 +142,39 @@ export class ScriptedApp {
       .toContain("ready");
     await this.send(requests);
     return authPage;
+  }
+
+  /**
+   * Sends `requests` over the redirect transport, which takes the app's own page to
+   * Internet Identity. The answers come together, once `returnFromVisit` has seen the page
+   * come back.
+   */
+  async visit(
+    requests: AppRequest[],
+    { query = {} }: { query?: Record<string, string> } = {},
+  ): Promise<Page> {
+    const authorizeUrl = new URL("/authorize", II_URL);
+    authorizeUrl.search = new URLSearchParams(query).toString();
+    authorizeUrl.hash = new URLSearchParams({
+      message: JSON.stringify(
+        requests.map((request) => ({ jsonrpc: "2.0", ...request })),
+      ),
+      callback: CALLBACK_URL,
+      state: "scripted",
+    }).toString();
+    await this.#page.route(CALLBACK_URL, (route) =>
+      route.fulfill({ contentType: "text/html", body: CALLBACK_PAGE }),
+    );
+    await this.#page.goto(authorizeUrl.href);
+    return this.#page;
+  }
+
+  /** Waits until Internet Identity has sent the page back with the answers. */
+  async returnFromVisit(): Promise<void> {
+    await this.#page.waitForURL(
+      (url) => `${url.origin}${url.pathname}` === CALLBACK_URL,
+      { timeout: 30_000 },
+    );
   }
 
   /** Sends `requests` in one go, in the order given. */
