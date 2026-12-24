@@ -9,9 +9,9 @@ import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
 import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
-import type { Channel } from "$lib/utils/transport/utils";
+import type { Channel, JsonResponse } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import type { Writable } from "svelte/store";
+import { get, type Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
 vi.mock("$lib/stores/authentication.store", async () => {
@@ -739,5 +739,143 @@ describe("handleIcrc3ConsentAttributes", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
     expect(actor.list_available_attributes).not.toHaveBeenCalled();
     expect(channel.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("silent ii-icrc3-attributes requests", () => {
+  const GOOGLE_EMAIL_KEY = `openid:${GOOGLE_ISSUER}:email`;
+  const INTERACTION_REQUIRED = {
+    jsonrpc: "2.0",
+    id: "details",
+    error: { code: 3002, message: "Interaction required" },
+  };
+
+  /** Hands a request with `params` to the consent handler on a page opened with
+   *  `prompt=none`, with stores of its own. */
+  const requestSilently = async ({
+    params,
+    isOneClickSignIn,
+  }: {
+    params: Record<string, unknown>;
+    isOneClickSignIn: boolean;
+  }) => {
+    vi.resetModules();
+    const { authorizationPromptStore, authorizationStore } =
+      await import("$lib/stores/authorization.store");
+    const { attributeConsentStore } =
+      await import("$lib/stores/attributeConsent.store");
+    const { pendingScreenStore } =
+      await import("$lib/stores/pendingScreen.store");
+    const { handleIcrc3ConsentAttributes } = await import("./attributes");
+    authorizationPromptStore.set({ prompt: "none", isOneClickSignIn });
+    const responses: JsonResponse[] = [];
+    const errors: string[] = [];
+    const channel: Channel = {
+      origin: "https://app.example.com",
+      closed: false,
+      resumeToken: "resume-token",
+      addEventListener: () => () => {},
+      send: (response) => {
+        responses.push(response);
+        return Promise.resolve();
+      },
+      close: () => Promise.resolve(),
+    };
+    const handling = handleIcrc3ConsentAttributes(channel, (error) =>
+      errors.push(error),
+    )({
+      jsonrpc: "2.0",
+      id: "details",
+      method: "ii-icrc3-attributes",
+      params: { nonce: btoa("nonce"), ...params },
+    });
+    return {
+      authorizationStore,
+      handling,
+      responses,
+      errors,
+      isAskingOrHolding: () =>
+        get(attributeConsentStore) !== undefined || get(pendingScreenStore),
+    };
+  };
+
+  it("are refused at once, without a screen", async () => {
+    const { handling, responses, errors, isAskingOrHolding } =
+      await requestSilently({
+        params: { keys: [GOOGLE_EMAIL_KEY] },
+        isOneClickSignIn: false,
+      });
+
+    await handling;
+
+    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(errors).toEqual([]);
+    expect(isAskingOrHolding()).toBe(false);
+  });
+
+  it("are told apart from malformed ones, which show no error either", async () => {
+    const { handling, responses, errors } = await requestSilently({
+      params: { keys: "email" },
+      isOneClickSignIn: false,
+    });
+
+    await handling;
+
+    expect(responses).toMatchObject([
+      { id: "details", error: { code: -32602 } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it("are refused when a 1-click sign-in falls back to the regular sign-in screens", async () => {
+    const {
+      authorizationStore,
+      handling,
+      responses,
+      errors,
+      isAskingOrHolding,
+    } = await requestSilently({
+      params: { keys: ["name"] },
+      isOneClickSignIn: true,
+    });
+
+    authorizationStore.setFlow({ type: "regular" });
+    await handling;
+
+    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(errors).toEqual([]);
+    expect(isAskingOrHolding()).toBe(false);
+  });
+
+  it("are left to the 1-click handler for the details it shares by itself", async () => {
+    const { authorizationStore, handling, responses } = await requestSilently({
+      params: { keys: [GOOGLE_EMAIL_KEY] },
+      isOneClickSignIn: true,
+    });
+
+    authorizationStore.setFlow({
+      type: "1-click-openid",
+      issuer: GOOGLE_ISSUER,
+    });
+    await handling;
+
+    expect(responses).toEqual([]);
+  });
+
+  it("are refused after a 1-click sign-in for details it would ask about", async () => {
+    const { authorizationStore, handling, responses, isAskingOrHolding } =
+      await requestSilently({
+        params: { keys: [GOOGLE_EMAIL_KEY, "name"] },
+        isOneClickSignIn: true,
+      });
+
+    authorizationStore.setFlow({
+      type: "1-click-openid",
+      issuer: GOOGLE_ISSUER,
+    });
+    await handling;
+
+    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(isAskingOrHolding()).toBe(false);
   });
 });

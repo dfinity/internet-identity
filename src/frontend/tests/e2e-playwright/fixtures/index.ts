@@ -18,6 +18,7 @@ import { test as appleTest } from "./apple";
 import { test as authorizeScreensTest } from "./authorizeScreens";
 import { test as canisterCallsTest } from "./canisterCalls";
 import { test as scriptedAppTest } from "./scriptedApp";
+import { test as redirectAppTest } from "./redirectApp";
 
 export const test = mergeTests(
   inertWorkaroundTest,
@@ -39,4 +40,5 @@ export const test = mergeTests(
   authorizeScreensTest,
   canisterCallsTest,
   scriptedAppTest,
+  redirectAppTest,
 );

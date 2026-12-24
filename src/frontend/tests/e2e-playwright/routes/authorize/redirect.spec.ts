@@ -3,7 +3,12 @@ import { IDL } from "@icp-sdk/core/candid";
 import { test } from "../../fixtures";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
-import { addVirtualAuthenticator, fromBase64, II_URL } from "../../utils";
+import {
+  addVirtualAuthenticator,
+  fromBase64,
+  II_URL,
+  toBase64,
+} from "../../utils";
 
 // Authorize over the ICRC-167 URL (redirect) transport — the same flows the
 // window/postMessage specs cover, driven single-tab through the test app's
@@ -218,6 +223,57 @@ test.describe("Authorize over the redirect transport", () => {
       openIdUsers,
     }) => {
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
+    });
+  });
+});
+
+test.describe("Silent requests for details over the redirect transport", () => {
+  const detailsRequest = (keys: string[]) => ({
+    id: "details",
+    method: "ii-icrc3-attributes",
+    params: {
+      keys,
+      nonce: toBase64(crypto.getRandomValues(new Uint8Array(32))),
+    },
+  });
+
+  test("are refused without showing anything", async ({ redirectApp }) => {
+    await redirectApp.open([detailsRequest(["email"])], { prompt: "none" });
+
+    expect(await redirectApp.responses()).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "details",
+        error: { code: 3002, message: "Interaction required" },
+      },
+    ]);
+  });
+
+  test("are answered after a 1-click sign-in for the details it shares by itself", async ({
+    redirectApp,
+    page,
+    openIdUsers,
+    signInWithOpenId,
+  }) => {
+    const { issuer, id, claims } = openIdUsers[0];
+    const emailKey = `openid:${issuer.url}:email`;
+    await redirectApp.open(
+      [redirectApp.signInRequest(), detailsRequest([emailKey])],
+      { prompt: "none", openid: issuer.url },
+    );
+    await signInWithOpenId(page, id);
+
+    const [signInResponse, detailsResponse] = await redirectApp.responses();
+    expect(signInResponse).toMatchObject({
+      id: "sign-in",
+      result: { signerDelegation: expect.any(Array) },
+    });
+    expect(detailsResponse).toMatchObject({
+      id: "details",
+      result: { data: expect.any(String) },
+    });
+    expect(decodeIcrc3TextEntries(detailsResponse.result.data)).toMatchObject({
+      [emailKey]: claims.email,
     });
   });
 });

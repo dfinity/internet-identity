@@ -2,6 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   AttributesParamsSchema,
   Icrc3AttributesParamsSchema,
+  INTERACTION_REQUIRED_ERROR_CODE,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
@@ -18,6 +19,7 @@ import {
 import {
   type AuthorizationFlow,
   type Authorized,
+  authorizationPromptStore,
   authorizationStore,
   authorizedStore,
 } from "$lib/stores/authorization.store";
@@ -988,6 +990,26 @@ export const handleIcrc3ConsentAttributes =
 
     const requestedKeys = paramsResult.data.keys;
 
+    const { prompt, isOneClickSignIn } = get(authorizationPromptStore);
+    const isSilent = prompt === "none";
+    const refuseSilentRequest = () =>
+      channel.send({
+        jsonrpc: "2.0",
+        id: requestId,
+        error: {
+          code: INTERACTION_REQUIRED_ERROR_CODE,
+          message: "Interaction required",
+        },
+      });
+    // Only a 1-click sign-in can share details without a screen, and its flow is known
+    // once the user is back from the provider. Any other silent request for details is
+    // refused at once, also beside an `icrc34_delegation` request, which ignores
+    // `prompt=none` and shows the sign-in screens. `ii_session_delegation` respects it.
+    if (isSilent && isOneClickSignIn !== true) {
+      await refuseSilentRequest();
+      return;
+    }
+
     // Held from here until this request knows its answer, its wait behind another
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
@@ -1003,6 +1025,11 @@ export const handleIcrc3ConsentAttributes =
           requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
     if (oneClickHandlerWillHandle) {
       releaseScreen();
+      return;
+    }
+    if (isSilent) {
+      releaseScreen();
+      await refuseSilentRequest();
       return;
     }
 
