@@ -73,6 +73,26 @@ describe("selectAppAccount", () => {
     });
   });
 
+  it("selects the numbered account where the hint names a primary account from before and after it got a name", async () => {
+    await Promise.all(
+      [undefined, BigInt(7)].map((accountNumber) =>
+        app.rememberAppAccount(
+          { identityNumber: KNOWN_IDENTITY, accountNumber, origin: ORIGIN },
+          { accountPrincipal: HINT },
+        ),
+      ),
+    );
+    app.setHint(HINT);
+
+    await app.selectAppAccount(ORIGIN, false);
+
+    expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+    expect(get(app.appAccountStore)).toEqual({
+      identityNumber: KNOWN_IDENTITY,
+      accountNumber: BigInt(7),
+    });
+  });
+
   const unusableHints: {
     name: string;
     hint: string | undefined;
@@ -96,18 +116,6 @@ describe("selectAppAccount", () => {
       name: "a hint for another app",
       hint: HINT,
       accounts: [{ identityNumber: KNOWN_IDENTITY, origin: OTHER_ORIGIN }],
-    },
-    {
-      name: "a hint that names several accounts",
-      hint: HINT,
-      accounts: [
-        { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
-        {
-          identityNumber: KNOWN_IDENTITY,
-          accountNumber: BigInt(7),
-          origin: ORIGIN,
-        },
-      ],
     },
     {
       name: "a hint for an identity removed from this browser",
