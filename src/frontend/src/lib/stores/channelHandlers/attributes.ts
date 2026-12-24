@@ -1097,6 +1097,9 @@ const askForAttributes = async ({
         authorizedIdentity.authorized.shouldShareAsBefore &&
         knownRequestedKeys.length > 0
       ) {
+        const isUpToDate = question.areEarlierAnswersMade(
+          authorizedIdentity.authorized,
+        );
         const outcome = await shareKnownKeysAsBefore(
           authorizedIdentity,
           releasePassScreen,
@@ -1104,7 +1107,7 @@ const askForAttributes = async ({
         if (outcome !== "ask") {
           return outcome === null || outcome === "restart"
             ? outcome
-            : { ...outcome, authorizedIdentity };
+            : { ...outcome, authorizedIdentity, isUpToDate };
         }
       }
       return resolveConsentPipeline({
@@ -1190,6 +1193,7 @@ const askForAttributes = async ({
           continue;
         }
         const isOutdated =
+          !answer.isUpToDate ||
           Date.now() - answer.certifiedAtMillis > MAX_CERTIFIED_ANSWER_AGE_MS;
         const latestAnswer = isOutdated
           ? await shareKnownKeysAsBefore(answer.authorizedIdentity, () => {})
