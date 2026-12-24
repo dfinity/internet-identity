@@ -44,13 +44,13 @@ const SignedInAccountsSchema = z.record(
 );
 
 const readSignedInAccounts = (): z.infer<typeof SignedInAccountsSchema> => {
-  const storedText = sessionStorage.getItem(
-    storeSessionStorageKey.SignedInAccounts,
-  );
-  if (storedText === null) {
-    return {};
-  }
   try {
+    const storedText = sessionStorage.getItem(
+      storeSessionStorageKey.SignedInAccounts,
+    );
+    if (storedText === null) {
+      return {};
+    }
     const storedAccounts = SignedInAccountsSchema.parse(JSON.parse(storedText));
     return Object.fromEntries(
       Object.entries(storedAccounts).filter(
@@ -77,12 +77,18 @@ export const rememberSignedInAccount = (
       signedInAtMillis: Date.now(),
     },
   };
-  sessionStorage.setItem(
-    storeSessionStorageKey.SignedInAccounts,
-    JSON.stringify(signedInAccounts, (_, value: unknown) =>
-      typeof value === "bigint" ? value.toString() : value,
-    ),
-  );
+  try {
+    // Removed first, so an earlier sign-in never stays where this one can't be stored.
+    sessionStorage.removeItem(storeSessionStorageKey.SignedInAccounts);
+    sessionStorage.setItem(
+      storeSessionStorageKey.SignedInAccounts,
+      JSON.stringify(signedInAccounts, (_, value: unknown) =>
+        typeof value === "bigint" ? value.toString() : value,
+      ),
+    );
+  } catch {
+    // The next question then opens on the identity used last.
+  }
 };
 
 /** The account of the sign-in before this page load, unless the app has changed its hint

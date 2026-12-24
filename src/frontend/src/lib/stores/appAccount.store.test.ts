@@ -177,6 +177,7 @@ describe("selectAppAccount", () => {
 describe("a question that comes in a page load after the sign-in", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   const ACCOUNT = { identityNumber: KNOWN_IDENTITY, accountNumber: BigInt(7) };
@@ -245,6 +246,32 @@ describe("a question that comes in a page load after the sign-in", () => {
       expect(get(app.appAccountStore) !== undefined).toBe(isRemembered);
     },
   );
+
+  it("forgets the sign-in before where the browser can't store another one", async () => {
+    app.rememberSignedInAccount(ORIGIN, {
+      identityNumber: LAST_USED_IDENTITY,
+      accountNumber: undefined,
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    await signInThenLoadPage(undefined, undefined);
+
+    await app.selectAppAccount(ORIGIN, true);
+
+    expect(get(app.appAccountStore)).toBeUndefined();
+  });
+
+  it("opens on the identity used last where the browser refuses its storage", async () => {
+    await signInThenLoadPage(undefined, undefined);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+
+    await app.selectAppAccount(ORIGIN, true);
+
+    expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
+  });
 
   it("does not tell another app about the sign-in", async () => {
     await signInThenLoadPage(undefined, undefined);
