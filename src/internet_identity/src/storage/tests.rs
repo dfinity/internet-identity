@@ -8441,6 +8441,27 @@ mod attribute_decision_limit_tests {
     }
 
     #[test]
+    fn should_keep_choices_of_a_recently_used_account_missing_from_the_principal_index() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        for index in 0..40 {
+            let account = default_account(anchor_number, index);
+            use_and_decide(&mut storage, &account, index + 1, 25);
+        }
+        let unindexed_account = default_account(anchor_number, 39);
+        let unindexed_principal = storage.account_principal_for_testing(&unindexed_account);
+        storage
+            .lookup_account_with_principal_memory
+            .remove(&unindexed_principal)
+            .expect("the index holds the account");
+
+        use_and_decide(&mut storage, &default_account(anchor_number, 40), 41, 1);
+
+        assert_eq!(kept_decision_count(&storage, &unindexed_account), 25);
+        let oldest_account = default_account(anchor_number, 0);
+        assert_eq!(kept_decision_count(&storage, &oldest_account), 0);
+    }
+
+    #[test]
     fn should_stop_dropping_choices_at_900() {
         let (mut storage, anchor_number) = storage_with_anchor();
         let oldest_account = default_account(anchor_number, 0);

@@ -3795,9 +3795,24 @@ impl<M: Memory + Clone> Storage<M> {
             let references = self
                 .stored_account_references(anchor_number, application_number)
                 .unwrap_or_default();
+            // Derived rather than looked up in the principal index, which has no entry for
+            // an account listed before the index existed.
+            let account_keys = self
+                .stable_application_memory
+                .get(&application_number)
+                .zip(self.salt())
+                .map(|(application, salt)| {
+                    self.account_principals(
+                        anchor_number,
+                        application_number,
+                        &application.origin,
+                        salt,
+                        &references,
+                    )
+                })
+                .unwrap_or_default();
             for (principal, decision_count) in decision_counts {
-                let account_key = self.lookup_account_with_principal_memory.get(&principal);
-                let last_used = account_key.and_then(|account_key| {
+                let last_used = account_keys.get(&principal).and_then(|account_key| {
                     references
                         .iter()
                         .find(|reference| reference.account_number == account_key.account_number)?
