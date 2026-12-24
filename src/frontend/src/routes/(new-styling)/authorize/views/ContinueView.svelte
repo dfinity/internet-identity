@@ -17,6 +17,7 @@
   import {
     appAccountStore,
     forgetMissingAppAccount,
+    pickAppAccount,
     refreshAppAccount,
   } from "$lib/stores/appAccount.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
@@ -438,6 +439,7 @@
           $authenticationStore?.identityNumber,
         );
       }
+      pickAppAccount({ identityNumber: selectedIdentityNumber, accountNumber });
       onAuthorize(
         Promise.resolve(accountNumber),
         effectiveAccessLevel,
