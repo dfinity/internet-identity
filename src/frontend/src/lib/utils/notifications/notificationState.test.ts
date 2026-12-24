@@ -739,6 +739,17 @@ describe("where a Home Screen app delivers", () => {
       expect(switchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
     });
 
+    it("asks where it can't be read whether this dapp is switched off in the app", async () => {
+      appStatus.mockResolvedValue({ kind: "app", app: app() });
+      switchedOff.mockRejectedValue(new Error("offline"));
+
+      await expect(resolve(true)).resolves.toMatchObject({
+        screen: "enable",
+        consented: true,
+        installFirst: false,
+      });
+    });
+
     it("offers the install where the app holds no subscription", async () => {
       appStatus.mockResolvedValue({
         kind: "app",
