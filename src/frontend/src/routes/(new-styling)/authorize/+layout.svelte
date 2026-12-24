@@ -119,6 +119,9 @@
     // OpenID/SSO 1-click flows gate on channel establishment
     return $channelStore !== undefined;
   });
+  // Whether the user signs in on the regular screens, which also follow a 1-click sign-in
+  // that failed or was canceled.
+  const isRegularFlow = $derived($authorizationStore?.flow?.type === "regular");
   // The screens that ask something keep the header, so the user can switch identities
   // or sign out before answering, and a held screen keeps what it was shown with.
   const showHeaderFooter = $derived.by(() => {
@@ -127,7 +130,7 @@
     }
     switch ($authorizeScreenStore.type) {
       case "sign-in":
-        return flow === "normal";
+        return isRegularFlow;
       case "attributes":
       case "notifications":
       case "notification-check":
@@ -202,7 +205,7 @@
     if (
       $authenticationStore?.identityNumber === identityNumber &&
       $authorizedStore === undefined &&
-      flow !== "openid-resume"
+      isRegularFlow
     ) {
       authenticationStore.reset();
       sessionStore.reset();

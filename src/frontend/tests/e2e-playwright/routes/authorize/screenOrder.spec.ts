@@ -448,6 +448,29 @@ test.describe("1-click sign-ins", () => {
     });
   }
 
+  test("offers other identities after a canceled 1-click sign-in", async ({
+    openIdUsers,
+    cancelOpenIdSignIn,
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { openid: openIdUsers[0].issuer.url },
+      signInAtProvider: cancelOpenIdSignIn,
+    });
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+
+    const switchIdentity = authPage.getByRole("button", {
+      name: "Switch identity",
+    });
+    await expect(switchIdentity).toContainText(identities[0].name);
+    await switchIdentity.click();
+    await expect(
+      authPage.getByRole("button", { name: "Add identity" }),
+    ).toBeVisible();
+  });
+
   test("continues on the regular screens after a failed 1-click sign-in", async ({
     openIdUsers,
     signInWithOpenId,
