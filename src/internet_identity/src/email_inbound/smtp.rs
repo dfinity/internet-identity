@@ -62,7 +62,6 @@
 //! it probe the canister for which nonces exist.
 
 use super::pending::{self, PartialVerification, PendingKind, PendingStatus};
-use crate::anchor_management::tentative_device_registration;
 use crate::dkim::DkimSignature;
 use crate::state;
 use internet_identity_interface::internet_identity::types::email_challenge::{
@@ -858,10 +857,6 @@ pub(super) fn bind_credential(
     now_secs: u64,
 ) -> Result<(), EmailChallengeError> {
     let mut a = state::anchor(anchor);
-    let is_replacing_another_address = a
-        .email_recovery
-        .iter()
-        .any(|credential| !credential.address.eq_ignore_ascii_case(claimed_address));
     // `email_recovery` is a `Vec` in the data model; the API caps it
     // at one entry, so any prior binding is replaced (and we leave it
     // up to the caller to assert "only one" via the prepare path).
@@ -883,11 +878,6 @@ pub(super) fn bind_credential(
         }
         other => EmailChallengeError::InternalCanisterError(format!("write anchor: {other:?}")),
     })?;
-    // A replaced address no longer authorizes for the anchor, so the
-    // pending device registration it may have started ends with it.
-    if is_replacing_another_address {
-        tentative_device_registration::exit_device_registration_mode(anchor);
-    }
     Ok(())
 }
 

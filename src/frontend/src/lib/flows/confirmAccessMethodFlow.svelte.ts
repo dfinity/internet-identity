@@ -3,7 +3,6 @@ import { authenticatedStore } from "$lib/stores/authentication.store";
 import { secureRandomId, throwCanisterError, waitFor } from "$lib/utils/utils";
 import { SvelteURL } from "svelte/reactivity";
 import { POLL_INTERVAL_MS } from "$lib/constants/polling.constants";
-import { authnMethodEqual } from "$lib/utils/webAuthn";
 
 export class ConfirmAccessMethodFlow {
   #view = $state<
@@ -11,7 +10,6 @@ export class ConfirmAccessMethodFlow {
   >("continueOnNewDevice");
   #newDeviceLink = $state<URL>();
   #sessionExpiration = $state<bigint>();
-  #abortController = new AbortController();
 
   get view() {
     return this.#view;
@@ -44,18 +42,16 @@ export class ConfirmAccessMethodFlow {
         const info = await actor
           .identity_info(identityNumber)
           .then(throwCanisterError);
-        if (this.#abortController.signal.aborted) {
-          return;
-        }
+        // Exit if registration window was closed
         if (info.authn_method_registration[0] === undefined) {
-          throw new Error("Registration ended before a new device joined");
+          break;
         }
         // Show confirmation code view if we got a pending session
         if (info.authn_method_registration[0]?.session[0] !== undefined) {
           this.#sessionExpiration =
             info.authn_method_registration[0].expiration;
           this.#view = "enterConfirmationCode";
-          return;
+          break;
         }
         // Wait before retrying
         await waitFor(POLL_INTERVAL_MS);
@@ -67,14 +63,8 @@ export class ConfirmAccessMethodFlow {
     }
   };
 
-  /** Resolves to `"cancelled"` when `cancelRegistration` stopped it before the registration closed. */
-  confirmDevice = async (
-    confirmationCode: string,
-  ): Promise<"confirmed" | "cancelled"> => {
+  confirmDevice = async (confirmationCode: string): Promise<void> => {
     const { actor, identityNumber } = get(authenticatedStore);
-    const { authn_methods: existingAuthnMethods } = await actor
-      .identity_info(identityNumber)
-      .then(throwCanisterError);
     await actor
       .authn_method_confirm(identityNumber, confirmationCode)
       .then(throwCanisterError);
@@ -87,40 +77,14 @@ export class ConfirmAccessMethodFlow {
       const info = await actor
         .identity_info(identityNumber)
         .then(throwCanisterError);
-      if (this.#abortController.signal.aborted) {
-        return "cancelled";
-      }
-      // The registration window closes when the new device adds its passkey,
-      // and also when it is ended without one, as removing or replacing an
-      // access method does.
+      // Return when registration window is closed
       if (info.authn_method_registration[0] === undefined) {
-        const isAuthnMethodAdded = info.authn_methods.some(
-          (authnMethod) =>
-            !existingAuthnMethods.some((existingAuthnMethod) =>
-              authnMethodEqual(existingAuthnMethod, authnMethod),
-            ),
-        );
-        const isEveryExistingAuthnMethodKept = existingAuthnMethods.every(
-          (existingAuthnMethod) =>
-            info.authn_methods.some((authnMethod) =>
-              authnMethodEqual(existingAuthnMethod, authnMethod),
-            ),
-        );
-        if (!isAuthnMethodAdded || !isEveryExistingAuthnMethodKept) {
-          throw new Error("Registration ended without adding a passkey");
-        }
-        return "confirmed";
+        return;
       }
       // Wait before retrying
       await waitFor(POLL_INTERVAL_MS);
     }
     throw new Error("Registration not completed within time window");
-  };
-
-  /** Stops polling without reporting the closed registration, then exits registration mode. */
-  cancelRegistration = async (): Promise<void> => {
-    this.#abortController.abort();
-    await this.exitRegistrationMode();
   };
 
   exitRegistrationMode = async (): Promise<void> => {

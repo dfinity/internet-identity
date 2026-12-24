@@ -405,7 +405,7 @@ fn assert_ingress_enforcement(
         &session,
         canister_id,
         "call",
-        "authn_method_registration_mode_exit",
+        "enter_device_registration_mode",
         update_arg,
         false,
     );

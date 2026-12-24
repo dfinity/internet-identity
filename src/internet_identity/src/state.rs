@@ -48,7 +48,7 @@ thread_local! {
 pub struct TentativeDeviceRegistration {
     pub expiration: Timestamp,
     pub state: RegistrationState,
-    pub id: ValidatedRegistrationId,
+    pub id: Option<ValidatedRegistrationId>,
 }
 
 /// Registration state of new devices added using either:

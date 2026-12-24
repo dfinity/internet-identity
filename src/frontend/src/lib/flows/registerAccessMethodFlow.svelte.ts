@@ -56,7 +56,7 @@ export class RegisterAccessMethodFlow {
       )[0];
       if (identityNumber !== undefined) {
         this.#identityNumber = identityNumber;
-        return this.#registerSession(identityNumber, registrationId);
+        return this.#registerSession(identityNumber);
       }
       // Wait before retrying
       await waitFor(POLL_INTERVAL_MS);
@@ -64,15 +64,12 @@ export class RegisterAccessMethodFlow {
     throw new Error("Registration not completed within time window");
   };
 
-  #registerSession = async (
-    identityNumber: bigint,
-    registrationId: string,
-  ): Promise<void> => {
+  #registerSession = async (identityNumber: bigint): Promise<void> => {
     const session = get(sessionStore);
     // Note: session.actor uses a self-authenticating identity (ECDSAKeyIdentity)
     // not an anonymous identity
     const confirmation = await session.actor
-      .authn_method_session_register(identityNumber, [registrationId])
+      .authn_method_session_register(identityNumber)
       .then(throwCanisterError);
     const expiration = confirmation.expiration;
     this.#confirmationCode = confirmation.confirmation_code;

@@ -154,10 +154,9 @@ pub fn replace_device(
     old_device: DeviceKey,
     new_device: DeviceData,
 ) -> Operation {
-    // Drop pending email challenges and the pending device registration before
-    // mutating the auth set so neither, started under the replaced device, can finish.
+    // Drop pending email challenges before mutating the auth set so a
+    // prepare started under the replaced device cannot finalize.
     crate::email_inbound::drop_challenges_for_anchor(anchor_number);
-    tentative_device_registration::exit_device_registration_mode(anchor_number);
 
     anchor
         .remove_device(&old_device)
@@ -181,10 +180,9 @@ pub fn remove_device(
     anchor: &mut Anchor,
     device_key: DeviceKey,
 ) -> Operation {
-    // Drop pending email challenges and the pending device registration before
-    // mutating the auth set so neither, started under the removed device, can finish.
+    // Drop pending email challenges before mutating the auth set so a
+    // prepare started under the removed device cannot finalize.
     crate::email_inbound::drop_challenges_for_anchor(anchor_number);
-    tentative_device_registration::exit_device_registration_mode(anchor_number);
 
     anchor
         .remove_device(&device_key)
@@ -275,7 +273,6 @@ pub fn remove_openid_credential(
         .find(|c| &c.iss == iss && &c.sub == sub && &c.aud == aud)
         .ok_or(AnchorError::OpenIdCredentialNotFound)?;
     crate::email_inbound::drop_challenges_for_anchor(anchor.anchor_number());
-    tentative_device_registration::exit_device_registration_mode(anchor.anchor_number());
     anchor.remove_openid_credential(key)?;
     Ok(Operation::RemoveOpenIdCredential { iss: iss.clone() })
 }
