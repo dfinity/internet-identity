@@ -3,10 +3,7 @@
   import type { Snippet } from "svelte";
   import type { OpenIdConfig } from "$lib/globals";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
-  import {
-    authenticationStore,
-    isAuthenticatedStore,
-  } from "$lib/stores/authentication.store";
+  import { isAuthenticatedStore } from "$lib/stores/authentication.store";
   import {
     channelStore,
     establishedChannelStore,
@@ -45,14 +42,13 @@
   import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
   import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
   import {
-    refreshAppAccount,
+    authorizeOneClick,
     selectAppIdentity,
   } from "$lib/stores/appAccount.store";
 
   // --- OpenID resume imports ---
   import {
     authorizationContextStore,
-    type AuthorizationFlow,
     authorizationStore,
     requestedMaxTimeToLiveStore,
   } from "$lib/stores/authorization.store";
@@ -388,22 +384,6 @@
     openIdResumeProcessing = false;
     selectAppIdentity();
     authorizationStore.setFlow({ type: "regular" });
-  };
-
-  /** Authorizes the identity a 1-click sign-in signed in, with the account the app is
-   *  using where that is one of this identity. */
-  const authorizeOneClick = (flow: AuthorizationFlow) => {
-    const accountNumberPromise = Promise.all([
-      waitForStore(authenticationStore),
-      waitForStore(authorizationStore, (context) => context?.effectiveOrigin),
-    ])
-      .then(([authenticated, origin]) =>
-        refreshAppAccount(authenticated, origin),
-      )
-      .then((account) => account?.accountNumber);
-    authorizationStore.setFlow(flow);
-    // 1-click flow: no access-level toggle, always full access.
-    authorizationStore.authorize(accountNumberPromise, "full-access");
   };
 
   /** Process the OpenID callback and authorize. */

@@ -4,6 +4,7 @@ import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
 import { get, type Writable } from "svelte/store";
+import type { PrepareIcrc3AttributeRequest } from "$lib/generated/internet_identity_types";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
 import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
 import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
@@ -198,7 +199,13 @@ const createActor = async () => {
       verified_emails: [],
       openid_credentials: [],
     }),
-    prepare_icrc3_attributes: respondWith({ message: new Uint8Array(1) }),
+    // Without a value it asks for the user's earlier choice, and there is none.
+    prepare_icrc3_attributes: ({ attributes }: PrepareIcrc3AttributeRequest) =>
+      Promise.resolve(
+        attributes.some(({ value }) => value.length === 0)
+          ? { Err: { ConsentRequired: null } }
+          : { Ok: { message: new Uint8Array(1) } },
+      ),
     get_icrc3_attributes: respondWith({ signature: new Uint8Array(1) }),
   };
 };
@@ -212,7 +219,8 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/channelStore");
   const { authorizationPromptStore, authorizationStore } =
     await import("$lib/stores/authorization.store");
-  const { appAccountStore } = await import("$lib/stores/appAccount.store");
+  const { appAccountStore, authorizeOneClick } =
+    await import("$lib/stores/appAccount.store");
   const { rememberAppAccount } = await import("$lib/stores/app-session.store");
   const { lastUsedIdentitiesStore } =
     await import("$lib/stores/last-used-identities.store");
@@ -225,7 +233,6 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/notificationConsent.store");
   const { authenticationStore } =
     await import("$lib/stores/authentication.store");
-  const { waitForStore } = await import("$lib/utils/utils");
   const { default: featureFlags } = await import("$lib/state/featureFlags");
   featureFlags.PUSH_NOTIFICATIONS.set(true);
   const signedInStore = authenticationStore as unknown as Writable<unknown>;
@@ -311,26 +318,22 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
         actor: Object.fromEntries(
           Object.entries(await createActor()).map(([method, call]) => [
             method,
-            () => {
+            (request: PrepareIcrc3AttributeRequest) => {
               steps.push(method);
               return method === failingMethod
                 ? Promise.reject(new Error("refused"))
-                : call();
+                : call(request);
             },
           ]),
         ),
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
-      // A 1-click sign-in reads its account for the origin that a request sets.
-      const accountNumberPromise =
-        flow.type === "regular"
-          ? Promise.resolve(undefined)
-          : waitForStore(
-              authorizationStore,
-              (context) => context?.effectiveOrigin,
-            ).then(() => undefined);
+      if (flow.type !== "regular") {
+        authorizeOneClick(flow);
+        return;
+      }
       authorizationStore.authorize(
-        accountNumberPromise,
+        Promise.resolve(undefined),
         "full-access",
         undefined,
         false,
