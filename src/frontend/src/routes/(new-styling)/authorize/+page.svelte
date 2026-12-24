@@ -400,8 +400,7 @@
     // The marker is set by `initiateSso` for the `?sso=<domain>` path.
     // If present, treat the returning JWT as a 1-click SSO flow so the
     // attribute consent handler auto-approves `sso:<domain>:<key>` keys
-    // instead of `openid:<issuer>:<key>` ones. Clear it so a stale
-    // marker can't leak into a subsequent direct-OpenID round-trip.
+    // instead of `openid:<issuer>:<key>` ones.
     const ssoDomain = sessionStorage.getItem("ii-sso-1-click-domain");
     sessionStorage.removeItem("ii-sso-1-click-domain");
     // SSO is never tracked as a last-used identity.
@@ -526,6 +525,9 @@
 
   onMount(() => {
     if (data.flow === "openid-init") {
+      // An SSO sign-in the user left at the provider keeps its marker, and this
+      // one would come back as that sign-in.
+      sessionStorage.removeItem("ii-sso-1-click-domain");
       initiateOpenId(data.config);
     } else if (data.flow === "sso-init") {
       startSso(data.domain, data.derivationOrigin);

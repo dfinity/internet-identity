@@ -3,7 +3,7 @@ import { IDL } from "@icp-sdk/core/candid";
 import { test } from "../../fixtures";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
-import { addVirtualAuthenticator, fromBase64 } from "../../utils";
+import { addVirtualAuthenticator, fromBase64, II_URL } from "../../utils";
 
 // Authorize over the ICRC-167 URL (redirect) transport — the same flows the
 // window/postMessage specs cover, driven single-tab through the test app's
@@ -133,6 +133,44 @@ test.describe("Authorize over the redirect transport", () => {
       openIdUsers,
     }) => {
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
+    });
+  });
+
+  test.describe("1-click OpenID after 1-click SSO in the same tab", () => {
+    test.use({
+      openIdConfig: {
+        defaultPort: DEFAULT_OPENID_PORT,
+        createUsers: [{ claims: { name: "John Doe" } }],
+      },
+    });
+
+    test("authenticates after the SSO sign-in was canceled", async ({
+      page,
+      testApp,
+      openIdUsers,
+      signInWithOpenId,
+      cancelOpenIdSignIn,
+    }) => {
+      const [user] = openIdUsers;
+      const ssoUrl = new URL("/authorize", II_URL);
+      ssoUrl.searchParams.set("sso", SSO_DISCOVERY_DOMAIN);
+      const openIdUrl = new URL("/authorize", II_URL);
+      openIdUrl.searchParams.set("openid", user.issuer.url);
+
+      await testApp.open({ authorizeUrl: ssoUrl.href, transport: "redirect" });
+      await testApp.startSignInByRedirect();
+      await cancelOpenIdSignIn(page);
+      await expect(
+        page.getByRole("button", { name: user.issuer.name }),
+      ).toBeVisible();
+
+      await testApp.open({
+        authorizeUrl: openIdUrl.href,
+        transport: "redirect",
+      });
+      await testApp.startSignInByRedirect();
+      await signInWithOpenId(page, user.id);
+      await testApp.waitUntilSignedIn();
     });
   });
 
