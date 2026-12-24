@@ -9,13 +9,15 @@ use super::switch_off::{
 };
 use super::*;
 use candid::Principal;
+use canister_tests::api::internet_identity::api_v2::{identity_info, identity_properties_replace};
 use canister_tests::api::internet_identity::notifications::{
     disable_notification_app, list_notification_app_applications,
 };
 use internet_identity_interface::internet_identity::types::{
     AppDisablePwaWebPushSubscriptionResult, DisableNotificationAppRequest,
-    ListNotificationAppApplicationsError, ListNotificationAppApplicationsRequest,
-    NotificationAppApplication, NotificationAppApplicationDelivery, NotificationAppApplications,
+    IdentityPropertiesReplace, ListNotificationAppApplicationsError,
+    ListNotificationAppApplicationsRequest, NotificationAppApplication,
+    NotificationAppApplicationDelivery, NotificationAppApplications,
 };
 
 /// The seed of the browser on the identity's second phone.
@@ -178,6 +180,21 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
     grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
         .expect("grant refused");
+    for key in [safari(), alerts()] {
+        assert_eq!(
+            try_list(&env, canister_id, key, anchor)
+                .expect("list refused")
+                .applications,
+            vec![
+                delivered_by_alerts(),
+                NotificationAppApplication {
+                    origin: OTHER_APP.to_string(),
+                    ..delivered_by_alerts()
+                },
+            ]
+        );
+    }
+
     revoke_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
         .expect("revoke refused");
 
@@ -191,6 +208,34 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
     assert!(only_application(&env, canister_id, alerts(), anchor)
         .last_notified
         .is_some());
+    Ok(())
+}
+
+#[test]
+fn should_answer_the_identitys_name_and_when_it_was_created() -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, _) = install_with_alerts(&env);
+    let identity_name = Some("Alice".to_string());
+    identity_properties_replace(
+        &env,
+        canister_id,
+        principal_1(),
+        anchor,
+        &IdentityPropertiesReplace {
+            name: identity_name.clone(),
+        },
+    )?
+    .expect("naming the identity refused");
+    let created_at = identity_info(&env, canister_id, principal_1(), anchor)?
+        .expect("identity_info refused")
+        .created_at
+        .expect("a new identity has a creation time");
+
+    for key in [safari(), alerts()] {
+        let listed = try_list(&env, canister_id, key, anchor).expect("list refused");
+        assert_eq!(listed.identity_name, identity_name);
+        assert_eq!(listed.identity_created_at, Some(created_at));
+    }
     Ok(())
 }
 
@@ -234,6 +279,24 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
             ..delivered_by_alerts()
         }
     );
+}
+
+#[test]
+fn should_not_name_the_device_of_an_unlinked_installed_web_app_once_it_is_disabled() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    assert_eq!(
+        on_phone(&env, &phone).unlinked_installed_apps,
+        vec![chrome_on_a_mac()]
+    );
+
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    assert_eq!(on_phone(&env, &phone), delivered_by_alerts());
 }
 
 #[test]
@@ -334,6 +397,10 @@ fn should_name_an_installed_web_app_linked_to_an_entry_unused_for_too_long_to_no
     install_alerts(&env, phone.canister_id, phone.anchor);
     let phone = link(&env, phone);
     let other_alerts = install_alerts_on_another_phone(&env, &phone);
+    assert_eq!(
+        only_application(&env, phone.canister_id, other_alerts, phone.anchor),
+        delivered_by_alerts()
+    );
 
     env.advance_time(Duration::from_secs(61 * 24 * 60 * 60));
     for browser_seed in [5, OTHER_PHONE_SEED] {
