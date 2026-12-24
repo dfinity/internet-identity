@@ -185,6 +185,30 @@ describe("an answer", () => {
     expect(await isSettled(settledAnswers)).toBe(true);
   });
 
+  it.each(["settled", "given up"])(
+    "is made only once the one to an earlier question of its kind is %s",
+    async (ending) => {
+      const earlierQuestion = app.receiveQuestion("attributes");
+      const laterQuestion = app.receiveQuestion("attributes");
+      const signIn = app.receiveSignIn();
+      const authorized = app.authorizeAs(BigInt(10_000));
+      const earlierReadiness = earlierQuestion.waitForSignIn(authorized);
+      const laterReadiness = laterQuestion.waitForSignIn(authorized);
+
+      void signIn.waitForSettledAnswers(authorized);
+      expect(await earlierReadiness).toBe("ready");
+      expect(await isSettled(laterReadiness)).toBe(false);
+
+      if (ending === "settled") {
+        void earlierQuestion.settle(authorized);
+      } else {
+        earlierQuestion.close();
+      }
+      expect(await isSettled(laterReadiness)).toBe(true);
+      expect(await laterReadiness).toBe("ready");
+    },
+  );
+
   it("stays held for a second sign-in once the first is sent", async () => {
     const question = app.receiveQuestion("attributes");
     const firstSignIn = app.receiveSignIn();

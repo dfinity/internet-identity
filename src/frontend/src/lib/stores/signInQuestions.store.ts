@@ -13,8 +13,10 @@
  * together is treated the same in every order.
  *
  * An answer that takes a call to the canister is made once every question is answered, and
- * the sign-in waits for it. Answers go out once the sign-in they hold is sent. So the app
- * gets neither where one of the two fails.
+ * the sign-in waits for it. Answers to questions of one kind are made one at a time, in
+ * the order of the questions, so the canister remembers the user's last choice. Answers go
+ * out once the sign-in they hold is sent. So the app gets neither where one of the two
+ * fails.
  */
 import { derived, get, type Readable, writable } from "svelte/store";
 import {
@@ -182,8 +184,8 @@ export interface Question {
   getCheckAnswer: (origin: string) => CheckAnswer | undefined;
   /** Reports that the user answered as `authorized`, and resolves once the answer to the
    *  app may be made: `"ready"` once nothing else has to be asked before the sign-in goes
-   *  out, or `"switched"` where the user switched identity first and has to be asked
-   *  again. */
+   *  out and the answers to earlier questions of this kind are made, or `"switched"` where
+   *  the user switched identity first and has to be asked again. */
   waitForSignIn: (authorized: Authorized) => Promise<"ready" | "switched">;
   /** Reports that the answer for `authorized` is made, and resolves once it may go to the
    *  app: `"released"`, or `"switched"` where the user switched identity first and
@@ -248,9 +250,16 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
     waitForSignIn: async (authorized) => {
       question.answeredAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
-      const outcome = await waitUnlessSwitched(authorized, ({ signIns }) => {
-        const signIn = signIns.find(holds);
-        return signIn === undefined || signIn.readyAs === authorized;
+      const outcome = await waitUnlessSwitched(authorized, (requests) => {
+        const signIn = requests.signIns.find(holds);
+        const unsettledQuestion = requests.questions.find(
+          ({ kind, settledAs }) =>
+            kind === question.kind && settledAs !== authorized,
+        );
+        return (
+          (signIn === undefined || signIn.readyAs === authorized) &&
+          unsettledQuestion === question
+        );
       });
       return outcome === "switched" ? outcome : "ready";
     },
