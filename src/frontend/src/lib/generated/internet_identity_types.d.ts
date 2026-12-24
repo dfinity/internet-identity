@@ -3055,6 +3055,9 @@ export interface SubscriptionDeliveryStatus {
    */
   'probe_sent_at_ns' : [] | [Timestamp],
 }
+/**
+ * Nanoseconds since the Unix epoch.
+ */
 export type Timestamp = bigint;
 export type Token = {};
 /**
