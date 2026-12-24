@@ -633,7 +633,8 @@ const certifyAndSend = async (params: {
  * the user has switched identity or authorized again, so a switch of identity
  * mid-call never sends the earlier account's attributes or error. Resolves
  * `"done"` once the request is answered, or its failure reported through
- * `onError`. `releaseScreen` is called once the answer is certified.
+ * `onError`. `releaseScreen` is called once `prepare_icrc3_attributes` has
+ * succeeded, before the signature of the answer is fetched.
  * `derivationOrigin` has to be validated already.
  */
 const shareAsBefore = async (params: {
