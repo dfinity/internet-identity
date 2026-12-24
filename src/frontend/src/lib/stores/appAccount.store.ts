@@ -166,21 +166,48 @@ export const pickAppAccount = (account: AppAccount): void => {
   );
 };
 
-/** Forgets the app's account and the one the user picked where they are of
- *  `identityNumber` and not in `accounts`, the accounts that identity has at the app. */
-export const forgetMissingAppAccount = (
-  identityNumber: bigint,
-  accounts: AccountInfo[],
-): void => {
-  const keepExistingAccount = (account: AppAccount | undefined) =>
-    account?.identityNumber === identityNumber &&
-    !accounts.some(
-      ({ account_number }) => account_number[0] === account.accountNumber,
-    )
-      ? undefined
-      : account;
-  pickedAccount = keepExistingAccount(pickedAccount);
-  appAccountInternal.update(keepExistingAccount);
+/** Uses the number that the app's account and the one the user picked have now, where they
+ *  are of `identityNumber`, and forgets one that is not in `accounts`: the accounts that
+ *  identity has at `effectiveOrigin`. A primary account named in another window has got a
+ *  number, and is found by its principal, which it keeps. The canister gives no principals,
+ *  so this takes a record of the numbered account in this browser. */
+export const updateAppAccount = async ({
+  identityNumber,
+  accounts,
+  effectiveOrigin,
+}: {
+  identityNumber: bigint;
+  accounts: AccountInfo[];
+  effectiveOrigin: string;
+}): Promise<void> => {
+  const accountRecords = (await appAccountsForOrigin(effectiveOrigin)).filter(
+    (accountRecord) => accountRecord.identityNumber === identityNumber,
+  );
+  const hasAccount = (accountNumber: bigint | undefined) =>
+    accounts.some(({ account_number }) => account_number[0] === accountNumber);
+  const findExistingAccount = (
+    account: AppAccount | undefined,
+  ): AppAccount | undefined => {
+    if (
+      account?.identityNumber !== identityNumber ||
+      hasAccount(account.accountNumber)
+    ) {
+      return account;
+    }
+    const accountPrincipal = accountRecords.find(
+      ({ accountNumber }) => accountNumber === account.accountNumber,
+    )?.record.accountPrincipal;
+    const existingAccount = accountRecords.find(
+      ({ accountNumber, record }) =>
+        record.accountPrincipal === accountPrincipal &&
+        hasAccount(accountNumber),
+    );
+    return existingAccount !== undefined
+      ? { identityNumber, accountNumber: existingAccount.accountNumber }
+      : undefined;
+  };
+  pickedAccount = findExistingAccount(pickedAccount);
+  appAccountInternal.update(findExistingAccount);
 };
 
 /** The account to use at `effectiveOrigin` for the identity signed in: the one the user
@@ -200,7 +227,7 @@ export const refreshAppAccount = async (
   const accounts = await actor
     .get_accounts(identityNumber, effectiveOrigin)
     .then(throwCanisterError);
-  forgetMissingAppAccount(identityNumber, accounts);
+  await updateAppAccount({ identityNumber, accounts, effectiveOrigin });
   return findAccount();
 };
 
