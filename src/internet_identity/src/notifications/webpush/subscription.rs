@@ -377,6 +377,7 @@ mod tests {
     use crate::notifications::installed_app::NotificationAppRef;
     use candid::Principal;
     use internet_identity_interface::internet_identity::types::AnchorNumber;
+    use std::collections::BTreeSet;
 
     const ENDPOINT: &str = "https://relay.example/a";
     const ROTATED: &str = "https://relay.example/b";
@@ -538,9 +539,10 @@ mod tests {
 
         assert_eq!(
             anchor(anchor_number).notification_app(browsers[0]),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: app.id,
                 enabled: false,
+                muted_applications: BTreeSet::new(),
             })
         );
     }

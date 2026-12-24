@@ -25,7 +25,7 @@ pub(crate) enum SwitchApplicationError {
     /// the key speaks for.
     NoNotificationApp,
     /// The identity does not allow the app to notify it, so there is nothing to switch off.
-    ApplicationNotAllowed,
+    NotificationsNotAllowed,
     /// The identity's record could not be read, or the switch not be stored.
     StorageError(StorageError),
 }
@@ -51,7 +51,7 @@ pub(crate) fn set_application_muted(
         storage_borrow(|storage| storage.lookup_application_number_with_origin(&origin))
     else {
         return if is_muted {
-            Err(SwitchApplicationError::ApplicationNotAllowed)
+            Err(SwitchApplicationError::NotificationsNotAllowed)
         } else {
             Ok(())
         };
@@ -81,7 +81,7 @@ pub(crate) fn set_application_muted(
     })
     .map_err(|err| match err {
         StorageError::ApplicationConfigNotFound { .. } => {
-            SwitchApplicationError::ApplicationNotAllowed
+            SwitchApplicationError::NotificationsNotAllowed
         }
         err => SwitchApplicationError::StorageError(err),
     })

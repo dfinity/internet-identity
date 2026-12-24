@@ -545,11 +545,12 @@ fn prepare_notification_app_link(
     if let Some(NotificationAppRef::Linked {
         app_id,
         enabled: true,
+        ..
     }) = anchor.notification_app(browser_id)
     {
         // A repair probe through the app that had its window and was never removed is the
         // same evidence as an enable probe nobody answered.
-        let is_app_delivering = state::storage_borrow(|storage| storage.notification_app(app_id))
+        let is_app_delivering = state::storage_borrow(|storage| storage.notification_app(*app_id))
             .is_some_and(|app| app.is_still_delivering(now));
         if is_app_delivering {
             return Err(PrepareNotificationAppLinkError::AppAlreadyDelivering);
@@ -727,10 +728,8 @@ fn set_notification_app_application_muted(
 
         match err {
             NoNotificationApp => SetNotificationAppApplicationMutedError::NoNotificationApp,
-            ApplicationNotAllowed => {
-                SetNotificationAppApplicationMutedError::InternalCanisterError(
-                    "the identity does not allow the app to notify it".to_string(),
-                )
+            NotificationsNotAllowed => {
+                SetNotificationAppApplicationMutedError::NotificationsNotAllowed
             }
             StorageError(err) => {
                 SetNotificationAppApplicationMutedError::InternalCanisterError(err.to_string())

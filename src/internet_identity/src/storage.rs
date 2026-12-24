@@ -357,13 +357,6 @@ const LOOKUP_PWA_WEBPUSH_SUBSCRIPTION_WITH_ENDPOINT_MEMORY_ID: MemoryId =
 /// the canister.
 pub const MAX_ANCHOR_ACCOUNTS: u64 = 500;
 
-/// Apps one ICP Alerts install may have switched off, counted over every identity it serves.
-///
-/// They are stored in the install's one record, which every notification it delivers reads,
-/// and any number of identities can point at that record. Far above what the identities on
-/// one phone switch off.
-const MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP: usize = 1_000;
-
 const BUCKET_SIZE_IN_PAGES: u16 = 128;
 const MAX_MANAGED_MEMORY_SIZE: u64 = 256 * GB;
 const MAX_MANAGED_WASM_PAGES: u64 = MAX_MANAGED_MEMORY_SIZE / WASM_PAGE_SIZE_IN_BYTES;
@@ -956,7 +949,7 @@ impl<M: Memory + Clone> Storage<M> {
     /// Writes the data of the specified anchor to stable memory.
     pub(crate) fn write(&mut self, data: Anchor) -> Result<(), StorageError> {
         let anchor_number = data.anchor_number();
-        let (_, storable_anchor): (StorableFixedAnchor, StorableAnchor) = data.into();
+        let (_, mut storable_anchor): (StorableFixedAnchor, StorableAnchor) = data.into();
 
         // Get anchor address
         let record_number = self.anchor_number_to_record_number(anchor_number)?;
@@ -1000,6 +993,11 @@ impl<M: Memory + Clone> Storage<M> {
                 }
             }
         }
+
+        self.sync_muted_applications_with_browsers(
+            anchor_number,
+            storable_anchor.browsers.as_deref_mut().unwrap_or_default(),
+        );
 
         // Read the previous anchor and store the new anchor as-is in its place.
         let previous_anchor_maybe = self
@@ -1551,8 +1549,7 @@ impl<M: Memory + Clone> Storage<M> {
 
     /// Keeps each app record's anchor list in step with the apps this anchor's browsers
     /// point at, and deletes a record the last browser has just stopped pointing at. The
-    /// list is also the reference count. What the anchor switched off on a record goes with
-    /// its place in that list.
+    /// list is also the reference count.
     fn sync_notification_apps_with_anchor(
         &mut self,
         anchor_number: AnchorNumber,
@@ -1582,10 +1579,6 @@ impl<M: Memory + Clone> Storage<M> {
                 continue;
             };
             app.anchors.remove(&anchor_number);
-            app.muted_applications = app.muted_applications.take().and_then(|mut muted| {
-                muted.remove(&anchor_number);
-                (!muted.is_empty()).then_some(muted)
-            });
             if app.anchors.is_empty() {
                 self.delete_notification_app(*app_id);
                 continue;
@@ -1608,129 +1601,71 @@ impl<M: Memory + Clone> Storage<M> {
             }
             self.notification_app_memory.insert(*app_id, app);
         }
-
-        self.sync_muted_applications_with_browsers(
-            anchor_number,
-            previous_browsers,
-            current_browsers,
-        );
     }
 
-    /// Runs [`Self::sync_muted_applications`] for every app where going from
-    /// `previous_browsers` to `current_browsers` changed which ICP Alerts install an entry of
-    /// `anchor_number` points at, or which entry it shares a device with.
+    /// Switches the apps back on, in `current_browsers`, the entries about to be stored for
+    /// `anchor_number`, whose notifications installed web apps begin to take because the
+    /// entries on an ICP Alerts install's device changed. See [`unmute_applications`].
     fn sync_muted_applications_with_browsers(
-        &mut self,
+        &self,
         anchor_number: AnchorNumber,
-        previous_browsers: &[StorableBrowser],
-        current_browsers: &[StorableBrowser],
+        current_browsers: &mut [StorableBrowser],
     ) {
-        let links_of = |browsers: &[StorableBrowser]| -> BTreeSet<_> {
-            browsers
-                .iter()
-                .map(|browser| {
-                    let app_id = linked_notification_app_id(browser);
-                    (browser.id, browser.same_device_browser_id, app_id)
-                })
-                .collect()
-        };
-        if links_of(previous_browsers) == links_of(current_browsers) {
+        if !is_any_application_muted(current_browsers) {
             return;
         }
 
-        self.sync_muted_applications(
-            anchor_number,
-            current_browsers,
-            |storage, app_id, application_number| {
-                let config = storage.anchor_application_config(anchor_number, application_number);
-                let is_taken = |browsers: &[StorableBrowser]| {
-                    storage.are_notifications_taken(
-                        anchor_number,
-                        application_number,
-                        config.as_ref(),
-                        app_id,
-                        browsers,
-                    )
-                };
-                !is_notifying_allowed(config.as_ref())
-                    || (is_taken(current_browsers) && !is_taken(previous_browsers))
-            },
-        );
-    }
+        let previous_browsers = self
+            .stable_anchor_memory
+            .get(&anchor_number)
+            .and_then(|anchor| anchor.browsers)
+            .unwrap_or_default();
+        let previous_devices = collect_install_devices(&previous_browsers);
+        let current_devices = collect_install_devices(current_browsers);
 
-    /// Switches the apps `is_obsolete` picks back on, for `anchor_number`, in the ICP Alerts
-    /// installs its entries `browsers` point at. Being off is obsolete where a change leaves
-    /// it nothing to stop: the identity no longer allows the app to notify it, or installed
-    /// web apps on the install's device begin to take all its notifications. ICP Alerts then
-    /// takes over again once they stop delivering.
-    ///
-    /// Only a change to that counts. A subscription also takes notifications here while its
-    /// session has ended, which storage can't tell without the time, and an app switched off
-    /// in that state is one ICP Alerts was delivering.
-    fn sync_muted_applications(
-        &mut self,
-        anchor_number: AnchorNumber,
-        browsers: &[StorableBrowser],
-        is_obsolete: impl Fn(&Self, NotificationAppId, ApplicationNumber) -> bool,
-    ) {
-        let app_ids: BTreeSet<NotificationAppId> = browsers
-            .iter()
-            .filter_map(linked_notification_app_id)
-            .collect();
-        for app_id in app_ids {
-            let mut muted_applications = self
-                .notification_app(app_id)
-                .map(|app| app.muted_applications)
-                .unwrap_or_default();
-            let mut application_numbers = muted_applications
-                .remove(&anchor_number)
-                .unwrap_or_default();
-            application_numbers
-                .retain(|application_number| is_obsolete(self, app_id, *application_number));
-            self.unmute_applications(app_id, anchor_number, &application_numbers);
-        }
+        unmute_applications(current_browsers, |app_id, application_number| {
+            let previous_device = previous_devices.get(&app_id);
+            let current_device = current_devices.get(&app_id);
+            if previous_device == current_device {
+                return false;
+            }
+            let config = self.anchor_application_config(anchor_number, application_number);
+            let is_taken = |device: Option<&BTreeSet<BrowserId>>| {
+                self.are_notifications_taken(
+                    anchor_number,
+                    application_number,
+                    config.as_ref(),
+                    device,
+                )
+            };
+            is_taken(current_device) && !is_taken(previous_device)
+        });
     }
 
     /// Whether installed web apps hold subscriptions for all notifications of the app
-    /// numbered `application_number`, whose config for `anchor_number` is `config`, on the
-    /// device of the ICP Alerts install `app_id`, going by where it is and the links between
-    /// `browsers`.
+    /// numbered `application_number`, whose config for `anchor_number` is `config`, on
+    /// `device`, the browser entries on one device.
     fn are_notifications_taken(
         &self,
         anchor_number: AnchorNumber,
         application_number: ApplicationNumber,
         config: Option<&AnchorApplicationConfig>,
-        app_id: NotificationAppId,
-        browsers: &[StorableBrowser],
+        device: Option<&BTreeSet<BrowserId>>,
     ) -> bool {
-        let Some(config) = config else {
+        let (Some(config), Some(device)) = (config, device) else {
             return false;
         };
-        browsers
-            .iter()
-            .filter(|browser| linked_notification_app_id(browser) == Some(app_id))
-            .any(|install_browser| {
-                let browser_ids_on_device: BTreeSet<BrowserId> = browsers
-                    .iter()
-                    .filter(|browser| {
-                        browser.id == install_browser.id
-                            || browser.same_device_browser_id == Some(install_browser.id)
-                    })
-                    .map(|browser| browser.id)
-                    .collect();
-                let taken_routes: BTreeSet<(Principal, OriginSha256)> = config
-                    .pwa_webpush_subscription_slots()
-                    .into_iter()
-                    .filter(|(browser_id, _, subscription)| {
-                        browser_ids_on_device.contains(browser_id)
-                            && subscription.takes_notifications()
-                    })
-                    .map(|(_, frontend_origin_hash, subscription)| {
-                        (subscription.account_principal, frontend_origin_hash)
-                    })
-                    .collect();
-                self.are_all_routes_taken(anchor_number, application_number, config, &taken_routes)
+        let taken_routes: BTreeSet<(Principal, OriginSha256)> = config
+            .pwa_webpush_subscription_slots()
+            .into_iter()
+            .filter(|(browser_id, _, subscription)| {
+                device.contains(browser_id) && subscription.takes_notifications()
             })
+            .map(|(_, frontend_origin_hash, subscription)| {
+                (subscription.account_principal, frontend_origin_hash)
+            })
+            .collect();
+        self.are_all_routes_taken(anchor_number, application_number, config, &taken_routes)
     }
 
     /// Whether `taken_routes`, each an account by its principal and a frontend by the hash of
@@ -1783,9 +1718,8 @@ impl<M: Memory + Clone> Storage<M> {
     /// `anchor_number` on the install `app_id` names.
     ///
     /// Switching off is refused where no browser of the identity points at the install or
-    /// the identity does not allow the app to notify it, and where the install already has
-    /// [`MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP`] others off. Switching on what is not
-    /// off changes nothing.
+    /// the identity does not allow the app to notify it, so an identity has no more apps off
+    /// on an install than it allows. Switching on what is not off changes nothing.
     pub fn set_notification_app_application_muted(
         &mut self,
         app_id: NotificationAppId,
@@ -1793,62 +1727,26 @@ impl<M: Memory + Clone> Storage<M> {
         application_number: ApplicationNumber,
         is_muted: bool,
     ) -> Result<(), StorageError> {
-        if !is_muted {
-            self.unmute_applications(app_id, anchor_number, &BTreeSet::from([application_number]));
+        let mut anchor = self.read(anchor_number)?;
+        if is_muted {
+            let is_pointing_at_install = anchor
+                .browsers()
+                .iter()
+                .any(|browser| browser.is_pointing_at(app_id));
+            if !is_pointing_at_install {
+                return Err(StorageError::NotificationAppNotFound { app_id });
+            }
+            let config = self.anchor_application_config(anchor_number, application_number);
+            if !is_notifying_allowed(config.as_ref()) {
+                return Err(StorageError::ApplicationConfigNotFound { anchor_number });
+            }
+        }
+
+        let is_changed = anchor.set_application_muted(app_id, application_number, is_muted);
+        if !is_changed {
             return Ok(());
         }
-
-        let mut app = self
-            .notification_app(app_id)
-            .filter(|app| app.anchors.contains(&anchor_number))
-            .ok_or(StorageError::NotificationAppNotFound { app_id })?;
-        self.anchor_application_config(anchor_number, application_number)
-            .filter(AnchorApplicationConfig::notifications_allowed)
-            .ok_or(StorageError::ApplicationConfigNotFound { anchor_number })?;
-
-        if app.is_application_muted(anchor_number, application_number) {
-            return Ok(());
-        }
-        let num_muted_applications: usize =
-            app.muted_applications.values().map(BTreeSet::len).sum();
-        if num_muted_applications >= MAX_MUTED_APPLICATIONS_PER_NOTIFICATION_APP {
-            return Err(StorageError::MutedApplicationLimitReached { app_id });
-        }
-
-        app.muted_applications
-            .entry(anchor_number)
-            .or_default()
-            .insert(application_number);
-        self.notification_app_memory
-            .insert(app_id, StorableNotificationApp::from(app));
-        Ok(())
-    }
-
-    /// Switches the apps `application_numbers` names back on for `anchor_number` on the
-    /// install `app_id` names. Writes nothing where none of them was off.
-    fn unmute_applications(
-        &mut self,
-        app_id: NotificationAppId,
-        anchor_number: AnchorNumber,
-        application_numbers: &BTreeSet<ApplicationNumber>,
-    ) {
-        let Some(mut app) = self.notification_app(app_id) else {
-            return;
-        };
-        let Some(muted_application_numbers) = app.muted_applications.get_mut(&anchor_number) else {
-            return;
-        };
-        if muted_application_numbers.is_disjoint(application_numbers) {
-            return;
-        }
-
-        muted_application_numbers
-            .retain(|application_number| !application_numbers.contains(application_number));
-        if muted_application_numbers.is_empty() {
-            app.muted_applications.remove(&anchor_number);
-        }
-        self.notification_app_memory
-            .insert(app_id, StorableNotificationApp::from(app));
+        self.write(anchor)
     }
 
     /// Stores what the app has registered for Web Push, and stamps its liveness.
@@ -3347,6 +3245,7 @@ impl<M: Memory + Clone> Storage<M> {
         // a per-browser count, so it belongs where the writing happens.
         let mut browser_deltas: BTreeMap<BrowserId, i64> = BTreeMap::new();
 
+        let mut config_writes = Vec::new();
         let mut written = BTreeMap::new();
         for one in writes {
             let ValidatedAccountReferenceListWrite {
@@ -3433,12 +3332,12 @@ impl<M: Memory + Clone> Storage<M> {
                 }
                 ListWrite::Removed => {
                     self.stable_account_reference_list_memory.remove(&key);
-                    self.store_anchor_application_config(key, None);
+                    config_writes.push((key, None));
                 }
             }
 
             if let Some(config) = config {
-                self.store_anchor_application_config(key, Some(config));
+                config_writes.push((key, Some(config)));
             }
 
             written.insert(origin, result);
@@ -3460,6 +3359,11 @@ impl<M: Memory + Clone> Storage<M> {
         // line, so a record that could not be stored has to take the whole message with it.
         self.write(anchor)
             .expect("the identity record this write was handed cannot be written back");
+
+        // After the identity record: storing a config may switch its app back on in there.
+        for (key, config) in config_writes {
+            self.store_anchor_application_config(key, config);
+        }
 
         written
     }
@@ -3727,9 +3631,10 @@ impl<M: Memory + Clone> Storage<M> {
             .unwrap_or(0)
     }
 
-    /// Runs [`Self::sync_muted_applications`] for the app numbered `application_number` where
-    /// going from `previous_config` to `current_config` changed whether the identity allows
-    /// it or what its installed web apps subscribed.
+    /// Switches the app numbered `application_number` back on in the stored entries of
+    /// `anchor_number` where going from `previous_config` to `current_config` ended the
+    /// identity's permission for it, or made installed web apps begin to take all its
+    /// notifications on an ICP Alerts install's device. See [`unmute_applications`].
     fn sync_muted_application_with_config(
         &mut self,
         anchor_number: AnchorNumber,
@@ -3746,29 +3651,32 @@ impl<M: Memory + Clone> Storage<M> {
         {
             return;
         }
-        let Some(anchor) = self.stable_anchor_memory.get(&anchor_number) else {
+        let Some(mut anchor) = self.stable_anchor_memory.get(&anchor_number) else {
+            return;
+        };
+        let Some(browsers) = anchor.browsers.as_mut() else {
             return;
         };
 
-        let browsers = anchor.browsers.unwrap_or_default();
-        self.sync_muted_applications(
-            anchor_number,
-            &browsers,
-            |storage, app_id, muted_application_number| {
-                let is_taken = |config: Option<&AnchorApplicationConfig>| {
-                    storage.are_notifications_taken(
-                        anchor_number,
-                        application_number,
-                        config,
-                        app_id,
-                        &browsers,
-                    )
-                };
-                muted_application_number == application_number
-                    && (!is_notifying_allowed(current_config)
-                        || (is_taken(current_config) && !is_taken(previous_config)))
-            },
-        );
+        let devices = collect_install_devices(browsers);
+        let is_any_unmuted = unmute_applications(browsers, |app_id, muted_application_number| {
+            if muted_application_number != application_number {
+                return false;
+            }
+            let is_taken = |config: Option<&AnchorApplicationConfig>| {
+                self.are_notifications_taken(
+                    anchor_number,
+                    application_number,
+                    config,
+                    devices.get(&app_id),
+                )
+            };
+            !is_notifying_allowed(current_config)
+                || (is_taken(current_config) && !is_taken(previous_config))
+        });
+        if is_any_unmuted {
+            self.stable_anchor_memory.insert(anchor_number, anchor);
+        }
     }
 
     /// Adds the endpoints `current_subscriptions` holds that `previous_subscriptions` did
@@ -4404,7 +4312,6 @@ impl<M: Memory + Clone> Storage<M> {
             webpush_subscription: None,
             // Written the first time an entry asks it to prove it is still installed.
             pending_probe: None,
-            muted_applications: BTreeMap::new(),
         };
         self.notification_app_memory
             .insert(app.id, StorableNotificationApp::from(app.clone()));
@@ -5923,10 +5830,6 @@ pub enum StorageError {
     AccountLimitReached {
         anchor_number: AnchorNumber,
     },
-    /// The ICP Alerts install has as many apps switched off as it may.
-    MutedApplicationLimitReached {
-        app_id: NotificationAppId,
-    },
     /// The browser presenting itself could not be resolved to a registry entry.
     Browser(BrowserError),
     /// No application config to write: the identity has never signed in at the origin, so
@@ -6069,10 +5972,6 @@ impl fmt::Display for StorageError {
                 f,
                 "attempted to store an entry of size {space_required} \
                  which is larger then the max allowed entry size {space_available}"
-            ),
-            Self::MutedApplicationLimitReached { app_id } => write!(
-                f,
-                "notification app {app_id} already has as many apps switched off as it may"
             ),
             Self::AccountLimitReached { anchor_number } => write!(
                 f,
@@ -6406,9 +6305,77 @@ fn linked_notification_app_id(browser: &StorableBrowser) -> Option<NotificationA
     use StorableNotificationAppRef::*;
 
     match browser.notification_app.as_ref()? {
-        Linked(app_id, _) => Some(*app_id),
+        Linked(app_id, _, _) => Some(*app_id),
         Pending(..) => None,
     }
+}
+
+/// Whether any of `browsers` has an app switched off on the ICP Alerts install it points at.
+fn is_any_application_muted(browsers: &[StorableBrowser]) -> bool {
+    use StorableNotificationAppRef::*;
+
+    browsers
+        .iter()
+        .any(|browser| match &browser.notification_app {
+            Some(Linked(_, _, muted_applications)) => muted_applications.is_some(),
+            Some(Pending(..)) | None => false,
+        })
+}
+
+/// For each ICP Alerts install one of `browsers` points at, the entries known to be on its
+/// device: the one pointing at it and the ones linked to that one.
+fn collect_install_devices(
+    browsers: &[StorableBrowser],
+) -> BTreeMap<NotificationAppId, BTreeSet<BrowserId>> {
+    let mut install_devices = BTreeMap::new();
+    for install_browser in browsers {
+        let Some(app_id) = linked_notification_app_id(install_browser) else {
+            continue;
+        };
+        let device: BTreeSet<BrowserId> = browsers
+            .iter()
+            .filter(|browser| {
+                browser.id == install_browser.id
+                    || browser.same_device_browser_id == Some(install_browser.id)
+            })
+            .map(|browser| browser.id)
+            .collect();
+        install_devices.insert(app_id, device);
+    }
+    install_devices
+}
+
+/// Switches the apps `is_obsolete` picks back on, in the links `browsers` hold to ICP Alerts
+/// installs, and answers whether it picked any. It is asked with the install a link points at
+/// and the number of an app switched off there.
+///
+/// Being off is obsolete where a change leaves it nothing to stop: the identity no longer
+/// allows the app to notify it, or installed web apps on the install's device begin to take
+/// all its notifications. ICP Alerts then takes over again once they stop delivering.
+///
+/// Only a change to that counts. A subscription also takes notifications here while its
+/// session has ended, which storage can't tell without the time, and an app switched off in
+/// that state is one ICP Alerts was delivering.
+fn unmute_applications(
+    browsers: &mut [StorableBrowser],
+    is_obsolete: impl Fn(NotificationAppId, ApplicationNumber) -> bool,
+) -> bool {
+    use StorableNotificationAppRef::*;
+
+    let mut is_any_unmuted = false;
+    for browser in browsers {
+        let Some(Linked(app_id, _, muted_applications)) = browser.notification_app.as_mut() else {
+            continue;
+        };
+        let Some(mut kept_applications) = muted_applications.take() else {
+            continue;
+        };
+        let num_muted_applications = kept_applications.len();
+        kept_applications.retain(|application_number| !is_obsolete(*app_id, *application_number));
+        is_any_unmuted |= kept_applications.len() < num_muted_applications;
+        *muted_applications = (!kept_applications.is_empty()).then_some(kept_applications);
+    }
+    is_any_unmuted
 }
 
 /// What the endpoint lookup is keyed by: an endpoint is up to 512 bytes, its hash 32.

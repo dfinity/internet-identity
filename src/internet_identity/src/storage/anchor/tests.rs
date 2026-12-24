@@ -1368,7 +1368,6 @@ mod browser_tests {
             anchors: std::collections::BTreeSet::new(),
             webpush_subscription: None,
             pending_probe: None,
-            muted_applications: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1470,9 +1469,10 @@ mod browser_tests {
 
         assert_eq!(
             anchor.notification_app(id),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 7,
-                enabled: true
+                enabled: true,
+                muted_applications: BTreeSet::new(),
             })
         );
     }
@@ -1522,9 +1522,10 @@ mod browser_tests {
         anchor.point_at_notification_app(id, 7);
         assert_eq!(
             anchor.notification_app(id),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 7,
                 enabled: false,
+                muted_applications: BTreeSet::new(),
             })
         );
     }
@@ -1538,9 +1539,10 @@ mod browser_tests {
         anchor.point_at_notification_app(id, 8);
         assert_eq!(
             anchor.notification_app(id),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 8,
                 enabled: true,
+                muted_applications: BTreeSet::new(),
             })
         );
     }
@@ -1566,9 +1568,10 @@ mod browser_tests {
 
         assert_eq!(
             anchor.notification_app(second),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 7,
-                enabled: false
+                enabled: false,
+                muted_applications: BTreeSet::new(),
             })
         );
     }
@@ -1583,9 +1586,10 @@ mod browser_tests {
 
         assert_eq!(
             anchor.notification_app(id),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 7,
-                enabled: true
+                enabled: true,
+                muted_applications: BTreeSet::new(),
             })
         );
     }
@@ -2528,9 +2532,10 @@ mod browser_tests {
 
         assert_eq!(
             anchor.notification_app(second),
-            Some(NotificationAppRef::Linked {
+            Some(&NotificationAppRef::Linked {
                 app_id: 7,
-                enabled: true
+                enabled: true,
+                muted_applications: BTreeSet::new(),
             })
         );
     }

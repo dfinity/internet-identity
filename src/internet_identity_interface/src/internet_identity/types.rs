@@ -1324,7 +1324,9 @@ pub enum SetNotificationAppApplicationMutedError {
     InvalidBrowserKey,
     /// No signed-in browser of the identity has ICP Alerts delivering through that key.
     NoNotificationApp,
-    /// Also where the identity does not allow the app to be switched off to notify it.
+    /// The identity has not allowed this app to notify it. Switching it back on is never
+    /// refused for that.
+    NotificationsNotAllowed,
     InternalCanisterError(String),
 }
 

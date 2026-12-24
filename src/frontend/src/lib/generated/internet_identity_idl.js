@@ -1337,6 +1337,7 @@ export const idlFactory = ({ IDL }) => {
     'NoNotificationApp' : IDL.Null,
     'InvalidBrowserKey' : IDL.Null,
     'InternalCanisterError' : IDL.Text,
+    'NotificationsNotAllowed' : IDL.Null,
   });
   const SetWebPushSubscriptionRequest = IDL.Record({
     'sealed_auth' : IDL.Vec(IDL.Nat8),

@@ -69,7 +69,6 @@ pub(crate) fn status(
             other_browser.id != browser_id
                 && dispatch::can_wake_outside_installed_app(
                     storage,
-                    anchor.anchor_number(),
                     application_number,
                     other_browser,
                     now_ns,
