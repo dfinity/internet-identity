@@ -9,7 +9,7 @@
 
 import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
-import { throwCanisterError } from "$lib/utils/utils";
+import { retryFor, throwCanisterError } from "$lib/utils/utils";
 import { requestNotificationPermission } from "./pushSubscription";
 import { ensureRegisteredDevice } from "./subscribeDevice";
 import { isAppSwitchedOff, switchAppOn } from "./appSwitch";
@@ -17,6 +17,10 @@ import { claimDeviceApp } from "./deviceApp";
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
 import { turnOnAndProve } from "./turnOnAndProve";
 import type { DeviceNotificationState } from "./notificationState";
+
+/** How often the app's switch in ICP Alerts is read, over about three seconds: the query can
+ *  reach a replica that has yet to apply what turned ICP Alerts on. */
+const SWITCH_READ_ATTEMPTS = 3;
 
 type GrantArgs = {
   identityNumber: bigint;
@@ -141,12 +145,16 @@ const turnOnInApp = async ({
       }
       // Read whatever the consent: one that could not be read counts as missing, and the
       // user may have switched the app off since they gave it.
-      const isSwitchedOff = await isAppSwitchedOff(identityNumber, origin);
+      const isSwitchedOff = await retryFor(SWITCH_READ_ATTEMPTS, () =>
+        isAppSwitchedOff(identityNumber, origin),
+      );
       await Promise.all([
         consented
           ? Promise.resolve()
           : grantConsent({ identityNumber, origin, actor }),
-        isSwitchedOff ? switchAppOn(identityNumber, origin) : Promise.resolve(),
+        isSwitchedOff === true
+          ? switchAppOn(identityNumber, origin)
+          : Promise.resolve(),
       ]);
       return { status: "enabled" };
     }
