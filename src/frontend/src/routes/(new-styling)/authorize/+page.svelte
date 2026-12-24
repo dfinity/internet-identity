@@ -345,6 +345,13 @@
     initiateOpenId(syntheticConfig);
   };
 
+  /** Ends a 1-click sign-in that can't go on: the user signs in on the regular
+   *  screens, and requests that wait for the flow are answered for that one. */
+  const fallBackToRegularFlow = () => {
+    openIdResumeProcessing = false;
+    authorizationStore.setFlow({ type: "regular" });
+  };
+
   /** Process the OpenID callback and authorize. */
   const resumeOpenId = async () => {
     // The canister's POST /callback landing page stashes the payload here
@@ -366,7 +373,7 @@
     // popup sign-in from this tab.
     sessionStorage.removeItem("ii-openid-authorize-state");
     if (storedPayload === null || openIdAuthorizeState === null) {
-      openIdResumeProcessing = false;
+      fallBackToRegularFlow();
       return;
     }
     let jwt: string;
@@ -379,7 +386,7 @@
       // A state mismatch, an IdP error report or a missing token is not
       // recoverable here; fall back to the regular flow so the user can
       // start sign-in again.
-      openIdResumeProcessing = false;
+      fallBackToRegularFlow();
       return;
     }
     const { iss, aud, ...metadata } = decodeJWT(jwt);
@@ -431,7 +438,7 @@
         ]),
       );
       if (config === undefined) {
-        openIdResumeProcessing = false;
+        fallBackToRegularFlow();
         return;
       }
       authorizationStore.setFlow({
@@ -521,7 +528,7 @@
       resumeOpenId().catch((error) => {
         // Bring the regular UI back rather than leaving the redirect animation
         // up for a resume that has already failed.
-        openIdResumeProcessing = false;
+        fallBackToRegularFlow();
         handleError(error);
       });
     } else {

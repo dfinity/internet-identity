@@ -311,7 +311,8 @@ test.describe("1-click sign-ins", () => {
     name: string;
     query: (issuer: string) => Record<string, string>;
     userIndex: number;
-    firstScreens: AuthorizeScreenName[];
+    /** What shows on the way to the provider. */
+    connectingScreens: AuthorizeScreenName[];
     /** The email address of the provider signed in with, shared without asking. */
     ownEmailKey: (issuer: string) => string;
   }[] = [
@@ -319,18 +320,24 @@ test.describe("1-click sign-ins", () => {
       name: "OpenID",
       query: (issuer) => ({ openid: issuer }),
       userIndex: 0,
-      firstScreens: ["redirect"],
+      connectingScreens: [],
       ownEmailKey: (issuer) => `openid:${issuer}:email`,
     },
     {
       name: "SSO",
       query: () => ({ sso: SSO_DISCOVERY_DOMAIN }),
       userIndex: 1,
-      firstScreens: ["SSO connecting", "redirect"],
+      connectingScreens: ["SSO connecting"],
       ownEmailKey: () => `sso:${SSO_DISCOVERY_DOMAIN}:email`,
     },
   ];
-  for (const { name, query, userIndex, firstScreens, ownEmailKey } of flows) {
+  for (const {
+    name,
+    query,
+    userIndex,
+    connectingScreens,
+    ownEmailKey,
+  } of flows) {
     test(`holds each question of a 1-click ${name} sign-in until the next is ready`, async ({
       openIdUsers,
       signInWithOpenId,
@@ -359,7 +366,8 @@ test.describe("1-click sign-ins", () => {
       await scriptedApp.response("sign-in");
       await scriptedApp.response("notifications");
       await authorizeScreens.expectShown(authPage, [
-        ...firstScreens,
+        ...connectingScreens,
+        "redirect",
         "attributes",
         "notifications",
         "redirect",
@@ -396,13 +404,46 @@ test.describe("1-click sign-ins", () => {
       await continueButton.click();
       await sharing.waitForCall();
       await authorizeScreens.expectShown(authPage, [
-        ...firstScreens,
+        ...connectingScreens,
+        "redirect",
         "attributes",
         "redirect",
       ]);
       sharing.release();
 
       expect((await scriptedApp.response("asked")).result).toBeDefined();
+    });
+
+    test(`asks for details after a canceled 1-click ${name} sign-in`, async ({
+      openIdUsers,
+      cancelOpenIdSignIn,
+      identities,
+      signInWithIdentity,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const authPage = await scriptedApp.open(
+        [signInRequest(), attributesRequest(["email"])],
+        {
+          query: query(openIdUsers[userIndex].issuer.url),
+          signInAtProvider: cancelOpenIdSignIn,
+        },
+      );
+      await continueAs(
+        identities[0].identityNumber,
+        signInWithIdentity,
+      )(authPage);
+      await skipEmailButton(authPage).click();
+
+      expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+      expect((await scriptedApp.response("attributes")).result).toBeDefined();
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "sign-in methods",
+        "account picker",
+        "email prompt",
+        "redirect",
+      ]);
     });
   }
 });
