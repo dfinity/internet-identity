@@ -12,6 +12,7 @@ import {
   type JsonRequest,
   type JsonResponse,
 } from "$lib/utils/transport/utils";
+import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -228,7 +229,6 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   const { rememberAppAccount } = await import("$lib/stores/app-session.store");
   const { lastUsedIdentitiesStore } =
     await import("$lib/stores/last-used-identities.store");
-  const { remapToLegacyDomain } = await import("$lib/utils/urlUtils");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
   const { attributeConsentStore } =
@@ -304,6 +304,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     appAccount: () => get(appAccountStore),
     /** The origin the sign-in screens are open for. */
     requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
+    silentOneClickOrigin: () => get(authorizationStore)?.silentOneClickOrigin,
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
@@ -707,6 +708,40 @@ describe("the order of an app's requests", () => {
 
       await expectOneResultEach(page.responses, [orderCase]);
       expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each([
+    { origin: "the app's own origin", icrc95DerivationOrigin: undefined },
+    {
+      origin: "another origin of the app",
+      icrc95DerivationOrigin: DERIVATION_ORIGIN,
+    },
+  ])(
+    "tells a silent 1-click sign-in that details are asked for $origin before it is done",
+    async ({ icrc95DerivationOrigin }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES.oneClickSsoAttributes;
+      page.send(
+        requestOf({
+          name: "oneClickSsoAttributes",
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin },
+        }),
+      );
+
+      await vi.waitFor(() =>
+        expect(page.silentOneClickOrigin()).toBe(
+          remapToLegacyDomain(icrc95DerivationOrigin ?? APP_ORIGIN),
+        ),
+      );
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.responses).toEqual([]);
     },
   );
 

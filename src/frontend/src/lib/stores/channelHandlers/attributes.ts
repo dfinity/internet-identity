@@ -1018,20 +1018,23 @@ export const handleIcrc3ConsentAttributes =
     const question = receiveQuestion("attributes");
     try {
       const { prompt, isOneClick } = get(authorizationPromptStore);
-      if (
-        prompt === "none" &&
-        isOneClick === true &&
-        !isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)
-      ) {
-        await channel.send({
-          jsonrpc: "2.0",
-          id: requestId,
-          error: {
-            code: INTERACTION_REQUIRED_ERROR_CODE,
-            message: "Interaction required",
-          },
+      if (prompt === "none" && isOneClick === true) {
+        await setSilentOneClickOrigin({
+          channel,
+          question,
+          derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
         });
-        return;
+        if (!isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)) {
+          await channel.send({
+            jsonrpc: "2.0",
+            id: requestId,
+            error: {
+              code: INTERACTION_REQUIRED_ERROR_CODE,
+              message: "Interaction required",
+            },
+          });
+          return;
+        }
       }
 
       const isVerified = await openScreensWithoutSignIn({
@@ -1068,6 +1071,32 @@ export const handleIcrc3ConsentAttributes =
       releaseScreen();
     }
   };
+
+/**
+ * Tells a silent 1-click sign-in which origin it is for where only attributes are asked
+ * for: an SSO sign-in waits for it, and can share its own details only when it was made
+ * for that origin. An origin the app may not use is left out here, and reported once the
+ * sign-in is done.
+ */
+const setSilentOneClickOrigin = async ({
+  channel,
+  question,
+  derivationOrigin,
+}: {
+  channel: Channel;
+  question: Question;
+  derivationOrigin: string | undefined;
+}): Promise<void> => {
+  const { result } = await validateDerivationOrigin({
+    requestOrigin: channel.origin,
+    derivationOrigin,
+  });
+  if (result === "valid" && !question.isSignInPending()) {
+    authorizationStore.setSilentOneClickOrigin(
+      remapToLegacyDomain(derivationOrigin ?? channel.origin),
+    );
+  }
+};
 
 /**
  * Opens the sign-in screens for a window that asks only for attributes, on the account
