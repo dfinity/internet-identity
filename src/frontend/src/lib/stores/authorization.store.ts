@@ -54,6 +54,15 @@ export const authorizationPromptStore = writable<AuthorizationPromptContext>(
   {},
 );
 
+/** Continues on the regular flow where `identity` replaces another authorized one: a
+ *  1-click flow is about the identity that signed in with its provider only. */
+const leaveOneClickFlowOnSwitch = (identity: Identity | undefined): void => {
+  const authorized = get(authorizedInternal);
+  if (authorized !== undefined && authorized.identity !== identity) {
+    authorizationStore.setFlow({ type: "regular" });
+  }
+};
+
 export const authorizationStore = {
   /** Called by the channel handler once the delegation request is parsed.
    *  Sets the effective origin and the app's requested session duration in a
@@ -80,7 +89,8 @@ export const authorizationStore = {
   },
   /** Called by the UI as soon as it knows how the user signs in: at once on the regular
    *  screens, and for a 1-click sign-in once that has succeeded, or as regular once it
-   *  has failed. Requests that depend on the flow wait for it. */
+   *  has failed. A switch of identity continues on the regular flow by itself. Requests
+   *  that depend on the flow wait for it. */
   setFlow: (flow: AuthorizationFlow): void => {
     contextInternal.update((context) => ({ ...context, flow }));
   },
@@ -96,8 +106,10 @@ export const authorizationStore = {
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
   ): void => {
+    const identity = get(authenticationStore)?.identity;
+    leaveOneClickFlowOnSwitch(identity);
     authorizedInternal.set({
-      identity: get(authenticationStore)?.identity,
+      identity,
       accountNumberPromise,
       accessLevel,
       maxTimeToLive,
@@ -112,12 +124,14 @@ export const authorizationStore = {
     const accountNumberPromise = Promise.reject(error);
     // Every request that needs the account handles this itself, and there may be none.
     accountNumberPromise.catch(() => {});
+    const identity = get(authenticationStore)?.identity;
+    leaveOneClickFlowOnSwitch(identity);
     authorizedInternal.update((authorized) =>
       authorized === undefined
         ? undefined
         : {
             ...authorized,
-            identity: get(authenticationStore)?.identity,
+            identity,
             accountNumberPromise,
           },
     );

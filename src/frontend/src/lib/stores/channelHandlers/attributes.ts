@@ -16,6 +16,7 @@ import {
   authenticationStore,
 } from "$lib/stores/authentication.store";
 import {
+  type AuthorizationFlow,
   type Authorized,
   authorizationStore,
   authorizedStore,
@@ -359,6 +360,23 @@ const waitForAuthorizedIdentity = (
         : undefined,
   );
 
+/**
+ * Resolves with the flow of the sign-in that stands. Between a switch of identity and
+ * its authorization the flow is still the earlier identity's, so it is waited past.
+ */
+const waitForSettledFlow = (): Promise<AuthorizationFlow> =>
+  waitForStore(
+    derived(
+      [authorizationStore, authenticationStore, authorizedStore],
+      (stores) => stores,
+    ),
+    ([context, authenticated, authorized]) =>
+      authorized !== undefined &&
+      authorized.identity !== authenticated?.identity
+        ? undefined
+        : context?.flow,
+  );
+
 /** Whether the user has signed in or authorized again since, also as the same identity:
  *  each sign-in has an `identity` of its own. */
 const isSuperseded = ({
@@ -568,7 +586,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
       return;
     }
 
-    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const flow = await waitForSettledFlow();
     if (flow.type !== "1-click-openid") {
       return;
     }
@@ -578,8 +596,10 @@ export const handleIcrc3OneClickOpenIdAttributes =
     }
 
     try {
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
-      const authenticated = await waitForStore(authenticationStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -660,7 +680,7 @@ export const handleIcrc3OneClickSsoAttributes =
     }
 
     try {
-      const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+      const flow = await waitForSettledFlow();
       // Auto-approve only the `?sso=<domain>` 1-click entry, not the manual wizard or a passkey/OpenID session.
       if (flow.type !== "1-click-sso") {
         return;
@@ -668,8 +688,10 @@ export const handleIcrc3OneClickSsoAttributes =
       if (!requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))) {
         return;
       }
-      const authenticated = await waitForStore(authenticationStore);
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -758,7 +780,7 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
-    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const flow = await waitForSettledFlow();
     const oneClickHandlerWillHandle =
       requestedKeys.length > 0 &&
       ((flow.type === "1-click-openid" &&

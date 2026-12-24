@@ -11,6 +11,9 @@ const signedIn = vi.hoisted(() => ({
   identityNumber: BigInt(10_000),
   identity: {},
 }));
+beforeEach(() => {
+  signedIn.identity = {};
+});
 vi.mock("./authentication.store", async () => {
   const { readable } = await import("svelte/store");
   return { authenticationStore: readable(signedIn) };
@@ -53,6 +56,36 @@ describe("authorizationStore.authorize", () => {
   it("leaves the session duration unset when omitted", () => {
     authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     expect(get(authorizedStore)?.maxTimeToLive).toBeUndefined();
+  });
+});
+
+describe("the flow after a switch of identity", () => {
+  const oneClickFlow = {
+    type: "1-click-openid",
+    issuer: "https://issuer.example",
+  } as const;
+
+  beforeEach(() => {
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    authorizationStore.setFlow(oneClickFlow);
+  });
+
+  it("stays as it is while the same sign-in authorizes", () => {
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    expect(get(authorizationStore)?.flow).toEqual(oneClickFlow);
+  });
+
+  it("is regular once another sign-in is authorized", () => {
+    signedIn.identity = {};
+    expect(get(authorizationStore)?.flow).toEqual(oneClickFlow);
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    expect(get(authorizationStore)?.flow).toEqual({ type: "regular" });
+  });
+
+  it("is regular once the account of another sign-in can't be read", () => {
+    signedIn.identity = {};
+    authorizationStore.failAuthorization(new Error("unreadable account"));
+    expect(get(authorizationStore)?.flow).toEqual({ type: "regular" });
   });
 });
 
