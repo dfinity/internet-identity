@@ -760,6 +760,16 @@ const shareOneClickAttributes = async ({
       requestOrigin: channel.origin,
       derivationOrigin: params.icrc95DerivationOrigin,
     });
+    if (isSuperseded(authorizedIdentity)) {
+      await shareOneClickAttributes({
+        channel,
+        onError,
+        requestId,
+        params,
+        question,
+      });
+      return;
+    }
     if (validationResult.result === "invalid") {
       onError("unverified-origin");
       return;

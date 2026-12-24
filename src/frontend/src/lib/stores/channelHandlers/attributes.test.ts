@@ -978,38 +978,52 @@ describe("handleIcrc3ConsentAttributes", () => {
       signature: btoa("signature"),
     });
 
-    it("drops an origin check that fails for the earlier identity", async () => {
-      let failOriginCheck = () => {};
-      vi.mocked(validateDerivationOrigin)
-        .mockClear()
-        .mockReturnValueOnce(
-          new Promise((resolve) => {
-            failOriginCheck = () =>
-              resolve({ result: "invalid", message: "unreachable" });
-          }),
+    it.each([oneClickSignIn, consentScreen])(
+      "drops an origin check that fails for the earlier identity in $name",
+      async ({ handleRequest, flow }) => {
+        let failOriginCheck = () => {};
+        vi.mocked(validateDerivationOrigin)
+          .mockClear()
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              failOriginCheck = () =>
+                resolve({ result: "invalid", message: "unreachable" });
+            }),
+          );
+        signInAs(BigInt(10_000));
+        authorize(true);
+        authorizationStore.setFlow(flow);
+        const channel = { origin: "https://app.example", send: vi.fn() };
+        const onError = vi.fn();
+        const handled = handleRequest(
+          channel as unknown as Channel,
+          onError,
+        )({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ii-icrc3-attributes",
+          params: {
+            keys: [`openid:${GOOGLE_ISSUER}:email`],
+            nonce: btoa("n".repeat(32)),
+          },
+        });
+        await vi.waitFor(() =>
+          expect(validateDerivationOrigin).toHaveBeenCalled(),
         );
-      authorizationStore.setFlow({ type: "regular" });
-      signInAs(BigInt(10_000));
-      authorize(true);
-      const channel = { origin: "https://app.example", send: vi.fn() };
-      const onError = vi.fn();
-      const handled = requestEmail(channel, onError, 1);
-      await vi.waitFor(() =>
-        expect(validateDerivationOrigin).toHaveBeenCalled(),
-      );
 
-      signInAs(BigInt(10_001));
-      authorize(true);
-      failOriginCheck();
-      await handled;
+        signInAs(BigInt(10_001));
+        authorize(true);
+        failOriginCheck();
+        await handled;
 
-      expect(onError).not.toHaveBeenCalled();
-      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
-        jsonrpc: "2.0",
-        id: 1,
-        result: resultOf(10_001),
-      });
-    });
+        expect(onError).not.toHaveBeenCalled();
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+          jsonrpc: "2.0",
+          id: 1,
+          result: resultOf(10_001),
+        });
+      },
+    );
 
     it("shows a second question as loading until the new identity is authorized", async () => {
       authorizationStore.setFlow({ type: "regular" });
