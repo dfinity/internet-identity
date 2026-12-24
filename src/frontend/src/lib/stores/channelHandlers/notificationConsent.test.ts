@@ -518,6 +518,48 @@ describe("handleNotificationConsentRequest", () => {
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
 
+  it("probes again where a ceremony ran while its origin was checked", async () => {
+    let finishValidation = () => {};
+    const channel = {
+      origin: ORIGIN,
+      send: () => Promise.resolve(),
+    } as unknown as Channel;
+    const ask = (id: number) =>
+      handleNotificationConsentRequest(channel, () => {})({
+        jsonrpc: "2.0",
+        id,
+        method: NOTIFICATION_CONSENT_METHOD,
+        params: {},
+      } as unknown as JsonRequest);
+    const first = ask(1);
+    vi.mocked(validateDerivationOrigin).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishValidation = () => resolve({ result: "valid" });
+      }),
+    );
+    const second = ask(2);
+
+    await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(get(notificationConsentStore));
+    await first;
+    expect(readBrowserPushState).toHaveBeenCalledTimes(2);
+
+    finishValidation();
+    await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(get(notificationConsentStore));
+    await second;
+    expect(readBrowserPushState).toHaveBeenCalledTimes(3);
+  });
+
+  it("releases the screen where what to ask can't be read", async () => {
+    vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
+
+    const { errors } = await run({ settle: false });
+
+    expect(errors).toEqual(["notification-consent-failed"]);
+    expect(get(pendingScreenStore)).toBe(false);
+  });
+
   it("reports what the canister recorded", async () => {
     const { sent } = await run();
     expect(sent).toHaveLength(1);
