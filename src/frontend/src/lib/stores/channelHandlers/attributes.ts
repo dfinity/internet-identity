@@ -1010,10 +1010,11 @@ export const handleIcrc3ConsentAttributes =
       return;
     }
 
+    const claimScreenToAsk = () => (isSilent ? () => {} : claimScreen());
     // Held from here until this request knows its answer, its wait behind another
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
-    let releaseScreen = claimScreen();
+    let releaseScreen = claimScreenToAsk();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
     const flow = await waitForSettledFlow();
@@ -1027,8 +1028,7 @@ export const handleIcrc3ConsentAttributes =
       releaseScreen();
       return;
     }
-    if (isSilent) {
-      releaseScreen();
+    if (isSilent && flow.type === "regular") {
       await refuseSilentRequest();
       return;
     }
@@ -1054,7 +1054,7 @@ export const handleIcrc3ConsentAttributes =
           // as before releases it before it knows whether it has to restart, and
           // before the previous pass's claim is released, so the screen is never
           // let go between two passes.
-          const releasePassScreen = claimScreen();
+          const releasePassScreen = claimScreenToAsk();
           releaseScreen();
           releaseScreen = releasePassScreen;
 
@@ -1110,22 +1110,24 @@ export const handleIcrc3ConsentAttributes =
             answer === "done" ? null : answer,
           );
 
-          attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) =>
-              pipeline === "restart"
-                ? // Never settles, so it stays loading until the next pass replaces it.
-                  new Promise<never>(() => {})
-                : {
-                    groups: pipeline?.groups ?? [],
-                    ssoNames: pipeline?.ssoNames ?? {},
-                    effectiveOrigin: pipeline?.origin ?? "",
-                    requestedKeys,
-                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-                    openidAddresses: pipeline?.openidAddresses ?? [],
-                  },
-            ),
-          );
+          if (!isSilent) {
+            attributeConsentStore.setContext(
+              pipelinePromise.then((pipeline) =>
+                pipeline === "restart"
+                  ? // Never settles, so it stays loading until the next pass replaces it.
+                    new Promise<never>(() => {})
+                  : {
+                      groups: pipeline?.groups ?? [],
+                      ssoNames: pipeline?.ssoNames ?? {},
+                      effectiveOrigin: pipeline?.origin ?? "",
+                      requestedKeys,
+                      recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                      verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                      openidAddresses: pipeline?.openidAddresses ?? [],
+                    },
+              ),
+            );
+          }
 
           const answer = await answerPromise;
           if (answer === "restart") {
@@ -1165,6 +1167,9 @@ export const handleIcrc3ConsentAttributes =
               attributes: [],
               offeredAttributes: [],
             });
+          } else if (isSilent) {
+            await refuseSilentRequest();
+            return;
           } else {
             const outcome = await waitForStore(
               derived(
