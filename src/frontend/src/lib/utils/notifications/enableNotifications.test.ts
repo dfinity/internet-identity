@@ -378,6 +378,25 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     );
   });
 
+  it("changes nothing where it can't be read whether the dapp is switched off", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    vi.mocked(isAppSwitchedOff).mockRejectedValue(new Error("offline"));
+    const { actor, grant } = actorAnswering(ok);
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).rejects.toThrow("offline");
+
+    expect(switchAppOn).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+
   /// Nothing is written on the way to the install: the link the install finishes with
   /// starts the entry delivering, so the answer given here is carried by the link rather
   /// than by a flag written ahead of it.

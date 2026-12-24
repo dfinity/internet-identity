@@ -34,28 +34,18 @@ export const isSwitchedOffIn = (
   }
 };
 
-/** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. A list that could not
- *  be read counts as switched off, so the user is asked rather than the app told that it
- *  notifies. */
+/** {@link isSwitchedOffIn} for what ICP Alerts lists on this phone. Rejects where the list
+ *  can't be read. */
 export const isAppSwitchedOff = async (
   identityNumber: bigint,
   origin: string,
 ): Promise<boolean> => {
-  try {
-    const [actor, thisDevice] = await Promise.all([
-      browserKeyActor(identityNumber),
-      describeBrowser(),
-    ]);
-    const identities = await readAlertsApps(
-      actor,
-      [identityNumber],
-      thisDevice,
-    );
-    return isSwitchedOffIn(identities, origin);
-  } catch (error) {
-    console.error(error);
-    return true;
-  }
+  const [actor, thisDevice] = await Promise.all([
+    browserKeyActor(identityNumber),
+    describeBrowser(),
+  ]);
+  const identities = await readAlertsApps(actor, [identityNumber], thisDevice);
+  return isSwitchedOffIn(identities, origin);
 };
 
 /** Switches the app at `origin` on in ICP Alerts on this phone, which changes nothing for
