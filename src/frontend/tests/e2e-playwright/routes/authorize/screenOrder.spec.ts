@@ -819,8 +819,9 @@ test.describe("1-click sign-ins", () => {
       const managePagePromise = authPage.context().waitForEvent("page");
       await authPage.getByRole("button", { name: "Open manage" }).click();
       const managePage = await managePagePromise;
+      // On its sign-in page where it loaded too late to take over the sign-in.
       await expect(
-        managePage.getByRole("heading", { name: identities[1].name }),
+        managePage.getByText(identities[1].name).first(),
       ).toBeVisible();
       await managePage.close();
       await scriptedApp.expectUnanswered("sign-in");
