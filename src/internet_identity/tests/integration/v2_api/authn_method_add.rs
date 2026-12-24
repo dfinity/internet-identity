@@ -97,12 +97,15 @@ fn should_record_when_a_passkey_was_added() -> Result<(), RejectResponse> {
     let canister_id = install_ii_with_archive(&env, None, None);
     let authn_method_1 = sample_webauthn_authn_method(1);
     let principal = authn_method_1.principal();
+    let registration_started_at_ns = time(&env);
     let identity_number = create_identity_with_authn_method(&env, canister_id, &authn_method_1);
+    let registration_finished_at_ns = time(&env);
     let registered_at_ns = api_v2::identity_info(&env, canister_id, principal, identity_number)?
         .expect("identity info failed")
         .authn_methods[0]
         .created_at
         .expect("registered passkey has no created_at");
+    assert!((registration_started_at_ns..=registration_finished_at_ns).contains(&registered_at_ns));
 
     env.advance_time(Duration::from_secs(3600));
     let added_at_ns = time(&env);
