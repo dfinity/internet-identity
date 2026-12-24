@@ -208,8 +208,10 @@ export const insideTheApp = async (
     onTokenSpent();
   }
 
-  // The link that just ran is ahead of what the store held when this launch began.
-  const appId = outcome?.status === "linked" ? outcome.appId : record.appId;
+  // A link is ahead of what the store held when this launch began, also where another
+  // launch of this page ran it: coming back while linking starts one with the same token.
+  const appId =
+    outcome?.status === "linked" ? outcome.appId : (await ensureAppKey()).appId;
   // No record means nothing has ever linked this app, which reads as no anchors.
   const anchors = appId === undefined ? [] : await appAnchors(actor, appId);
   if (anchors.length === 0 && outcome?.status === "token-refused") {
