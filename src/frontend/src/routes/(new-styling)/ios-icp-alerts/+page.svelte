@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { RejectError } from "@icp-sdk/core/agent";
+  import { TransportError } from "@icp-sdk/core/agent";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -12,7 +12,6 @@
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
   import { handleError } from "$lib/components/utils/error";
   import { toaster } from "$lib/components/utils/toaster";
-  import { isCanisterError } from "$lib/utils/utils";
   import { isStandalone } from "./standalone";
   import {
     decodeLinkToken,
@@ -130,10 +129,10 @@
     }
   };
 
-  /** Shows `title` where the canister was not reached. What it answered with is shown as
-   *  any other canister error. */
+  /** Shows `title` where `error` says the canister could not be reached, and any other
+   *  `error` as the general error message. */
   const showAppsError = (title: string, error: unknown) => {
-    if (isCanisterError(error) || error instanceof RejectError) {
+    if (!(error instanceof TransportError)) {
       handleError(error);
       return;
     }
