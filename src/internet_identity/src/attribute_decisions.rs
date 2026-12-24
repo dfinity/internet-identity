@@ -100,7 +100,7 @@ pub fn derive_requested_key(spec: &ValidatedAttributeSpec) -> AttributeKey {
 }
 
 /// `attribute_specs` with every spec that has no value answered from the choices of
-/// `account` at `origin` made within [`MAX_REUSED_DECISION_AGE_NS`] before `now`
+/// `account` at `origin` made within [`MAX_REUSED_DECISION_AGE_NS`] before `now_ns`
 /// (see [`answer_from_earlier_choice`] for `sso_session_domain` and
 /// `include_private_relay_emails`). Specs with a value stay as they are. Fails where any
 /// spec without a value can't be answered that way.
@@ -111,7 +111,7 @@ pub fn resolve_earlier_choices(
     attribute_specs: Vec<ValidatedAttributeSpec>,
     sso_session_domain: Option<&str>,
     include_private_relay_emails: bool,
-    now: Timestamp,
+    now_ns: Timestamp,
 ) -> Result<ResolvedAttributeSpecs, EarlierChoiceError> {
     if attribute_specs.iter().all(|spec| spec.value.is_some()) {
         return Ok(ResolvedAttributeSpecs {
@@ -123,7 +123,7 @@ pub fn resolve_earlier_choices(
     let account_principal =
         delegation::canister_sig_principal(ic_cdk::id(), account.calculate_seed().to_vec());
     let mut decisions = read_account_decisions(anchor.anchor_number(), origin, account_principal);
-    decisions.retain(|_, decision| is_reusable(decision, now));
+    decisions.retain(|_, decision| is_reusable(decision, now_ns));
 
     let mut resolved_specs = ResolvedAttributeSpecs {
         attribute_specs: Vec::with_capacity(attribute_specs.len()),
@@ -480,9 +480,9 @@ fn read_account_decisions(
         .unwrap_or_default()
 }
 
-/// Whether `decision` was made at most [`MAX_REUSED_DECISION_AGE_NS`] before `now`.
-fn is_reusable(decision: &AttributeDecision, now: Timestamp) -> bool {
-    now.saturating_sub(decision.decided_at_ns) <= MAX_REUSED_DECISION_AGE_NS
+/// Whether `decision` was made at most [`MAX_REUSED_DECISION_AGE_NS`] before `now_ns`.
+fn is_reusable(decision: &AttributeDecision, now_ns: Timestamp) -> bool {
+    now_ns.saturating_sub(decision.decided_at_ns) <= MAX_REUSED_DECISION_AGE_NS
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
