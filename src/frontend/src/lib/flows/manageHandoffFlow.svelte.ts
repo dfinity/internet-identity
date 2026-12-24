@@ -90,7 +90,8 @@ export class ManageHandoffFlow {
   #openTab(targetPath: string, auth: AuthenticationResult): void {
     const w = window.open(`${targetPath}#${HANDOFF_HASH_KEY}`, "_blank");
     if (w === null) {
-      void goto(targetPath);
+      // The page may have gone back to another sign-in since.
+      void authenticationStore.set(auth).then(() => goto(targetPath));
       return;
     }
     this.#handoff = sendAuthToOpenedTab(w, auth);

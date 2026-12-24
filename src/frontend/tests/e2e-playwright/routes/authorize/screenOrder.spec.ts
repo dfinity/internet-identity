@@ -785,6 +785,50 @@ test.describe("1-click sign-ins", () => {
         "redirect",
       ]);
     });
+
+    test(`keeps the question of a 1-click ${name} sign-in when another identity is managed`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      identities,
+      signInWithIdentity,
+      addAuthenticatorForIdentity,
+      scriptedApp,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const managedPublicKey = await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      );
+      const authPage = await scriptedApp.open(
+        [signInRequest(), attributesRequest(["email"])],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      const continueButton = authPage.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      await expect(continueButton).toBeEnabled();
+
+      await addAuthenticatorForIdentity(authPage, identities[1].identityNumber);
+      await switchIdentityButton(authPage).click();
+      await authPage
+        .getByRole("button", { name: "Manage your Internet Identity" })
+        .click();
+      const managePagePromise = authPage.context().waitForEvent("page");
+      await authPage.getByRole("button", { name: "Open manage" }).click();
+      const managePage = await managePagePromise;
+      await expect(
+        managePage.getByRole("heading", { name: identities[1].name }),
+      ).toBeVisible();
+      await managePage.close();
+      await scriptedApp.expectUnanswered("sign-in");
+      await continueButton.click();
+
+      expect(await scriptedApp.signedInPublicKey()).not.toBe(managedPublicKey);
+      expect(await scriptedApp.sharedDetails()).toContain(user.claims.email);
+    });
   }
 
   test("offers other identities after a canceled 1-click sign-in", async ({
