@@ -515,6 +515,7 @@ test.describe("1-click sign-ins", () => {
     identities,
     signInWithIdentity,
     scriptedApp,
+    authorizeScreens,
   }) => {
     const authPage = await scriptedApp.open([signInRequest()], {
       query: { openid: openIdUsers[0].issuer.url },
@@ -530,6 +531,11 @@ test.describe("1-click sign-ins", () => {
     await expect(
       authPage.getByRole("button", { name: "Add identity" }),
     ).toBeVisible();
+    await authorizeScreens.expectShown(authPage, [
+      "redirect",
+      "sign-in methods",
+      "account picker",
+    ]);
   });
 
   test("continues on the regular screens after a failed 1-click sign-in", async ({

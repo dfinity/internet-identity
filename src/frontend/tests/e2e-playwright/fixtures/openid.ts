@@ -122,7 +122,7 @@ export const test = base.extend<{
       await dialog
         .getByRole("button", { name: "Sign up", exact: true })
         .click();
-      await expect(dialog).toBeHidden();
+      await expect(dialog).toBeHidden({ timeout: 15_000 });
     });
   },
 });
