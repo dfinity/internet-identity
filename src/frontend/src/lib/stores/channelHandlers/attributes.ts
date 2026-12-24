@@ -424,13 +424,14 @@ const waitForAuthorizedIdentity = (
         : undefined,
   );
 
-/** Whether the user has switched identity or authorized again since. */
+/** Whether the user has signed in or authorized again since, also as the same identity:
+ *  each sign-in has an `identity` of its own. */
 const isSuperseded = ({
   authenticated,
   authorized,
 }: AuthorizedIdentity): boolean =>
   get(authorizedStore) !== authorized ||
-  get(authenticationStore)?.identityNumber !== authenticated.identityNumber;
+  get(authenticationStore)?.identity !== authenticated.identity;
 
 /**
  * Resolve everything the consent handler needs before it can either show

@@ -800,6 +800,74 @@ test.describe("details shared as before", () => {
     ]);
   });
 
+  test("goes from the held account picker to the error when the details can't be shared", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await sharing.waitForCall();
+    await authorizeScreens.expectHeld(authPage);
+    sharing.refuse();
+
+    await authorizeScreens.expectShown(authPage, ["account picker", "error"]);
+    await scriptedApp.expectUnanswered("attributes");
+  });
+
+  test("goes from the redirect to the error when the shared details can't be signed", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const signing = await holdCanisterCalls("get_icrc3_attributes");
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await signing.waitForCall();
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+    await authPage.clock.install();
+    signing.refuse();
+    // Signing is tried again for over half a minute before it counts as failed.
+    await expect
+      .poll(
+        async () => {
+          await authPage.clock.fastForward("00:08");
+          return authPage
+            .getByRole("heading", { name: "Attribute sharing failed" })
+            .isVisible();
+        },
+        { intervals: [100], timeout: 20_000 },
+      )
+      .toBe(true);
+
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+      "error",
+    ]);
+    await scriptedApp.expectUnanswered("attributes");
+  });
+
   test("asks again when the user chooses to", async ({
     identities,
     addAuthenticatorForIdentity,
