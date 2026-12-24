@@ -4,9 +4,8 @@
 //! A choice is kept under the key as the app asked for it (`email`,
 //! `openid:https://accounts.google.com:email`), and a shared value only as its SHA-256.
 //! Shared means that the user chose to share the value and that it was certified for the app,
-//! not that the app received it. A choice does not expire: an account keeps its newest
-//! [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`], and [`storage`](crate::storage) bounds how many an
-//! identity keeps over all of its accounts.
+//! not that the app received it. A choice does not expire. [`storage`](crate::storage) bounds
+//! how many an account keeps, and how many an identity keeps over all of its accounts.
 
 use crate::account_management;
 use crate::delegation;
@@ -23,10 +22,6 @@ use internet_identity_interface::internet_identity::types::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-
-/// How many choices are kept per account at an app. Bounds what an app can make II store
-/// by asking for many keys; the oldest choices go first.
-const MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT: usize = 32;
 
 /// What the user chose for one attribute key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,24 +101,8 @@ pub fn record_attribute_decisions(
             );
         }
 
-        storage.write_attribute_decisions(
-            anchor_number,
-            origin,
-            account_principal,
-            keep_newest_decisions(decisions),
-            now,
-        )
+        storage.write_attribute_decisions(anchor_number, origin, account_principal, decisions, now)
     })
-}
-
-/// `decisions`, less the oldest beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`].
-fn keep_newest_decisions(
-    decisions: BTreeMap<String, AttributeDecision>,
-) -> BTreeMap<String, AttributeDecision> {
-    let mut newest_decisions: Vec<(String, AttributeDecision)> = decisions.into_iter().collect();
-    newest_decisions.sort_by_key(|(_, decision)| std::cmp::Reverse(decision.decided_at_ns));
-    newest_decisions.truncate(MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT);
-    newest_decisions.into_iter().collect()
 }
 
 /// Whether `anchor` holds a linked account for `scope`. Every identity holds the absent
@@ -216,29 +195,4 @@ fn read_attribute_decisions(
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_keep_the_32_newest_choices() {
-        let mut decisions = BTreeMap::new();
-        for index in 0..33 {
-            decisions.insert(
-                format!("sso:d{index}.example:email"),
-                AttributeDecision {
-                    choice: AttributeChoice::Declined,
-                    decided_at_ns: 100 - index,
-                },
-            );
-        }
-
-        let kept_decisions = keep_newest_decisions(decisions);
-
-        assert_eq!(kept_decisions.len(), 32);
-        assert!(!kept_decisions.contains_key("sso:d32.example:email"));
-        assert!(kept_decisions.contains_key("sso:d31.example:email"));
-    }
 }

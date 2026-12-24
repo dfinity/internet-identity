@@ -8356,17 +8356,50 @@ mod attribute_decision_limit_tests {
     }
 
     #[test]
+    fn should_keep_the_32_newest_choices_of_an_account() {
+        let (mut storage, anchor_number) = storage_with_anchor();
+        let account = default_account(anchor_number, 0);
+        let account_principal = storage.account_principal_for_testing(&account);
+        let mut decisions = declined_decisions(33);
+        for index in 0..33 {
+            decisions
+                .get_mut(&format!("sso:d{index}.example:email"))
+                .expect("a choice for the key")
+                .decided_at_ns = 100 - index;
+        }
+
+        storage
+            .write_attribute_decisions(
+                anchor_number,
+                &account.origin,
+                account_principal,
+                decisions,
+                TEST_NOW,
+            )
+            .expect("writing the choices");
+
+        let kept_decisions = storage
+            .read_anchor_application_config(anchor_number, &account.origin)
+            .expect("a stored config")
+            .attribute_decisions(account_principal);
+        assert_eq!(kept_decisions.len(), 32);
+        assert!(!kept_decisions.contains_key("sso:d32.example:email"));
+        assert!(kept_decisions.contains_key("sso:d31.example:email"));
+        assert_eq!(storage.attribute_decision_count(anchor_number), 32);
+    }
+
+    #[test]
     fn should_keep_1000_choices_over_all_accounts() {
         let (mut storage, anchor_number) = storage_with_anchor();
 
-        for index in 0..10 {
+        for index in 0..40 {
             let account = default_account(anchor_number, index);
-            use_and_decide(&mut storage, &account, index + 1, 100);
+            use_and_decide(&mut storage, &account, index + 1, 25);
         }
 
-        for index in 0..10 {
+        for index in 0..40 {
             let account = default_account(anchor_number, index);
-            assert_eq!(kept_decision_count(&storage, &account), 100);
+            assert_eq!(kept_decision_count(&storage, &account), 25);
         }
         assert_eq!(storage.attribute_decision_count(anchor_number), 1_000);
     }
@@ -8376,52 +8409,55 @@ mod attribute_decision_limit_tests {
         let (mut storage, anchor_number) = storage_with_anchor();
         let other_anchor_number = add_anchor(&mut storage);
         let other_account = default_account(other_anchor_number, 1);
-        use_and_decide(&mut storage, &other_account, 1, 100);
+        use_and_decide(&mut storage, &other_account, 1, 25);
         let saved_account = default_account(anchor_number, 0);
-        use_and_decide(&mut storage, &saved_account, 1, 100);
+        use_and_decide(&mut storage, &saved_account, 1, 25);
         // The app with the highest number was used longest ago.
-        for index in 1..9 {
+        for index in 1..39 {
             let account = default_account(anchor_number, index);
-            use_and_decide(&mut storage, &account, 100 - index, 100);
+            use_and_decide(&mut storage, &account, 100 - index, 25);
         }
         let named_account = storage
-            .create_account(anchor_number, origin_of(8), "Work".to_string(), TEST_NOW)
+            .create_account(anchor_number, origin_of(38), "Work".to_string(), TEST_NOW)
             .expect("creating an account");
-        use_and_decide(&mut storage, &named_account, 200, 100);
+        use_and_decide(&mut storage, &named_account, 200, 25);
         assert_eq!(storage.attribute_decision_count(anchor_number), 1_000);
 
-        use_and_decide(&mut storage, &saved_account, 1, 101);
+        use_and_decide(&mut storage, &saved_account, 1, 26);
 
-        assert_eq!(kept_decision_count(&storage, &saved_account), 101);
-        for index in 1..7 {
+        assert_eq!(kept_decision_count(&storage, &saved_account), 26);
+        for index in 1..34 {
             let account = default_account(anchor_number, index);
-            assert_eq!(kept_decision_count(&storage, &account), 100);
+            assert_eq!(kept_decision_count(&storage, &account), 25);
         }
-        for index in 7..9 {
+        for index in 34..39 {
             let account = default_account(anchor_number, index);
             assert_eq!(kept_decision_count(&storage, &account), 0);
         }
-        assert_eq!(kept_decision_count(&storage, &named_account), 100);
-        assert_eq!(storage.attribute_decision_count(anchor_number), 801);
-        assert_eq!(kept_decision_count(&storage, &other_account), 100);
-        assert_eq!(storage.attribute_decision_count(other_anchor_number), 100);
+        assert_eq!(kept_decision_count(&storage, &named_account), 25);
+        assert_eq!(storage.attribute_decision_count(anchor_number), 876);
+        assert_eq!(kept_decision_count(&storage, &other_account), 25);
+        assert_eq!(storage.attribute_decision_count(other_anchor_number), 25);
     }
 
     #[test]
     fn should_stop_dropping_choices_at_900() {
         let (mut storage, anchor_number) = storage_with_anchor();
         let oldest_account = default_account(anchor_number, 0);
-        use_and_decide(&mut storage, &oldest_account, 1, 101);
+        use_and_decide(&mut storage, &oldest_account, 1, 26);
 
-        for index in 1..10 {
+        for index in 1..40 {
             let account = default_account(anchor_number, index);
-            use_and_decide(&mut storage, &account, index + 1, 100);
+            use_and_decide(&mut storage, &account, index + 1, 25);
         }
 
-        assert_eq!(kept_decision_count(&storage, &oldest_account), 0);
-        for index in 1..10 {
+        for index in 0..4 {
             let account = default_account(anchor_number, index);
-            assert_eq!(kept_decision_count(&storage, &account), 100);
+            assert_eq!(kept_decision_count(&storage, &account), 0);
+        }
+        for index in 4..40 {
+            let account = default_account(anchor_number, index);
+            assert_eq!(kept_decision_count(&storage, &account), 25);
         }
         assert_eq!(storage.attribute_decision_count(anchor_number), 900);
     }

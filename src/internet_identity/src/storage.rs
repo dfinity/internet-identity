@@ -3716,9 +3716,10 @@ impl<M: Memory + Clone> Storage<M> {
         Ok(())
     }
 
-    /// Stores `decisions` as all the attribute choices of the account whose principal is
-    /// `account_principal`, which `anchor_number` holds at `origin`. Where the identity then
-    /// keeps more than [`MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR`], other accounts lose theirs.
+    /// Stores `decisions`, less the oldest beyond the limit per account, as all the attribute
+    /// choices of the account whose principal is `account_principal`, which `anchor_number`
+    /// holds at `origin`. Where the identity then keeps more than
+    /// [`MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR`], other accounts lose theirs.
     pub fn write_attribute_decisions(
         &mut self,
         anchor_number: AnchorNumber,

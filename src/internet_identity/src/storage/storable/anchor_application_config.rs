@@ -12,7 +12,12 @@ use internet_identity_interface::internet_identity::types::{BrowserId, Timestamp
 use minicbor::bytes::ByteVec;
 use minicbor::{Decode, Encode};
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How many attribute choices are kept per account at an app. Bounds what an app can make II
+/// store by asking for many keys; the oldest choices go first.
+const MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT: usize = 32;
 
 /// An installed web app's subscription on one browser entry, and the account it delivers
 /// for: the one whose session subscribed last, by the principal the account keeps when it
@@ -250,8 +255,8 @@ impl AnchorApplicationConfig {
     }
 
     /// Replaces the choices of the account whose principal is `account_principal` with
-    /// `decisions`. An account without choices is dropped, and a map holding no account
-    /// is stored as `None`.
+    /// `decisions`, less the oldest beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`]. An
+    /// account without choices is dropped, and a map holding no account is stored as `None`.
     pub fn set_attribute_decisions(
         &mut self,
         account_principal: Principal,
@@ -262,7 +267,7 @@ impl AnchorApplicationConfig {
         if decisions.is_empty() {
             decisions_by_account.remove(&account_principal);
         } else {
-            let decisions = decisions
+            let decisions = keep_newest_decisions(decisions)
                 .into_iter()
                 .map(|(key, decision)| (key, StorableAttributeDecision::from(decision)))
                 .collect();
@@ -408,6 +413,16 @@ impl AnchorApplicationConfig {
     pub fn clear_pwa_webpush_subscriptions(&mut self) {
         self.pwa_webpush_subscriptions = None;
     }
+}
+
+/// `decisions`, less the oldest beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`].
+fn keep_newest_decisions(
+    decisions: BTreeMap<String, AttributeDecision>,
+) -> BTreeMap<String, AttributeDecision> {
+    let mut newest_decisions: Vec<(String, AttributeDecision)> = decisions.into_iter().collect();
+    newest_decisions.sort_by_key(|(_, decision)| Reverse(decision.decided_at_ns));
+    newest_decisions.truncate(MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT);
+    newest_decisions.into_iter().collect()
 }
 
 /// The number of choices in `decisions`.
