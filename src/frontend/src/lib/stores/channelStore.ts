@@ -84,7 +84,9 @@ const getTransports = (): Transport[] => {
 // Stores
 // ---------------------------------------------------------------------------
 
-/** Set when the channel encounters an unrecoverable error. */
+/** Set when the channel encounters an unrecoverable error. The first error of a
+ *  connection attempt stays, since a closed connection makes the work still under way
+ *  fail too. */
 export const channelErrorStore = writable<ChannelError | undefined>();
 
 const channelInternalStore = writable<Channel | undefined>();
@@ -97,13 +99,15 @@ export const channelStore: ChannelStore = {
       if (existingChannel?.closed === false) {
         return;
       }
+      channelErrorStore.set(undefined);
 
       const channel = await Promise.any(
         getTransports().map((transport) => transport.establishChannel(options)),
       );
       channelInternalStore.set(channel);
 
-      const onError = (error: ChannelError) => channelErrorStore.set(error);
+      const onError = (error: ChannelError) =>
+        channelErrorStore.update((firstError) => firstError ?? error);
 
       channel.addEventListener("request", handleSupportedStandards(channel));
       channel.addEventListener("request", handlePermissions(channel));
@@ -135,9 +139,7 @@ export const channelStore: ChannelStore = {
         "request",
         handleIcrc3ConsentAttributes(channel, onError),
       );
-      channel.addEventListener("close", () =>
-        channelErrorStore.set("connection-closed"),
-      );
+      channel.addEventListener("close", () => onError("connection-closed"));
     })().catch((error) => {
       console.error(error);
       // Promise.any wraps errors in AggregateError

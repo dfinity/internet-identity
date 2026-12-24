@@ -1,0 +1,128 @@
+import { get } from "svelte/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
+
+/** What each connection attempt answers with, in order; none left is a failed attempt. */
+const channels = vi.hoisted((): Channel[] => []);
+/** Rejects the check of the request's origin, which fails the sign-in under way. */
+const signIn = vi.hoisted(() => ({ fail: () => {} }));
+
+vi.mock("$lib/globals", async () => {
+  const { Principal } = await import("@icp-sdk/core/principal");
+  return {
+    agentOptions: {},
+    canisterId: Principal.fromText("rwlgt-iiaaa-aaaaa-aaaaa-cai"),
+    backendCanisterConfig: { openid_configs: [] },
+    frontendCanisterConfig: { related_origins: [], dev_csp: [] },
+    getPrimaryOrigin: () => undefined,
+  };
+});
+vi.mock("$lib/utils/validateDerivationOrigin", () => ({
+  validateDerivationOrigin: () =>
+    new Promise((_resolve, reject) => {
+      signIn.fail = () => reject(new Error("Post message channel is closed"));
+    }),
+}));
+vi.mock("$lib/utils/transport/postMessage", () => ({
+  PostMessageUnsupportedError: class extends Error {},
+  PostMessageTransport: class {
+    establishChannel() {
+      const channel = channels.shift();
+      return channel === undefined
+        ? Promise.reject(new Error("no answer"))
+        : Promise.resolve(channel);
+    }
+  },
+}));
+vi.mock("$lib/utils/transport/url", () => ({
+  UrlTransport: class {
+    establishChannel() {
+      return Promise.reject(new Error("no request in the URL"));
+    }
+  },
+}));
+vi.mock("$lib/utils/transport/legacy", () => ({
+  LegacyTransport: class {
+    establishChannel() {
+      return Promise.reject(new Error("no legacy request"));
+    }
+  },
+}));
+
+import { channelErrorStore, channelStore } from "./channelStore";
+
+/** A connection to an app that has asked for `requests`. */
+const channelWith = (requests: JsonRequest[]): Channel => {
+  const closeListeners: (() => void)[] = [];
+  const channel: Channel = {
+    origin: "https://app.example.com",
+    closed: false,
+    resumeToken: "token",
+    addEventListener: (
+      ...[event, listener]:
+        | [event: "close", listener: () => void]
+        | [event: "request", listener: (request: JsonRequest) => void]
+    ) => {
+      if (event === "close") {
+        closeListeners.push(listener);
+      } else {
+        requests.forEach((request) => listener(request));
+      }
+      return () => {};
+    },
+    send: () => Promise.resolve(),
+    close: () => {
+      channel.closed = true;
+      closeListeners.forEach((listener) => listener());
+      return Promise.resolve();
+    },
+  };
+  return channel;
+};
+
+const connect = async (channel: Channel) => {
+  channels.push(channel);
+  channelStore.establish();
+  await vi.waitFor(() => expect(get(channelStore)).toBe(channel));
+};
+
+describe("channelErrorStore", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps saying the connection closed when the sign-in under way fails after it", async () => {
+    const channel = channelWith([
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "icrc34_delegation",
+        params: { publicKey: "AA==" },
+      },
+    ]);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await connect(channel);
+    expect(get(channelErrorStore)).toBeUndefined();
+
+    await channel.close();
+    expect(get(channelErrorStore)).toBe("connection-closed");
+    signIn.fail();
+    await vi.waitFor(() => expect(logged).toHaveBeenCalled());
+
+    expect(get(channelErrorStore)).toBe("connection-closed");
+  });
+
+  it("reports the error of a new connection attempt instead of the earlier one", async () => {
+    const channel = channelWith([]);
+    await connect(channel);
+    await channel.close();
+    expect(get(channelErrorStore)).toBe("connection-closed");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    channelStore.establish();
+    expect(get(channelErrorStore)).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(get(channelErrorStore)).toBe("unable-to-connect"),
+    );
+  });
+});
