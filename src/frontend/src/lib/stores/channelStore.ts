@@ -111,20 +111,24 @@ const holdingSignIns =
       onError(error);
     });
 
-/** Every request handler, in the order they listen in. Requests that arrived before
- *  them reach the first handler, then the next, so handlers and not the app decide the
- *  order those are taken in. */
-export const channelRequestHandlers = {
-  supportedStandards: handleSupportedStandards,
-  permissions: handlePermissions,
-  delegation: handleDelegationRequest,
-  sessionDelegation: handleSessionDelegationRequest,
-  notificationConsent: holdingSignIns(handleNotificationConsentRequest),
-  legacyAttributes: handleLegacyAttributes,
-  oneClickOpenIdAttributes: holdingSignIns(handleIcrc3OneClickOpenIdAttributes),
-  oneClickSsoAttributes: holdingSignIns(handleIcrc3OneClickSsoAttributes),
-  consentAttributes: holdingSignIns(handleIcrc3ConsentAttributes),
-} satisfies Record<string, RequestHandler>;
+/** Returns every request handler, in the order they listen in. Requests that arrived
+ *  before them reach the first handler, then the next, so handlers and not the app decide
+ *  the order those are taken in. A function, because the handler modules import this one
+ *  in turn, through the analytics, and may not have been evaluated when this one is. */
+export const getChannelRequestHandlers = () =>
+  ({
+    supportedStandards: handleSupportedStandards,
+    permissions: handlePermissions,
+    delegation: handleDelegationRequest,
+    sessionDelegation: handleSessionDelegationRequest,
+    notificationConsent: holdingSignIns(handleNotificationConsentRequest),
+    legacyAttributes: handleLegacyAttributes,
+    oneClickOpenIdAttributes: holdingSignIns(
+      handleIcrc3OneClickOpenIdAttributes,
+    ),
+    oneClickSsoAttributes: holdingSignIns(handleIcrc3OneClickSsoAttributes),
+    consentAttributes: holdingSignIns(handleIcrc3ConsentAttributes),
+  }) satisfies Record<string, RequestHandler>;
 
 // ---------------------------------------------------------------------------
 // Stores
@@ -151,7 +155,7 @@ export const channelStore: ChannelStore = {
 
       const onError = (error: ChannelError) => channelErrorStore.set(error);
 
-      for (const makeListener of Object.values(channelRequestHandlers)) {
+      for (const makeListener of Object.values(getChannelRequestHandlers())) {
         const handleRequest = makeListener(channel, onError);
         channel.addEventListener("request", (request) => {
           if (!isRequestLimitExceeded()) {
