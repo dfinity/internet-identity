@@ -293,6 +293,69 @@ test.describe("requests sent later", () => {
   });
 });
 
+test.describe("an identity with a name but no email address", () => {
+  test.use({
+    openIdConfig: {
+      defaultPort: DEFAULT_OPENID_PORT,
+      createUsers: [{ claims: { name: "Nameonly User" } }],
+    },
+  });
+
+  for (const { requests, isAskedForNotifications } of [
+    { requests: "details", isAskedForNotifications: false },
+    { requests: "details and notifications", isAskedForNotifications: true },
+  ]) {
+    test(`goes from the email prompt straight to the name when asked for ${requests}`, async ({
+      openIdUsers,
+      signInWithOpenIdPopup,
+      attributeConsentView,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const [user] = openIdUsers;
+      const authPage = await scriptedApp.open([
+        signInRequest(),
+        attributesRequest(["email", "name"]),
+        ...(isAskedForNotifications ? [notificationsRequest()] : []),
+      ]);
+      await signInWithOpenIdPopup(
+        authPage,
+        () => authPage.getByRole("button", { name: user.issuer.name }).click(),
+        user.id,
+      );
+      await authPage
+        .getByRole("dialog")
+        .getByRole("button", { name: "Sign up", exact: true })
+        .click();
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await skipEmailButton(authPage).click();
+      const consent = attributeConsentView(authPage);
+      await expect(consent.row("Name:")).toBeVisible();
+      await expect(consent.rows).toHaveCount(1);
+      await consent.continue();
+      if (isAskedForNotifications) {
+        await declineNotificationsButton(authPage).click();
+        expect((await scriptedApp.response("notifications")).result).toEqual({
+          granted: false,
+        });
+      }
+
+      expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+      expect((await scriptedApp.response("attributes")).result).toBeDefined();
+      await authorizeScreens.expectShown(authPage, [
+        "sign-in methods",
+        "account picker",
+        "email prompt",
+        "attributes",
+        ...(isAskedForNotifications ? (["notifications"] as const) : []),
+        "redirect",
+      ]);
+    });
+  }
+});
+
 test.describe("1-click sign-ins", () => {
   test.use({
     openIdConfig: {
