@@ -81,8 +81,9 @@ export const isRequestLimitExceeded = (): boolean => {
   return questions.length + signIns.length > MAX_WAITING_REQUESTS;
 };
 
-/** Keeps a sign-in that still waits for a question from going out, where a request ended
- *  in the error screen without an answer to the app. */
+/** Keeps every sign-in whose answers aren't all settled yet from going out, where a
+ *  question ended in the error screen without an answer to the app. That includes a
+ *  sign-in that doesn't wait for that question. */
 export const holdSignIns = (): void =>
   requestsInternal.update((requests) => ({
     ...requests,
