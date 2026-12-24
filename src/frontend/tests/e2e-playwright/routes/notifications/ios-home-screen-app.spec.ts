@@ -560,6 +560,15 @@ test.describe("notifications on a Home Screen app", () => {
       timeout: 60_000,
     });
     await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // A switch that can't be saved flips back.
+    await app.page.getByRole("switch").click();
+    await expect(app.page.getByText("Couldn't switch this app")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).toBeEnabled();
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
     await app.context.setOffline(false);
 
     await someoneElseSends("while the app was off");
