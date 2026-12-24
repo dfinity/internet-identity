@@ -430,8 +430,7 @@ fn remove_installed_app_subscription(env: &PocketIc, phone: &Phone) {
 }
 
 /// Ends the session of `phone`'s installed web app and asserts that ICP Alerts delivers in
-/// its place. Nothing is sent before: a notification the web app takes writes its
-/// subscription, which on its own switches the app back on.
+/// its place.
 fn assert_alerts_takes_over(env: &PocketIc, phone: &Phone) {
     end_the_installed_apps_session(env, phone);
     assert_eq!(
