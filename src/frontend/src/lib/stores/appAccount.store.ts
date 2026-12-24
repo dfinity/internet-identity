@@ -93,7 +93,8 @@ export const rememberSignedInAccount = (
       ),
     );
   } catch {
-    // The next question then opens on the identity used last.
+    // The next question then opens on the account the hint names, or else on the identity
+    // used last.
   }
 };
 
