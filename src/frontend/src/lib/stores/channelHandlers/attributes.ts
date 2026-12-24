@@ -16,6 +16,7 @@ import {
 } from "$lib/stores/authentication.store";
 import {
   type AuthorizationFlow,
+  authorizationPromptStore,
   type Authorized,
   authorizationStore,
   authorizedStore,
@@ -1040,7 +1041,10 @@ export const handleIcrc3ConsentAttributes =
 
 /**
  * Opens the sign-in screens for a window that asks only for attributes, where it is
- * known which account the app is using. A window with another request is opened by that one.
+ * known which account the app is using. A window with another request is opened by that
+ * one. A 1-click window shows those screens only once its sign-in was canceled or failed,
+ * and reads the app's account for the origin set here, known or not. A silent window opens
+ * nothing.
  * An unverified `derivationOrigin` is reported once the attributes are read for it.
  */
 const openScreensWithoutSignIn = async ({
@@ -1052,24 +1056,33 @@ const openScreensWithoutSignIn = async ({
   question: Question;
   derivationOrigin: string | undefined;
 }): Promise<void> => {
+  const { prompt, isOneClick } = get(authorizationPromptStore);
+  if (prompt === "none") {
+    return;
+  }
+
+  const isOpened = () =>
+    question.isSignInPending() ||
+    get(authorizationStore)?.effectiveOrigin !== undefined;
+  if (isOpened()) {
+    return;
+  }
+
   const validationResult = await validateDerivationOrigin({
     requestOrigin: channel.origin,
     derivationOrigin,
   });
-  if (validationResult.result === "invalid") {
+  if (isOpened() || validationResult.result === "invalid") {
     return;
   }
+
   const effectiveOrigin = remapToLegacyDomain(
     derivationOrigin ?? channel.origin,
   );
-  await selectAppAccount(
-    effectiveOrigin,
-    channel.isAnsweredByRedirect && !question.isSignInPending(),
-  );
+  await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
   if (
-    get(appAccountStore) !== undefined &&
-    get(authorizationStore)?.effectiveOrigin === undefined &&
-    !question.isSignInPending()
+    !isOpened() &&
+    (isOneClick === true || get(appAccountStore) !== undefined)
   ) {
     authorizationStore.setRequestOrigin(effectiveOrigin);
   }

@@ -893,6 +893,69 @@ test.describe("1-click sign-ins", () => {
       );
     });
 
+    test(`signs a 1-click ${name} app in with the hinted account`, async ({
+      context,
+      openIdUsers,
+      signInWithOpenId,
+      signInWithOpenIdPopup,
+      openSsoPopup,
+      scriptedApp,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const hint = await scriptedApp.hintFor(async (page) => {
+        await signInWithOpenIdPopup(
+          page,
+          async () => {
+            if (name === "SSO") {
+              await openSsoPopup(page, SSO_DISCOVERY_DOMAIN, "signin");
+              return;
+            }
+            await page.getByRole("button", { name: user.issuer.name }).click();
+          },
+          user.id,
+        );
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Sign up", exact: true })
+          .click();
+        await new AuthorizePage(page).addAccount("Work account");
+        await page
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+      });
+      const workPublicKey = await scriptedApp.signedInPublicKey();
+      await context.clearCookies();
+
+      await scriptedApp.open([signInRequest()], {
+        query: { ...query(user.issuer.url), hint },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      });
+
+      expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+    });
+
+    test(`answers a 1-click ${name} app that only asks for details`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [attributesRequest([ownEmailKey(user.issuer.url)])],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+
+      expect(await scriptedApp.sharedDetails()).toContain(user.claims.email);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+      ]);
+    });
+
     test(`asks for details after a canceled 1-click ${name} sign-in`, async ({
       openIdUsers,
       cancelOpenIdSignIn,

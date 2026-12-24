@@ -16,7 +16,10 @@ import { storeSessionStorageKey } from "$lib/constants/store.constants";
 import { appAccountsForOrigin } from "$lib/stores/app-session.store";
 import type { AccountInfo } from "$lib/generated/internet_identity_types";
 import type { Authenticated } from "$lib/stores/authentication.store";
-import { authorizationPromptStore } from "$lib/stores/authorization.store";
+import {
+  authorizationPromptStore,
+  authorizationStore,
+} from "$lib/stores/authorization.store";
 import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
 import { throwCanisterError } from "$lib/utils/utils";
 
@@ -140,7 +143,8 @@ const isKnownIdentity = (account: AppAccount | undefined): boolean =>
 
 const appAccountInternal = writable<AppAccount | undefined>();
 
-/** `undefined` where this window cannot tell, or this browser does not know the identity. */
+/** `undefined` where this window cannot tell. On the regular sign-in screens it is only an
+ *  account of an identity this browser knows. */
 export const appAccountStore: Readable<AppAccount | undefined> = {
   subscribe: appAccountInternal.subscribe,
 };
@@ -188,6 +192,20 @@ export const refreshAppAccount = async (
   return isOfIdentity(appAccount) ? appAccount : undefined;
 };
 
+/** Selects the identity of the app's account for the regular sign-in screens, or forgets
+ *  that account where this browser does not know the identity. */
+export const selectAppIdentity = (): void => {
+  const appAccount = get(appAccountInternal);
+  if (appAccount === undefined) {
+    return;
+  }
+  if (!isKnownIdentity(appAccount)) {
+    appAccountInternal.set(undefined);
+    return;
+  }
+  lastUsedIdentitiesStore.selectIdentity(appAccount.identityNumber);
+};
+
 let accountSelection: Promise<void> | undefined;
 
 /**
@@ -199,7 +217,8 @@ let accountSelection: Promise<void> | undefined;
  * Call it before the request makes the sign-in screens render, so they open on that
  * identity. Only the window's first call selects anything: whoever the user picks
  * afterwards stays selected. A 1-click sign-in is for the identity its provider names, so
- * there it selects nothing.
+ * there it only finds the account, and `selectAppIdentity` selects the identity once that
+ * sign-in was canceled or failed.
  */
 export const selectAppAccount = (
   effectiveOrigin: string,
@@ -207,23 +226,24 @@ export const selectAppAccount = (
 ): Promise<void> => {
   accountSelection ??= (async () => {
     const { hint, isOneClick } = get(authorizationPromptStore);
-    if (isOneClick === true) {
-      return;
-    }
+    const isOneClickSignIn = () =>
+      isOneClick === true && get(authorizationStore)?.flow?.type !== "regular";
     const signedInAccount = isAfterSignIn
       ? findSignedInAccount(effectiveOrigin, hint)
       : undefined;
-    const appAccount = isKnownIdentity(signedInAccount)
+    const isUsable =
+      isKnownIdentity(signedInAccount) ||
+      (signedInAccount !== undefined && isOneClickSignIn());
+    const appAccount = isUsable
       ? signedInAccount
       : await findHintedAccount(effectiveOrigin, hint).catch(
           // Without this browser's records the hint names nobody it knows.
           () => undefined,
         );
-    if (appAccount === undefined || !isKnownIdentity(appAccount)) {
-      return;
-    }
-    lastUsedIdentitiesStore.selectIdentity(appAccount.identityNumber);
     appAccountInternal.set(appAccount);
+    if (!isOneClickSignIn()) {
+      selectAppIdentity();
+    }
   })();
   return accountSelection;
 };
