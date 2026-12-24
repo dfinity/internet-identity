@@ -16,7 +16,7 @@ import { waitForStore } from "$lib/utils/utils";
  * for the app at `origin`, and the app's notifications question is asked. A switch at any
  * point drops what was minted and starts over. `isStale` tells whether the credentials
  * have to be minted again, `isAsked` being whether a screen without a time limit was shown
- * since. The answers are released as this resolves.
+ * since. The answers are released once the caller has sent the credentials.
  */
 export const completeSignIn = async <Credentials>({
   signIn,
@@ -74,7 +74,6 @@ export const completeSignIn = async <Credentials>({
       if (isSwitched()) {
         continue;
       }
-      signIn.commit();
       return credentials;
     } catch (error) {
       // A failure for an identity the user has left is not this sign-in's.

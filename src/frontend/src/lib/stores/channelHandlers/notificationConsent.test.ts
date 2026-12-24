@@ -322,8 +322,7 @@ describe("handleNotificationConsentRequest", () => {
     notificationConsentStore.settle(context, "enabled");
     await signIn.waitForAnswers(authorized);
 
-    signIn.commit();
-    signIn.close(true);
+    signIn.markSent();
     const { sent } = await consent;
     expect(sent[0].result).toEqual({ granted: true });
   });
@@ -344,8 +343,7 @@ describe("handleNotificationConsentRequest", () => {
       "enabled",
     );
     await signIn.waitForAnswers(authorized);
-    signIn.commit();
-    signIn.close(true);
+    signIn.markSent();
     const { sent } = await consent;
     expect(sent).toHaveLength(1);
     expect(sent[0].result).toEqual({ granted: true });
@@ -362,8 +360,7 @@ describe("handleNotificationConsentRequest", () => {
 
     signIn.letNotificationsAsk(authorized, ORIGIN);
     await signIn.waitForAnswers(authorized);
-    signIn.commit();
-    signIn.close(true);
+    signIn.markSent();
     const { sent } = await consent;
     unsubscribe();
 

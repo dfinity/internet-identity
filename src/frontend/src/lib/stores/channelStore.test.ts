@@ -254,13 +254,22 @@ const openPage = async () => {
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
     },
     isConnected: () => get(channelStore) !== undefined,
-    /** Signs in and continues to the app, as the user does at a sign-in of kind `flow`. */
-    continueToApp: async (flow: AuthorizationFlow) => {
+    /** Signs in and continues to the app, as the user does at a sign-in of kind `flow`.
+     *  The canister refuses `failingMethod`, if any. */
+    continueToApp: async (
+      flow: AuthorizationFlow,
+      failingMethod?: keyof Awaited<ReturnType<typeof createActor>>,
+    ) => {
       authorizationStore.setFlow(flow);
       signedInStore.set({
         identityNumber: IDENTITY_NUMBER,
         identity: new AnonymousIdentity(),
-        actor: await createActor(),
+        actor: {
+          ...(await createActor()),
+          ...(failingMethod !== undefined && {
+            [failingMethod]: () => Promise.reject(new Error("refused")),
+          }),
+        },
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
       authorizationStore.authorize(
@@ -386,6 +395,33 @@ describe("the order of an app's requests", () => {
       statelessCases.map(requestOf).forEach(page.send);
 
       await expectOneResultEach(page.responses, statelessCases);
+    },
+  );
+
+  it.each([
+    {
+      failure: "the sign-in can't be signed",
+      failingMethod: "prepare_account_delegation",
+      error: "delegation-failed",
+    },
+  ] as const)(
+    "sends neither the sign-in nor the details where $failure",
+    async ({ failingMethod, error }) => {
+      const page = await openPage();
+      page.answerQuestions();
+      page.connect();
+      NAMED_CASES.filter(({ name }) =>
+        ["delegation", "consentAttributes"].includes(name),
+      )
+        .map(requestOf)
+        .forEach(page.send);
+
+      await page.continueToApp(REGULAR, failingMethod);
+      await vi.waitFor(() => expect(page.errors).toContain(error));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(page.errors).toEqual([error]);
+      expect(page.responses).toEqual([]);
     },
   );
 });
