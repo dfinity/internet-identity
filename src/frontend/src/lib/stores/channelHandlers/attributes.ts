@@ -1075,6 +1075,9 @@ const askForAttributes = async ({
         requestOrigin: channel.origin,
         derivationOrigin,
       });
+      if (isSuperseded(authorizedIdentity)) {
+        return "restart";
+      }
       if (validationResult.result === "invalid") {
         onError("unverified-origin");
         return null;
@@ -1102,6 +1105,9 @@ const askForAttributes = async ({
         authorizedIdentity,
       });
     };
+
+    // Never settles, so the question stays loading until the next pass replaces it.
+    const loadingContext = new Promise<never>(() => {});
 
     for (;;) {
       // Held until this pass knows its answer, so authorizing does not take
@@ -1145,8 +1151,7 @@ const askForAttributes = async ({
       attributeConsentStore.setContext(
         pipelinePromise.then((pipeline) =>
           pipeline === "restart"
-            ? // Never settles, so it stays loading until the next pass replaces it.
-              new Promise<never>(() => {})
+            ? loadingContext
             : {
                 groups: pipeline?.groups ?? [],
                 ssoNames: pipeline?.ssoNames ?? {},
@@ -1234,6 +1239,7 @@ const askForAttributes = async ({
           },
         );
         if (outcome.type === "restart") {
+          attributeConsentStore.setContext(loadingContext);
           continue;
         }
         attributeSpecs = outcome.consent.attributes.map((attr) => ({

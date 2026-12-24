@@ -8,7 +8,10 @@ import {
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
 import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
-import { attributeConsentStore } from "$lib/stores/attributeConsent.store";
+import {
+  attributeConsentResolvedStore,
+  attributeConsentStore,
+} from "$lib/stores/attributeConsent.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
 import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
@@ -18,7 +21,7 @@ import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { Principal } from "@icp-sdk/core/principal";
 import type { Channel } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import type { Writable } from "svelte/store";
+import { get, type Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
 vi.mock("$lib/stores/authentication.store", async () => {
@@ -924,6 +927,131 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
     },
   );
+
+  describe("where the user switches identity", () => {
+    /** Signs in as `identityNumber`, whose earlier choices answer with its number. */
+    const signInAs = (identityNumber: bigint) => {
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber,
+        identity: new AnonymousIdentity(),
+        actor: {
+          prepare_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { message: bytes(`${identityNumber}`) } }),
+          get_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { signature: bytes("signature") } }),
+          list_available_attributes: () =>
+            Promise.resolve({ Ok: fullyAvailable }),
+          identity_info: () =>
+            Promise.resolve({
+              Ok: {
+                email_recovery: [],
+                verified_emails: [],
+                openid_credentials: [],
+              },
+            }),
+        },
+      });
+    };
+    const authorize = (shouldShareAsBefore: boolean) =>
+      authorizationStore.authorize(
+        Promise.resolve(undefined),
+        "full-access",
+        undefined,
+        shouldShareAsBefore,
+      );
+    const requestEmail = (
+      channel: { origin: string; send: () => Promise<void> },
+      onError: () => void,
+      id: number,
+    ) =>
+      handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id,
+        method: "ii-icrc3-attributes",
+        params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+      });
+    const resultOf = (identityNumber: number) => ({
+      data: btoa(`${identityNumber}`),
+      signature: btoa("signature"),
+    });
+
+    it("drops an origin check that fails for the earlier identity", async () => {
+      let failOriginCheck = () => {};
+      vi.mocked(validateDerivationOrigin)
+        .mockClear()
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            failOriginCheck = () =>
+              resolve({ result: "invalid", message: "unreachable" });
+          }),
+        );
+      authorizationStore.setFlow({ type: "regular" });
+      signInAs(BigInt(10_000));
+      authorize(true);
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = requestEmail(channel, onError, 1);
+      await vi.waitFor(() =>
+        expect(validateDerivationOrigin).toHaveBeenCalled(),
+      );
+
+      signInAs(BigInt(10_001));
+      authorize(true);
+      failOriginCheck();
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+        jsonrpc: "2.0",
+        id: 1,
+        result: resultOf(10_001),
+      });
+    });
+
+    it("shows a second question as loading until the new identity is authorized", async () => {
+      authorizationStore.setFlow({ type: "regular" });
+      signInAs(BigInt(10_000));
+      authorize(false);
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = [1, 2].map((id) => requestEmail(channel, onError, id));
+      const waitForQuestion = () =>
+        vi.waitFor(() => expect(get(attributeConsentResolvedStore)).toBe(true));
+      await waitForQuestion();
+      const firstContext = get(attributeConsentStore);
+      attributeConsentStore.setConsent({
+        attributes: [],
+        offeredAttributes: [],
+      });
+      await vi.waitFor(() =>
+        expect(get(attributeConsentStore)).not.toBe(firstContext),
+      );
+      await waitForQuestion();
+
+      signInAs(BigInt(10_001));
+      await new Promise((resolve) => setTimeout(resolve));
+      const isResolvedBeforeAuthorizing = get(attributeConsentResolvedStore);
+      const contextBeforeAuthorizing = get(attributeConsentStore);
+
+      authorize(true);
+      const { authorized } = await waitForStore(authorizedIdentityStore);
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
+      await Promise.all(handled);
+
+      expect(isResolvedBeforeAuthorizing).toBe(false);
+      expect(contextBeforeAuthorizing).toBeDefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send.mock.calls.map(([response]) => response)).toEqual([
+        { jsonrpc: "2.0", id: 1, result: resultOf(10_001) },
+        { jsonrpc: "2.0", id: 2, result: resultOf(10_001) },
+      ]);
+    });
+  });
 
   it("reports an answer that can't be sent", async () => {
     (authenticationStore as unknown as Writable<unknown>).set({
