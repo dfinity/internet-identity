@@ -239,6 +239,30 @@ describe("selectAppAccount", () => {
     },
   );
 
+  it("keeps the number a primary account just got where the canister still lists it without one", async () => {
+    const primaryAccount = { identityNumber: KNOWN_IDENTITY, origin: ORIGIN };
+    const accountNumber = BigInt(7);
+    await app.rememberAppAccount(primaryAccount, { accountPrincipal: HINT });
+    await app.rememberPrimaryAccountNumber({
+      ...primaryAccount,
+      accountNumber,
+    });
+    const account = { identityNumber: KNOWN_IDENTITY, accountNumber };
+    app.pickAppAccount(account);
+
+    const refreshedAccount = await app.refreshAppAccount(
+      {
+        identityNumber: KNOWN_IDENTITY,
+        actor: {
+          get_accounts: () => Promise.resolve({ Ok: [accountInfo(undefined)] }),
+        } as unknown as ActorSubclass<_SERVICE>,
+      },
+      ORIGIN,
+    );
+
+    expect(refreshedAccount).toEqual(account);
+  });
+
   it.each([
     {
       name: "uses the number it got",

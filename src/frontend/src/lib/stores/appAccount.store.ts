@@ -170,7 +170,9 @@ export const pickAppAccount = (account: AppAccount): void => {
  *  are of `identityNumber`, and forgets one that is not in `accounts`: the accounts that
  *  identity has at `effectiveOrigin`. A primary account named in another window has got a
  *  number, and is found by its principal, which it keeps. The canister gives no principals,
- *  so this takes a record of the numbered account in this browser. */
+ *  so this takes a record of the numbered account in this browser. A number is never taken
+ *  away, so `accounts` was read before the account got its number where only its record
+ *  without one matches. */
 export const updateAppAccount = async ({
   identityNumber,
   accounts,
@@ -203,7 +205,10 @@ export const updateAppAccount = async ({
         hasAccount(accountNumber),
     );
     return existingAccount !== undefined
-      ? { identityNumber, accountNumber: existingAccount.accountNumber }
+      ? {
+          identityNumber,
+          accountNumber: existingAccount.accountNumber ?? account.accountNumber,
+        }
       : undefined;
   };
   pickedAccount = findExistingAccount(pickedAccount);
