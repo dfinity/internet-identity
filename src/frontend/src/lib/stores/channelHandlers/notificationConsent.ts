@@ -163,10 +163,10 @@ export const handleNotificationConsentRequest =
         return;
       }
 
-      await selectAppAccount(
-        effectiveOrigin,
-        channel.isAnsweredByRedirect && !question.isSignInPending(),
-      );
+      // A sign-in selects the account for its own origin, which can be another one.
+      if (!question.isSignInPending()) {
+        await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
+      }
 
       const granted = await askUntilReleased({
         question,
