@@ -696,21 +696,13 @@ const shareAsBefore = async (params: {
     }
     releaseScreen();
 
-    // The screen is let go already, so a switch has to restart at once: the user could
-    // answer another question for the new identity before the earlier one's is signed.
-    const result = await Promise.race([
-      certifyMessage({
-        authenticated,
-        accountNumber,
-        origin,
-        message: prepared.message,
-      }),
-      waitForStore(
-        authorizedIdentityStore,
-        () => isSuperseded(authorizedIdentity) || undefined,
-      ),
-    ]);
-    if (result === true || isSuperseded(authorizedIdentity)) {
+    const result = await certifyMessage({
+      authenticated,
+      accountNumber,
+      origin,
+      message: prepared.message,
+    });
+    if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
     return { type: "certified", result };
@@ -1066,6 +1058,51 @@ const askForAttributes = async ({
     });
     const emailRequested = requestedEmailKeys.length > 0;
 
+    const readAnswer = async (
+      authorizedIdentity: AuthorizedIdentity,
+      releasePassScreen: () => void,
+    ) => {
+      const derivationOrigin = params.icrc95DerivationOrigin;
+      const validationResult = await validateDerivationOrigin({
+        requestOrigin: channel.origin,
+        derivationOrigin,
+      });
+      if (validationResult.result === "invalid") {
+        onError("unverified-origin");
+        return null;
+      }
+
+      const knownRequestedKeys = [...new Set(requestedKeys)].filter(
+        isKnownAttributeKey,
+      );
+      if (
+        authorizedIdentity.authorized.shouldShareAsBefore &&
+        knownRequestedKeys.length > 0
+      ) {
+        const outcome = await shareAsBefore({
+          channel,
+          onError,
+          nonce: params.nonce,
+          derivationOrigin,
+          requestedKeys: knownRequestedKeys,
+          authorizedIdentity,
+          releaseScreen: releasePassScreen,
+        });
+        if (outcome !== "ask") {
+          return outcome === null || outcome === "restart"
+            ? outcome
+            : { ...outcome, authorized: authorizedIdentity.authorized };
+        }
+      }
+      return resolveConsentPipeline({
+        channel,
+        onError,
+        derivationOrigin,
+        requestedKeys,
+        authorizedIdentity,
+      });
+    };
+
     for (;;) {
       // Held until this pass knows its answer, so authorizing does not take
       // the screen the user is on while the pipeline is still reading what
@@ -1084,45 +1121,14 @@ const askForAttributes = async ({
       // from is replaced by a loading state at once.
       const answerPromise = (async () => {
         const authorizedIdentity = await waitForStore(authorizedIdentityStore);
-        const derivationOrigin = params.icrc95DerivationOrigin;
-        const validationResult = await validateDerivationOrigin({
-          requestOrigin: channel.origin,
-          derivationOrigin,
-        });
-        if (validationResult.result === "invalid") {
-          onError("unverified-origin");
-          return null;
-        }
-
-        const knownRequestedKeys = [...new Set(requestedKeys)].filter(
-          isKnownAttributeKey,
-        );
-        if (
-          authorizedIdentity.authorized.shouldShareAsBefore &&
-          knownRequestedKeys.length > 0
-        ) {
-          const outcome = await shareAsBefore({
-            channel,
-            onError,
-            nonce: params.nonce,
-            derivationOrigin,
-            requestedKeys: knownRequestedKeys,
-            authorizedIdentity,
-            releaseScreen: releasePassScreen,
-          });
-          if (outcome !== "ask") {
-            return outcome === null || outcome === "restart"
-              ? outcome
-              : { ...outcome, authorized: authorizedIdentity.authorized };
-          }
-        }
-        return resolveConsentPipeline({
-          channel,
-          onError,
-          derivationOrigin,
-          requestedKeys,
-          authorizedIdentity,
-        });
+        // A switch does not wait for what is read for the earlier identity: the user
+        // could answer another question meanwhile, or be left with a loading state.
+        return Promise.race([
+          readAnswer(authorizedIdentity, releasePassScreen),
+          waitForStore(authorizedIdentityStore, () =>
+            isSuperseded(authorizedIdentity) ? ("restart" as const) : undefined,
+          ),
+        ]);
       })();
       const pipelinePromise = answerPromise.then((answer) =>
         answer === null || answer === "restart" || !("result" in answer)
