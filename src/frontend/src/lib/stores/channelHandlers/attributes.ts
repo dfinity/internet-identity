@@ -16,6 +16,7 @@ import {
   authenticationStore,
 } from "$lib/stores/authentication.store";
 import {
+  type AuthorizationFlow,
   type Authorized,
   authorizationStore,
   authorizedStore,
@@ -398,17 +399,18 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
-/** The signed-in identity, and the authorization the user gave as that identity. */
+/** A sign-in, and the authorization the user gave with it. */
 interface AuthorizedIdentity {
   authenticated: Authenticated;
   authorized: Authorized;
 }
 
 /**
- * Resolves once the user has authorized as the identity that is signed in. A switch
- * replaces the identity first and the authorization once the new one's account is read,
- * so in between the two are about different identities. `previousAuthorized` is an
- * authorization to wait past, `undefined` to take the one that stands.
+ * Resolves once the user has authorized with the sign-in that stands. A switch replaces
+ * the sign-in first and the authorization once the account of the identity is read, so in
+ * between the two don't belong together, also where the user switches back to an
+ * identity they had authorized with. `previousAuthorized` is an authorization to wait
+ * past, `undefined` to take the one that stands.
  */
 const waitForAuthorizedIdentity = (
   previousAuthorized: Authorized | undefined,
@@ -419,9 +421,26 @@ const waitForAuthorizedIdentity = (
       authenticated !== undefined &&
       authorized !== undefined &&
       authorized !== previousAuthorized &&
-      authorized.identityNumber === authenticated.identityNumber
+      authorized.identity === authenticated.identity
         ? { authenticated, authorized }
         : undefined,
+  );
+
+/**
+ * Resolves with the flow of the sign-in that stands. Between a switch of identity and
+ * its authorization the flow is still the earlier identity's, so it is waited past.
+ */
+const waitForSettledFlow = (): Promise<AuthorizationFlow> =>
+  waitForStore(
+    derived(
+      [authorizationStore, authenticationStore, authorizedStore],
+      (stores) => stores,
+    ),
+    ([context, authenticated, authorized]) =>
+      authorized !== undefined &&
+      authorized.identity !== authenticated?.identity
+        ? undefined
+        : context?.flow,
   );
 
 /** Whether the user has signed in or authorized again since, also as the same identity:
@@ -722,7 +741,8 @@ const shareAsBefore = async (params: {
  * 1-click OpenID flow and every requested key is in that issuer's
  * auto-approve allowlist (no consent UI needed).
  *
- * Waits for the authorization flow — set eagerly by the authorize page.
+ * Waits for the authorization flow, which the authorize page sets once it knows how the
+ * user signs in.
  * Returns early for non-OpenID flows; the consent handler takes those.
  */
 export const handleIcrc3OneClickOpenIdAttributes =
@@ -746,7 +766,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
       return;
     }
 
-    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const flow = await waitForSettledFlow();
     if (flow.type !== "1-click-openid") {
       return;
     }
@@ -756,8 +776,10 @@ export const handleIcrc3OneClickOpenIdAttributes =
     }
 
     try {
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
-      const authenticated = await waitForStore(authenticationStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -848,7 +870,7 @@ export const handleIcrc3OneClickSsoAttributes =
     }
 
     try {
-      const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+      const flow = await waitForSettledFlow();
       // Auto-approve only the `?sso=<domain>` 1-click entry, not the manual wizard or a passkey/OpenID session.
       if (flow.type !== "1-click-sso") {
         return;
@@ -856,8 +878,10 @@ export const handleIcrc3OneClickSsoAttributes =
       if (!requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))) {
         return;
       }
-      const authenticated = await waitForStore(authenticationStore);
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -956,7 +980,7 @@ export const handleIcrc3ConsentAttributes =
     let releaseScreen = claimScreen();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
-    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const flow = await waitForSettledFlow();
     const oneClickHandlerWillHandle =
       requestedKeys.length > 0 &&
       ((flow.type === "1-click-openid" &&
@@ -1118,8 +1142,7 @@ export const handleIcrc3ConsentAttributes =
                 // question about the earlier one can't be answered in between.
                 if (
                   authorized !== pipeline.authorized ||
-                  authenticated?.identityNumber !==
-                    pipeline.authenticated.identityNumber
+                  authenticated?.identity !== pipeline.authenticated.identity
                 ) {
                   return { type: "restart" as const };
                 }
