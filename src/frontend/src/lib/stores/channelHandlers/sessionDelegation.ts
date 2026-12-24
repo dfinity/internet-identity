@@ -232,7 +232,6 @@ export const handleSessionDelegationRequest =
     // A silent request never asks the user anything, so no question waits for it.
     const signIn = isSilent ? undefined : receiveSignIn();
     await serializeSignInRequest(async () => {
-      let isSent = false;
       try {
         const params = parsed.data;
         const validation = await validateDerivationOrigin({
@@ -335,7 +334,7 @@ export const handleSessionDelegationRequest =
             chain,
           }),
         });
-        isSent = true;
+        signIn.markSent();
       } catch (error) {
         console.error(error);
         if (isSilent) {
@@ -343,8 +342,6 @@ export const handleSessionDelegationRequest =
           return;
         }
         onError("delegation-failed");
-      } finally {
-        signIn?.close(isSent);
       }
     });
   };

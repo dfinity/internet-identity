@@ -54,7 +54,6 @@ export const handleDelegationRequest =
 
     const signIn = receiveSignIn();
     await serializeSignInRequest(async () => {
-      let isSent = false;
       try {
         const params = result.data;
 
@@ -176,12 +175,10 @@ export const handleDelegationRequest =
           id: requestId,
           result: DelegationResultSchema.encode(delegationChain),
         });
-        isSent = true;
+        signIn.markSent();
       } catch (error) {
         console.error(error);
         onError("delegation-failed");
-      } finally {
-        signIn.close(isSent);
       }
     });
   };

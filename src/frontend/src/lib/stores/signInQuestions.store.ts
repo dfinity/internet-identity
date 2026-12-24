@@ -9,8 +9,10 @@
  * for the identity the app was signed in with.
  *
  * A sign-in that arrives when the user has authorized already has no such moment. It
- * takes the questions received until its credentials are there, so what an app sends
+ * takes the questions received until its notification check is done, so what an app sends
  * together is treated the same in every order.
+ *
+ * Answers go out once the sign-in they hold is sent, so never where it fails.
  */
 import { derived, get, type Readable, writable } from "svelte/store";
 import {
@@ -155,7 +157,14 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
 
   const isAskable = (requests: Requests, authorized: Authorized): boolean =>
     requests.authorized === authorized && hasTurn(requests, question);
-  const close = () => releaseQuestions([question]);
+  const close = () =>
+    requestsInternal.update((requests) => {
+      const isKept = (other: QuestionState) => other !== question;
+      requests.signIns.forEach((signIn) => {
+        signIn.questions = signIn.questions.filter(isKept);
+      });
+      return { ...requests, questions: requests.questions.filter(isKept) };
+    });
   return {
     waitForTurn: async (signal) => {
       // Another question can take the turn between the store's change and this resuming.
@@ -185,6 +194,11 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
       question.answeredAs = authorized;
       requestsInternal.update((requests) => ({ ...requests }));
       const outcome = await waitForStore(requestsStore, (requests) => {
+        // Managing another identity signs in as that one for a moment, and then puts
+        // this authorization back.
+        if (requests.authorized === undefined) {
+          return undefined;
+        }
         if (requests.authorized !== authorized) {
           return "switched" as const;
         }
@@ -203,17 +217,6 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
   };
 };
 
-/** Lets go of `questions`: no sign-in waits for them any more. */
-const releaseQuestions = (questions: QuestionState[]): void => {
-  const isKept = (question: QuestionState) => !questions.includes(question);
-  requestsInternal.update((requests) => {
-    requests.signIns.forEach((signIn) => {
-      signIn.questions = signIn.questions.filter(isKept);
-    });
-    return { ...requests, questions: requests.questions.filter(isKept) };
-  });
-};
-
 /** What the handler of a sign-in uses to wait for its questions and to release their
  *  answers. */
 export interface SignIn {
@@ -230,10 +233,9 @@ export interface SignIn {
     authorized: Authorized,
     checkedOrigin: string | undefined,
   ) => void;
-  /** Settles who the app is signed in as, and releases the answers for that identity. */
-  commit: () => void;
-  /** Ends the sign-in, `isSent` where the app received it. */
-  close: (isSent: boolean) => void;
+  /** Reports that the sign-in was sent, which releases the answers no other sign-in is
+   *  held for. */
+  markSent: () => void;
 }
 
 /** Takes in a sign-in the moment its request is received. */
@@ -278,14 +280,13 @@ export const receiveSignIn = (): SignIn => {
       signIn.checkedOrigin = checkedOrigin;
       requestsInternal.update((requests) => ({ ...requests }));
     },
-    commit: () => releaseQuestions(signIn.questions),
-    close: (isSent) => {
+    markSent: () => {
       requestsInternal.update((requests) => ({
         ...requests,
         signIns: requests.signIns.filter(
           (waitingSignIn) => waitingSignIn !== signIn,
         ),
-        isSignInSent: requests.isSignInSent || isSent,
+        isSignInSent: true,
       }));
     },
   };
