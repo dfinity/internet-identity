@@ -542,15 +542,12 @@ const certifyMessage = async (params: {
 };
 
 /**
- * Drive the canister's two-phase ICRC-3 certification and hand the result
- * back to the relying party: `prepare_icrc3_attributes` returns a message
- * to certify, {@link certifyMessage} its signature. Shared by both
+ * Drive the canister's two-phase ICRC-3 certification and resolve with the
+ * result for the relying party: `prepare_icrc3_attributes` returns a message
+ * to certify, {@link certifyMessage} its signature. Shared by the
  * ICRC-3 handlers.
  */
-const certifyAndSend = async (params: {
-  channel: Channel;
-  onError: (error: ChannelError) => void;
-  requestId: string | number;
+const certifyAttributes = async (params: {
   nonce: string;
   authenticated: { identityNumber: bigint; actor: Authenticated["actor"] };
   accountNumber: bigint | undefined;
@@ -563,11 +560,8 @@ const certifyAndSend = async (params: {
   }>;
   /** Keys the app asked for, as it asked for them, that the user chose not to share. */
   declinedAttributes?: string[];
-}): Promise<void> => {
+}): Promise<CertifiedAnswer["result"]> => {
   const {
-    channel,
-    onError,
-    requestId,
     nonce,
     authenticated,
     accountNumber,
@@ -576,32 +570,21 @@ const certifyAndSend = async (params: {
     attributeSpecs,
     declinedAttributes,
   } = params;
-  try {
-    const { message } = await authenticated.actor
-      .prepare_icrc3_attributes({
-        origin,
-        unmapped_origin: [unmappedOrigin],
-        account_number: accountNumber !== undefined ? [accountNumber] : [],
-        identity_number: authenticated.identityNumber,
-        attributes: attributeSpecs,
-        nonce: z.util.base64ToUint8Array(nonce),
-        declined_attributes:
-          declinedAttributes !== undefined ? [declinedAttributes] : [],
-        include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
-      })
-      .then(throwCanisterError);
-
-    const result = await certifyMessage({
-      authenticated,
-      accountNumber,
+  const { message } = await authenticated.actor
+    .prepare_icrc3_attributes({
       origin,
-      message,
-    });
-    await channel.send({ jsonrpc: "2.0", id: requestId, result });
-  } catch (error) {
-    console.error(error);
-    onError("attributes-failed");
-  }
+      unmapped_origin: [unmappedOrigin],
+      account_number: accountNumber !== undefined ? [accountNumber] : [],
+      identity_number: authenticated.identityNumber,
+      attributes: attributeSpecs,
+      nonce: z.util.base64ToUint8Array(nonce),
+      declined_attributes:
+        declinedAttributes !== undefined ? [declinedAttributes] : [],
+      include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+    })
+    .then(throwCanisterError);
+
+  return certifyMessage({ authenticated, accountNumber, origin, message });
 };
 
 /** Whether `error`, from `prepare_icrc3_attributes`, means the user has to be asked. */
@@ -621,9 +604,15 @@ const needsConsent = (error: unknown): boolean => {
   }
 };
 
+/** How old a certified answer may be when it is sent. Apps refuse attributes certified
+ *  more than five minutes ago, and other questions, which have no time limit, can be open
+ *  between the two. */
+const MAX_CERTIFIED_ANSWER_AGE_MS = 2 * 60_000;
+
 /** An answer that only waits to be sent to the relying party. */
 interface CertifiedAnswer {
   type: "certified";
+  certifiedAtMillis: number;
   result: { data: string; signature: string };
 }
 
@@ -705,7 +694,7 @@ const shareAsBefore = async (params: {
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
     }
-    return { type: "certified", result };
+    return { type: "certified", certifiedAtMillis: Date.now(), result };
   } catch (error) {
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
@@ -718,7 +707,7 @@ const shareAsBefore = async (params: {
 
 /**
  * Resolves with the identity a 1-click sign-in shares its own details for, once the
- * sign-in `question` holds is settled, or with `"switched"` where the user switched
+ * sign-in `question` holds only waits for them, or with `"switched"` where the user switched
  * identity first. Signing in with the provider is what approved sharing its details, so
  * another identity has to be asked.
  */
@@ -742,8 +731,116 @@ const waitForOneClickIdentity = async (
   if (authorizedIdentity === "switched") {
     return "switched";
   }
-  const outcome = await question.settle(authorizedIdentity.authorized);
+  const outcome = await question.waitForSignIn(authorizedIdentity.authorized);
   return outcome === "switched" ? "switched" : authorizedIdentity;
+};
+
+/**
+ * Certifies those of `requestedKeys` that the identity of a 1-click sign-in has, and sends
+ * them without the consent UI. Where the user switched identity first, the other one is
+ * asked instead.
+ */
+const shareOneClickAttributes = async ({
+  channel,
+  onError,
+  requestId,
+  params,
+  question,
+}: {
+  channel: Channel;
+  onError: (error: ChannelError) => void;
+  requestId: string | number;
+  params: z.infer<typeof Icrc3AttributesParamsSchema>;
+  question: Question;
+}): Promise<void> => {
+  const authorizedIdentity = await waitForOneClickIdentity(question);
+  if (authorizedIdentity !== "switched") {
+    const { authorized } = authorizedIdentity;
+    const validationResult = await validateDerivationOrigin({
+      requestOrigin: channel.origin,
+      derivationOrigin: params.icrc95DerivationOrigin,
+    });
+    if (validationResult.result === "invalid") {
+      onError("unverified-origin");
+      return;
+    }
+
+    const result = await certifyAvailableAttributes({
+      authorizedIdentity,
+      requestedKeys: params.keys,
+      nonce: params.nonce,
+      unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
+    }).catch((error: unknown) => {
+      // A failure for an identity the user has left is not this request's.
+      if (isSuperseded(authorizedIdentity)) {
+        return undefined;
+      }
+      throw error;
+    });
+    if (
+      result !== undefined &&
+      (await question.settle(authorized)) === "released"
+    ) {
+      await channel.send({ jsonrpc: "2.0", id: requestId, result });
+      return;
+    }
+  }
+
+  await askForAttributes({ channel, onError, requestId, params, question });
+};
+
+/** Certifies the values that the identity has for `requestedKeys`. */
+const certifyAvailableAttributes = async ({
+  authorizedIdentity: { authenticated, authorized },
+  requestedKeys,
+  nonce,
+  unmappedOrigin,
+}: {
+  authorizedIdentity: AuthorizedIdentity;
+  requestedKeys: string[];
+  nonce: string;
+  unmappedOrigin: string;
+}): Promise<CertifiedAnswer["result"]> => {
+  // Filter to keys the canister actually has: the user may not have granted
+  // every claim in the allowlist, and `verified_email` is omitted under `sso:`
+  // because the canister can't certify it there.
+  // TODO: pass `[requestedKeys]` once the canister silently drops unknown
+  // keys; today it errors on unknown names, so fetch everything and
+  // filter via `availableValues` below.
+  const available = await authenticated.actor
+    .list_available_attributes({
+      identity_number: authenticated.identityNumber,
+      attributes: [],
+      include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+      origin: [],
+      account_number: [],
+    })
+    .then(throwCanisterError);
+  const availableValues = new Map(
+    available.map(([key, value]) => [key, value] as const),
+  );
+  const attributeSpecs = requestedKeys.flatMap((key) => {
+    const value = availableValues.get(key);
+    if (value === undefined) {
+      return [];
+    }
+    return [
+      {
+        key,
+        value: [new Uint8Array(value)] satisfies [Uint8Array],
+        omit_scope: false,
+      },
+    ];
+  });
+
+  return certifyAttributes({
+    nonce,
+    authenticated,
+    accountNumber: await authorized.accountNumberPromise,
+    origin: remapToLegacyDomain(unmappedOrigin),
+    unmappedOrigin,
+    attributeSpecs,
+  });
 };
 
 /**
@@ -788,74 +885,12 @@ export const handleIcrc3OneClickOpenIdAttributes =
       ) {
         return;
       }
-      const authorizedIdentity = await waitForOneClickIdentity(question);
-      if (authorizedIdentity === "switched") {
-        await askForAttributes({
-          channel,
-          onError,
-          requestId,
-          params: paramsResult.data,
-          question,
-        });
-        return;
-      }
-      const { authenticated, authorized } = authorizedIdentity;
-
-      const validationResult = await validateDerivationOrigin({
-        requestOrigin: channel.origin,
-        derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-      });
-      if (validationResult.result === "invalid") {
-        onError("unverified-origin");
-        return;
-      }
-
-      const unmappedOrigin =
-        paramsResult.data.icrc95DerivationOrigin ?? channel.origin;
-      const origin = remapToLegacyDomain(unmappedOrigin);
-
-      // Filter to keys the canister actually has — the user may not have
-      // granted every claim in the allowlist (e.g. missing verified_email).
-      // TODO: pass `[requestedKeys]` once the canister silently drops unknown
-      // keys; today it errors on unknown names, so fetch everything and
-      // filter via `availableValues` below.
-      const available = await authenticated.actor
-        .list_available_attributes({
-          identity_number: authenticated.identityNumber,
-          attributes: [],
-          include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
-          origin: [],
-          account_number: [],
-        })
-        .then(throwCanisterError);
-      const availableValues = new Map(
-        available.map(([key, value]) => [key, value] as const),
-      );
-      const attributeSpecs = requestedKeys.flatMap((key) => {
-        const value = availableValues.get(key);
-        if (value === undefined) {
-          return [];
-        }
-        return [
-          {
-            key,
-            value: [new Uint8Array(value)] satisfies [Uint8Array],
-            omit_scope: false,
-          },
-        ];
-      });
-
-      const accountNumber = await authorized.accountNumberPromise;
-      await certifyAndSend({
+      await shareOneClickAttributes({
         channel,
         onError,
         requestId,
-        nonce: paramsResult.data.nonce,
-        authenticated,
-        accountNumber,
-        origin,
-        unmappedOrigin,
-        attributeSpecs,
+        params: paramsResult.data,
+        question,
       });
     } catch (error) {
       console.error(error);
@@ -901,74 +936,12 @@ export const handleIcrc3OneClickSsoAttributes =
       if (!requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))) {
         return;
       }
-      const authorizedIdentity = await waitForOneClickIdentity(question);
-      if (authorizedIdentity === "switched") {
-        await askForAttributes({
-          channel,
-          onError,
-          requestId,
-          params: paramsResult.data,
-          question,
-        });
-        return;
-      }
-      const { authenticated, authorized } = authorizedIdentity;
-
-      const validationResult = await validateDerivationOrigin({
-        requestOrigin: channel.origin,
-        derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-      });
-      if (validationResult.result === "invalid") {
-        onError("unverified-origin");
-        return;
-      }
-
-      const unmappedOrigin =
-        paramsResult.data.icrc95DerivationOrigin ?? channel.origin;
-      const origin = remapToLegacyDomain(unmappedOrigin);
-
-      // Filter to keys the canister actually has — the user may have
-      // signed in with a subset of the allowlist (e.g. no email claim).
-      // `list_available_attributes` covers both `openid:<issuer>` and
-      // `sso:<domain>` scopes (`verified_email` is omitted under
-      // `sso:` because the canister can't certify it there).
-      const available = await authenticated.actor
-        .list_available_attributes({
-          identity_number: authenticated.identityNumber,
-          attributes: [],
-          include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
-          origin: [],
-          account_number: [],
-        })
-        .then(throwCanisterError);
-      const availableValues = new Map(
-        available.map(([key, value]) => [key, value] as const),
-      );
-      const attributeSpecs = requestedKeys.flatMap((key) => {
-        const value = availableValues.get(key);
-        if (value === undefined) {
-          return [];
-        }
-        return [
-          {
-            key,
-            value: [new Uint8Array(value)] satisfies [Uint8Array],
-            omit_scope: false,
-          },
-        ];
-      });
-
-      const accountNumber = await authorized.accountNumberPromise;
-      await certifyAndSend({
+      await shareOneClickAttributes({
         channel,
         onError,
         requestId,
-        nonce: paramsResult.data.nonce,
-        authenticated,
-        accountNumber,
-        origin,
-        unmappedOrigin,
-        attributeSpecs,
+        params: paramsResult.data,
+        question,
       });
     } catch (error) {
       console.error(error);
@@ -1073,6 +1046,23 @@ const askForAttributes = async ({
     });
     const emailRequested = requestedEmailKeys.length > 0;
 
+    const knownRequestedKeys = [...new Set(requestedKeys)].filter(
+      isKnownAttributeKey,
+    );
+    const shareKnownKeysAsBefore = (
+      authorizedIdentity: AuthorizedIdentity,
+      releasePassScreen: () => void,
+    ) =>
+      shareAsBefore({
+        channel,
+        onError,
+        nonce: params.nonce,
+        derivationOrigin: params.icrc95DerivationOrigin,
+        requestedKeys: knownRequestedKeys,
+        authorizedIdentity,
+        releaseScreen: releasePassScreen,
+      });
+
     const readAnswer = async (
       authorizedIdentity: AuthorizedIdentity,
       releasePassScreen: () => void,
@@ -1087,26 +1077,18 @@ const askForAttributes = async ({
         return null;
       }
 
-      const knownRequestedKeys = [...new Set(requestedKeys)].filter(
-        isKnownAttributeKey,
-      );
       if (
         authorizedIdentity.authorized.shouldShareAsBefore &&
         knownRequestedKeys.length > 0
       ) {
-        const outcome = await shareAsBefore({
-          channel,
-          onError,
-          nonce: params.nonce,
-          derivationOrigin,
-          requestedKeys: knownRequestedKeys,
+        const outcome = await shareKnownKeysAsBefore(
           authorizedIdentity,
-          releaseScreen: releasePassScreen,
-        });
+          releasePassScreen,
+        );
         if (outcome !== "ask") {
           return outcome === null || outcome === "restart"
             ? outcome
-            : { ...outcome, authorized: authorizedIdentity.authorized };
+            : { ...outcome, authorizedIdentity };
         }
       }
       return resolveConsentPipeline({
@@ -1185,13 +1167,31 @@ const askForAttributes = async ({
       }
       if ("result" in answer) {
         attributeConsentStore.clear();
-        if ((await question.settle(answer.authorized)) === "switched") {
+        const { authorized } = answer.authorizedIdentity;
+        if ((await question.waitForSignIn(authorized)) === "switched") {
+          continue;
+        }
+        const isOutdated =
+          Date.now() - answer.certifiedAtMillis > MAX_CERTIFIED_ANSWER_AGE_MS;
+        const latestAnswer = isOutdated
+          ? await shareKnownKeysAsBefore(answer.authorizedIdentity, () => {})
+          : answer;
+        if (latestAnswer === null) {
+          // The failure is reported already.
+          return;
+        }
+        if (latestAnswer === "restart") {
+          continue;
+        }
+        if ((await question.settle(authorized)) === "switched") {
           continue;
         }
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,
-          result: answer.result,
+          // Nothing the user was not asked about is shared where they would have to be
+          // asked by now: the earlier answer stands.
+          result: (latestAnswer === "ask" ? answer : latestAnswer).result,
         });
         return;
       }
@@ -1256,23 +1256,34 @@ const askForAttributes = async ({
       // opens meanwhile.
       attributeConsentStore.clear();
       releaseScreen();
-      if ((await question.settle(pipeline.authorized)) === "switched") {
+      if ((await question.waitForSignIn(pipeline.authorized)) === "switched") {
         continue;
       }
 
-      const accountNumber = await pipeline.accountNumberPromise;
-      await certifyAndSend({
-        channel,
-        onError,
-        requestId,
-        nonce: params.nonce,
-        authenticated: pipeline.authenticated,
-        accountNumber,
-        origin: pipeline.origin,
-        unmappedOrigin: pipeline.unmappedOrigin,
-        attributeSpecs,
-        declinedAttributes,
-      });
+      let result: CertifiedAnswer["result"];
+      try {
+        result = await certifyAttributes({
+          nonce: params.nonce,
+          authenticated: pipeline.authenticated,
+          accountNumber: await pipeline.accountNumberPromise,
+          origin: pipeline.origin,
+          unmappedOrigin: pipeline.unmappedOrigin,
+          attributeSpecs,
+          declinedAttributes,
+        });
+      } catch (error) {
+        // A failure for an identity the user has left is not this request's.
+        if (isSuperseded(pipeline)) {
+          continue;
+        }
+        console.error(error);
+        onError("attributes-failed");
+        return;
+      }
+      if ((await question.settle(pipeline.authorized)) === "switched") {
+        continue;
+      }
+      await channel.send({ jsonrpc: "2.0", id: requestId, result });
       return;
     }
   } finally {
