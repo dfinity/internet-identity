@@ -1,3 +1,4 @@
+import { Principal } from "@icp-sdk/core/principal";
 import { expect } from "@playwright/test";
 import { AuthorizePage } from "../../fixtures/authorize";
 import { test } from "../../fixtures";
@@ -18,6 +19,7 @@ import {
   standardsRequest,
 } from "../../fixtures/scriptedApp";
 import {
+  fromBase64,
   readSessionPublicKey,
   serveAppMetadata,
   TEST_APP_DERIVATION_ORIGIN,
@@ -1300,6 +1302,195 @@ test.describe("switching identity", () => {
       "email prompt",
       "redirect",
     ]);
+  });
+});
+
+test.describe("an app that hints at its user", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Hinted" }, { name: "Last used" }],
+    },
+  });
+
+  let hint: string;
+  let hintedPublicKey: string;
+
+  test.beforeEach(async ({ identities, signInWithIdentity, scriptedApp }) => {
+    const signIn = async (identityNumber: bigint): Promise<string> => {
+      const authPage = await scriptedApp.open([
+        sessionSignInRequest("session"),
+        signInRequest(),
+      ]);
+      await signInWithIdentity(authPage, identityNumber);
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await scriptedApp.response("session");
+      const publicKey = await scriptedApp.signedInPublicKey();
+      await authPage.close();
+      return publicKey;
+    };
+    hintedPublicKey = await signIn(identities[0].identityNumber);
+    hint = Principal.selfAuthenticating(fromBase64(hintedPublicKey)).toText();
+    await signIn(identities[1].identityNumber);
+  });
+
+  test("signs in as the identity the user picks instead of the hinted one", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open(
+      [signInRequest(), notificationsRequest()],
+      { query: { hint } },
+    );
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[0].name,
+    );
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await declineNotificationsButton(authPage).click();
+
+    expect(await scriptedApp.signedInPublicKey()).not.toBe(hintedPublicKey);
+    await scriptedApp.response("notifications");
+  });
+
+  test("asks only the hinted identity where the app does not ask for a sign-in", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await expect(
+      authPage.getByRole("button", { name: "Upgrade" }),
+    ).toBeHidden();
+    await continueButton.click();
+    const allowButton = authPage.getByRole("button", {
+      name: "Allow",
+      exact: true,
+    });
+    await expect(allowButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await allowButton.click();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+    await authPage.close();
+
+    // Allowed for the hinted identity, so there is nothing left to ask it.
+    const nextAuthPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(
+      nextAuthPage,
+      identities[0].identityNumber,
+    );
+    await nextAuthPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await authorizeScreens.expectShown(nextAuthPage, [
+      "account picker",
+      "redirect",
+    ]);
+  });
+
+  test("offers other identities once a sign-in follows the question", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+
+    await scriptedApp.send([signInRequest()]);
+    await expect(switchIdentityButton(authPage)).toBeEnabled();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await declineNotificationsButton(authPage).click();
+
+    expect(await scriptedApp.signedInPublicKey()).not.toBe(hintedPublicKey);
+    await scriptedApp.response("notifications");
+  });
+});
+
+test.describe("a question asked over a redirect after the sign-in", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Test 1" }, { name: "Test 2" }],
+    },
+  });
+
+  test("asks the identity that signed in, not the one used last", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.visit([signInRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await scriptedApp.returnFromVisit();
+    // Another window makes the other identity the one used last.
+    await scriptedApp.publicKeyFor(
+      continueAs(identities[1].identityNumber, signInWithIdentity),
+    );
+
+    await scriptedApp.visit([notificationsRequest()]);
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await continueButton.click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await declineNotificationsButton(authPage).click();
+
+    await scriptedApp.returnFromVisit();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
   });
 });
 
