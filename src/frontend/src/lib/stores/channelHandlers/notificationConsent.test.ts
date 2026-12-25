@@ -689,6 +689,7 @@ describe("handleNotificationConsentRequest", () => {
         await import("$lib/stores/authorization.store");
       (isOneClickStore as Writable<boolean>).set(true);
       notificationDeclinesStore.declineOnce(BigInt(10_000), ORIGIN);
+      vi.mocked(readGranted).mockResolvedValueOnce(false);
       const { opened, unsubscribe } = countScreens();
 
       const { sent } = await run({ settle: false });
@@ -736,6 +737,20 @@ describe("handleNotificationConsentRequest", () => {
 
       const { sent } = await run({ settle: false });
 
+      expect(sent[0].result).toEqual({ granted: true });
+      expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
+        false,
+      );
+    });
+
+    it("forgets it where the sign-in before the request repaired this device", async () => {
+      notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+      const { opened, unsubscribe } = countScreens();
+
+      const { sent } = await run({ settle: false });
+
+      unsubscribe();
+      expect(opened).not.toHaveBeenCalled();
       expect(sent[0].result).toEqual({ granted: true });
       expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
         false,
@@ -873,6 +888,7 @@ describe("handleNotificationConsentRequest", () => {
         const { authenticationStore } =
           await import("$lib/stores/authentication.store");
         notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
+        vi.mocked(readGranted).mockResolvedValue(false);
         arrange();
         vi.mocked(readGranted).mockImplementationOnce(() => {
           (authenticationStore as unknown as Writable<unknown>).set({
