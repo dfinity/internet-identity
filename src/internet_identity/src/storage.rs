@@ -6304,7 +6304,8 @@ fn is_notifying_allowed(config: Option<&AnchorApplicationConfig>) -> bool {
 fn linked_notification_app_id(browser: &StorableBrowser) -> Option<NotificationAppId> {
     use StorableNotificationAppRef::*;
 
-    match browser.notification_app.as_ref()? {
+    let reference = browser.notification_app.as_ref()?;
+    match reference {
         Linked(app_id, _, _) => Some(*app_id),
         Pending(..) => None,
     }

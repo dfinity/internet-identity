@@ -1556,7 +1556,8 @@ impl Anchor {
             .browsers
             .iter_mut()
             .find(|browser| browser.id == browser_id)?;
-        let app_id = browser.notification_app.as_ref()?.linked_app()?;
+        let reference = browser.notification_app.as_ref()?;
+        let app_id = reference.linked_app()?;
         browser.notification_app = None;
         Some(app_id)
     }

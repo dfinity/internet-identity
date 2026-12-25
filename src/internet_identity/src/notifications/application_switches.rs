@@ -8,8 +8,9 @@
 
 use crate::authz_utils::NotificationKey;
 use crate::notifications::dispatch;
+use crate::notifications::installed_app::NotificationAppRef;
 use crate::origin::ApplicationOrigin;
-use crate::state::{storage_borrow, storage_borrow_mut};
+use crate::state;
 use crate::storage::anchor::{Anchor, Browser};
 use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
 use crate::storage::{Storage, StorageError};
@@ -43,13 +44,13 @@ pub(crate) fn set_application_muted(
     is_muted: bool,
     now_ns: Timestamp,
 ) -> Result<(), SwitchApplicationError> {
-    let anchor = storage_borrow(|storage| storage.read(anchor_number))
+    let anchor = state::storage_borrow(|storage| storage.read(anchor_number))
         .map_err(SwitchApplicationError::StorageError)?;
     let (install_browser, app_id) =
         find_delivering_app(&anchor, key).ok_or(SwitchApplicationError::NoNotificationApp)?;
     let origin: FrontendHostname = origin.as_str().to_string();
     let Some(application_number) =
-        storage_borrow(|storage| storage.lookup_application_number_with_origin(&origin))
+        state::storage_borrow(|storage| storage.lookup_application_number_with_origin(&origin))
     else {
         return if is_muted {
             Err(SwitchApplicationError::NotificationsNotAllowed)
@@ -59,7 +60,7 @@ pub(crate) fn set_application_muted(
     };
 
     let is_silent_already = is_muted
-        && storage_borrow(|storage| {
+        && state::storage_borrow(|storage| {
             is_delivered_by_installed_apps(
                 storage,
                 &anchor,
@@ -72,7 +73,7 @@ pub(crate) fn set_application_muted(
         return Ok(());
     }
 
-    storage_borrow_mut(|storage| {
+    state::storage_borrow_mut(|storage| {
         storage.set_notification_app_application_muted(
             app_id,
             anchor_number,
@@ -142,11 +143,11 @@ fn find_delivering_app(
     key: NotificationKey,
 ) -> Option<(&Browser, NotificationAppId)> {
     let app_id = match key {
-        NotificationKey::Browser(browser_id) => {
-            anchor.notification_app(browser_id)?.linked_app()?
-        }
-        NotificationKey::App(app_id) => app_id,
-    };
+        NotificationKey::Browser(browser_id) => anchor
+            .notification_app(browser_id)
+            .and_then(NotificationAppRef::linked_app),
+        NotificationKey::App(app_id) => Some(app_id),
+    }?;
     let browser_id = anchor.browser_delivering_through(app_id)?;
     let browser = anchor
         .browsers()

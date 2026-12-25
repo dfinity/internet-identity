@@ -1317,6 +1317,7 @@ pub struct SetNotificationAppApplicationMutedRequest {
     pub muted: bool,
 }
 
+/// Why an app could not be switched off, or back on, in an ICP Alerts install.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub enum SetNotificationAppApplicationMutedError {
     /// The caller signs with no key this identity is signed in from, nor with that of an ICP

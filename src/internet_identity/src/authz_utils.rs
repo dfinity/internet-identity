@@ -207,7 +207,8 @@ pub fn check_browser_or_notification_app_authorization(
     // by asking which of them routes through a record this caller belongs to.
     state::storage_borrow(|storage| {
         anchor.browsers().iter().find_map(|browser| {
-            let app_id = browser.notification_app.as_ref()?.linked_app()?;
+            let reference = browser.notification_app.as_ref()?;
+            let app_id = reference.linked_app()?;
             storage
                 .notification_app_of(app_id, caller)
                 .is_some()
