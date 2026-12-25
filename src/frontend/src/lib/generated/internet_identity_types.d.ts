@@ -2835,7 +2835,8 @@ export type Salt = Uint8Array | number[];
 export type SameDeviceLinkStatus = {
     /**
      * Another signed-in entry of the identity may deliver this app's notifications:
-     * through ICP Alerts it has switched on, or through its own subscription.
+     * through ICP Alerts it has switched on, where this app is not switched off, or through
+     * its own subscription.
      */
     'OtherPathMayDeliver' : null
   } |
@@ -2911,6 +2912,41 @@ export type SetDefaultAccountError = {
       'anchor_number' : UserNumber,
     }
   };
+export type SetNotificationAppApplicationMutedError = {
+    /**
+     * No signed-in browser of the identity has ICP Alerts delivering through that key.
+     */
+    'NoNotificationApp' : null
+  } |
+  {
+    /**
+     * The caller signs with no key this identity is signed in from, nor with that of an ICP
+     * Alerts install one of its browsers points at.
+     */
+    'InvalidBrowserKey' : null
+  } |
+  { 'InternalCanisterError' : string } |
+  {
+    /**
+     * The identity has not allowed this app to notify it. Switching it back on is never refused for that.
+     */
+    'NotificationsNotAllowed' : null
+  };
+/**
+ * Switches one app off, or back on, for this identity in one ICP Alerts install. The
+ * identity's other devices, and the app's permission to notify it, stay as they are.
+ */
+export interface SetNotificationAppApplicationMutedRequest {
+  /**
+   * Whether ICP Alerts stops notifying this identity for the app on this device.
+   */
+  'muted' : boolean,
+  /**
+   * The app's origin.
+   */
+  'origin' : FrontendHostname,
+  'anchor_number' : UserNumber,
+}
 export type SetWebPushSubscriptionError = {
     /**
      * The caller signs with no key this identity is signed in from.
@@ -4272,6 +4308,14 @@ export interface _SERVICE {
     [UserNumber, FrontendHostname, [] | [AccountNumber]],
     { 'Ok' : AccountInfo } |
       { 'Err' : SetDefaultAccountError }
+  >,
+  /**
+   * Called by the browser that points at ICP Alerts, or by ICP Alerts itself.
+   */
+  'set_notification_app_application_muted' : ActorMethod<
+    [SetNotificationAppApplicationMutedRequest],
+    { 'Ok' : null } |
+      { 'Err' : SetNotificationAppApplicationMutedError }
   >,
   /**
    * Called by the browser, or by the Home Screen app it points at: what the app

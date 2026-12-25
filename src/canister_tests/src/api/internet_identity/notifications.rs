@@ -26,6 +26,7 @@ use internet_identity_interface::internet_identity::types::{
     PwaWebPushSubscriptionStatus, RemoveNotificationError, RemoveNotificationRequest,
     RemoveNotificationResponse, RemoveWebPushSubscriptionError, RemoveWebPushSubscriptionRequest,
     SendNotificationArg, SendNotificationError, SendNotificationResponse,
+    SetNotificationAppApplicationMutedError, SetNotificationAppApplicationMutedRequest,
     SetWebPushSubscriptionError, SetWebPushSubscriptionRequest, WebPushSubscriptionStatus,
 };
 use internet_identity_interface::internet_identity::types::{
@@ -514,6 +515,23 @@ pub fn disable_notification_app(
         RawEffectivePrincipal::None,
         sender,
         "disable_notification_app",
+        (request,),
+    )
+    .map(|(x,)| x)
+}
+
+pub fn set_notification_app_application_muted(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    sender: Principal,
+    request: SetNotificationAppApplicationMutedRequest,
+) -> Result<Result<(), SetNotificationAppApplicationMutedError>, RejectResponse> {
+    call_candid_as(
+        env,
+        canister_id,
+        RawEffectivePrincipal::None,
+        sender,
+        "set_notification_app_application_muted",
         (request,),
     )
     .map(|(x,)| x)

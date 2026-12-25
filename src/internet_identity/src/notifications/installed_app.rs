@@ -5,7 +5,7 @@ use crate::notifications::webpush::unanswered;
 use crate::storage::anchor::WebPushSubscription;
 use candid::Principal;
 use internet_identity_interface::internet_identity::types::{
-    AnchorNumber, NotificationId, Timestamp,
+    AnchorNumber, ApplicationNumber, NotificationId, Timestamp,
 };
 use std::collections::BTreeSet;
 
@@ -99,7 +99,7 @@ impl NotificationApp {
 
 /// What a browser holds about a Home Screen app: an install it has handed a key to, or
 /// the record it ended up pointing at. Never both.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NotificationAppRef {
     /// An install this browser started. The principal is the one-shot key it put in the
     /// URL fragment, and the only caller that may complete the link.
@@ -113,6 +113,9 @@ pub enum NotificationAppRef {
         app_id: NotificationAppId,
         /// The subscription is the app's and is shared, so turning off never removes it.
         enabled: bool,
+        /// The apps this identity switched off on that install. Storage keeps an app here
+        /// only while the identity allows it to notify.
+        muted_applications: BTreeSet<ApplicationNumber>,
     },
 }
 
@@ -140,6 +143,17 @@ impl NotificationAppRef {
         match self {
             NotificationAppRef::Pending { .. } => false,
             NotificationAppRef::Linked { enabled, .. } => *enabled,
+        }
+    }
+
+    /// Whether this identity switched the app numbered `application_number` off on the
+    /// install this browser points at.
+    pub fn is_application_muted(&self, application_number: ApplicationNumber) -> bool {
+        match self {
+            NotificationAppRef::Pending { .. } => false,
+            NotificationAppRef::Linked {
+                muted_applications, ..
+            } => muted_applications.contains(&application_number),
         }
     }
 }

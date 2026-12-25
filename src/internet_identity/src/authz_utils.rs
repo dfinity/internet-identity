@@ -197,7 +197,9 @@ pub fn check_browser_or_notification_app_authorization(
     anchor_number: AnchorNumber,
 ) -> Result<NotificationKey, AuthorizationError> {
     let caller = caller();
-    let anchor = state::anchor(anchor_number);
+    let Ok(anchor) = state::storage_borrow(|storage| storage.read(anchor_number)) else {
+        return Err(AuthorizationError::from(caller));
+    };
     if let Some(browser_id) = anchor.browser_by_principal(caller) {
         return Ok(NotificationKey::Browser(browser_id));
     }
@@ -205,7 +207,7 @@ pub fn check_browser_or_notification_app_authorization(
     // by asking which of them routes through a record this caller belongs to.
     state::storage_borrow(|storage| {
         anchor.browsers().iter().find_map(|browser| {
-            let app_id = browser.notification_app?.linked_app()?;
+            let app_id = browser.notification_app.as_ref()?.linked_app()?;
             storage
                 .notification_app_of(app_id, caller)
                 .is_some()

@@ -1306,6 +1306,30 @@ pub enum DisableNotificationAppError {
     InternalCanisterError(String),
 }
 
+/// Switches one app off, or back on, for this identity in one ICP Alerts install. The
+/// identity's other devices, and the app's permission to notify it, stay as they are.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct SetNotificationAppApplicationMutedRequest {
+    pub anchor_number: AnchorNumber,
+    /// The app's origin.
+    pub origin: FrontendHostname,
+    /// Whether ICP Alerts stops notifying this identity for the app on this device.
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum SetNotificationAppApplicationMutedError {
+    /// The caller signs with no key this identity is signed in from, nor with that of an ICP
+    /// Alerts install one of its browsers points at.
+    InvalidBrowserKey,
+    /// No signed-in browser of the identity has ICP Alerts delivering through that key.
+    NoNotificationApp,
+    /// The identity has not allowed this app to notify it. Switching it back on is never
+    /// refused for that.
+    NotificationsNotAllowed,
+    InternalCanisterError(String),
+}
+
 /// Asks which identities a Home Screen app delivers for, named by the app's own record.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct NotificationAppAnchorsRequest {

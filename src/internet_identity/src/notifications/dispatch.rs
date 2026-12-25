@@ -1017,22 +1017,19 @@ pub(crate) enum PathState {
 }
 
 /// The subscriptions `browser`'s installed web apps of the app numbered
-/// `application_number`, one per frontend, can be woken at right now, and the ones the
-/// app disabled, whether or not they hold a subscription that can be woken. Leaves out
-/// each one that is not disabled and whose account has no session on `browser` live past
-/// [`PWA_SESSION_MARGIN_NS`].
+/// `application_number`, whose config for `anchor_number` is `config`, can be woken at
+/// right now, one per frontend, and the ones the app disabled, whether or not they hold a
+/// subscription that can be woken. Leaves out each one that is not disabled and whose
+/// account has no session on `browser` live past [`PWA_SESSION_MARGIN_NS`].
 pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor_number: AnchorNumber,
     application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
     browser: &Browser,
     now_ns: Timestamp,
 ) -> Vec<InstalledAppSubscription> {
     use InstalledAppDelivery::*;
-
-    let Some(config) = storage.anchor_application_config(anchor_number, application_number) else {
-        return Vec::new();
-    };
 
     let mut sessions_by_account: BTreeMap<Principal, Vec<Session>> = BTreeMap::new();
     let mut installed_app_subscriptions = Vec::new();
@@ -1052,7 +1049,7 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
                 )
             });
         let route = PwaRoute::new(
-            &config,
+            config,
             sessions,
             application_number,
             frontend_origin_hash,
@@ -1135,7 +1132,7 @@ fn wake_up_address<'a>(
         return None;
     }
     // An install that has not completed has no app to reach and no flag to read.
-    match browser.notification_app {
+    match &browser.notification_app {
         Some(NotificationAppRef::Pending { .. }) => return None,
         Some(NotificationAppRef::Linked { enabled: false, .. }) => return None,
         Some(NotificationAppRef::Linked { .. }) | None => {}
@@ -1264,7 +1261,8 @@ pub(crate) fn can_wake_for_app<M: Memory + Clone>(
 /// `browser` registered of its own. Otherwise its own installed web app of that frontend,
 /// where that can deliver it, nowhere where the app disabled that one, and else the
 /// address [`wake_up_address`] gives: never an installed web app of another frontend,
-/// whose links open another app.
+/// whose links open another app, and nowhere where that address is an ICP Alerts install the
+/// identity switched the app off on.
 fn app_wake_up_address(
     browsers: &[Browser],
     browser: &Browser,
@@ -1292,7 +1290,25 @@ fn app_wake_up_address(
         None => {}
     }
     let (subscription, relay_origin, target) = wake_up_address(browser, app, now_ns)?;
+    if is_muted_at(target, browser, route.application_number) {
+        return None;
+    }
     Some((subscription.clone(), relay_origin, target))
+}
+
+/// Whether `target`, where `browser` is woken, is the ICP Alerts install it points at, with
+/// the app numbered `application_number` switched off there.
+fn is_muted_at(
+    target: DeliveryTarget,
+    browser: &Browser,
+    application_number: ApplicationNumber,
+) -> bool {
+    use DeliveryTarget::*;
+
+    match target {
+        App(_) => browser.is_application_muted(application_number),
+        Browser | Pwa { .. } => false,
+    }
 }
 
 /// What an entry's installed web app of a route's frontend does with the notifications
@@ -1401,23 +1417,26 @@ pub(crate) fn routed_app<M: Memory + Clone>(
     storage: &Storage<M>,
     browser: &Browser,
 ) -> Option<NotificationApp> {
-    let Some(NotificationAppRef::Linked { app_id, enabled }) = browser.notification_app else {
-        return None;
-    };
-    if !enabled || browser.session_count == 0 {
+    let reference = browser.notification_app.as_ref()?;
+    if !reference.is_delivering() || browser.session_count == 0 {
         return None;
     }
+    let app_id = reference.linked_app()?;
     storage.notification_app(app_id)
 }
 
-/// Whether anything could be woken for this entry right now.
-pub(crate) fn can_wake<M: Memory + Clone>(
+/// Whether `browser`'s own address, or the ICP Alerts install it routes through, could be
+/// woken right now for the app numbered `application_number`. Not where the identity
+/// switched the app off on that install.
+pub(crate) fn can_wake_outside_installed_app<M: Memory + Clone>(
     storage: &Storage<M>,
+    application_number: ApplicationNumber,
     browser: &Browser,
     now_ns: Timestamp,
 ) -> bool {
     let app = routed_app(storage, browser);
-    wake_up_address(browser, app.as_ref(), now_ns).is_some()
+    wake_up_address(browser, app.as_ref(), now_ns)
+        .is_some_and(|(_, _, target)| !is_muted_at(target, browser, application_number))
 }
 
 /// Whether `notification` is Internet Identity's own check that a path still delivers:
