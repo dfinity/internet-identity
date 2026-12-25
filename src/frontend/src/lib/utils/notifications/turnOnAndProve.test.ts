@@ -120,7 +120,7 @@ describe("turnOnAndProve", () => {
   ])(
     "answers that the app did not take it when %s during the wait",
     async (_change, statusWithoutApp) => {
-      const proven = expect(turnOnAndProve(IDENTITY_NUMBER)).resolves.toBe(
+      const proof = expect(turnOnAndProve(IDENTITY_NUMBER)).resolves.toBe(
         false,
       );
       await vi.advanceTimersByTimeAsync(1_000);
@@ -129,7 +129,7 @@ describe("turnOnAndProve", () => {
       canister.statusWithoutApp = statusWithoutApp;
       await vi.advanceTimersByTimeAsync(2_000);
 
-      await proven;
+      await proof;
     },
   );
 
@@ -140,12 +140,12 @@ describe("turnOnAndProve", () => {
     "reports %s when it refuses to switch notifications off again",
     async (type, disableError) => {
       canister.disableError = disableError;
-      const proven = expect(
+      const proof = expect(
         turnOnAndProve(IDENTITY_NUMBER),
       ).rejects.toMatchObject({ type });
       await vi.advanceTimersByTimeAsync(6_000);
 
-      await proven;
+      await proof;
     },
   );
 });
