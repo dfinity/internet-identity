@@ -277,7 +277,8 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
     requests.authorized === authorized && hasTurn(requests, question);
   const close = () =>
     requestsInternal.update((requests) => {
-      const isKept = (other: QuestionState) => other !== question;
+      const isKept = (waitingQuestion: QuestionState) =>
+        waitingQuestion !== question;
       requests.signIns.forEach((signIn) => {
         signIn.questions = signIn.questions.filter(isKept);
       });

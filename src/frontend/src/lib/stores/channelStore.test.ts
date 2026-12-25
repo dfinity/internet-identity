@@ -689,7 +689,7 @@ describe("the order of an app's requests", () => {
   );
 });
 
-it("shows an error where an app has more than 100 sign-ins waiting", async () => {
+it("shows an error and sends no sign-in where an app has more than 100 waiting", async () => {
   const page = await openPage();
   page.connect();
   const requestSignIn = (id: number) =>
@@ -708,4 +708,8 @@ it("shows an error where an app has more than 100 sign-ins waiting", async () =>
 
   requestSignIn(101);
   expect(page.errors).toEqual(["invalid-request"]);
+
+  await page.continueToApp(REGULAR);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(page.responses).toEqual([]);
 });
