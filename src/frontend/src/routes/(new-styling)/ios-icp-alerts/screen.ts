@@ -14,6 +14,7 @@ import { recordAlreadyInstalled } from "$lib/utils/notifications/alreadyInstalle
 import {
   readAlertsApps,
   type AlertsIdentity,
+  type AppSwitch,
 } from "$lib/utils/notifications/alertsApps";
 import { appKeyActor } from "./appKeyActor";
 import { linkWithToken, type LinkOutcome } from "./link";
@@ -244,15 +245,27 @@ const settle = async (
   return { kind: "ready", inTheApp: true, identityNumbers: anchors };
 };
 
-/** The apps that notify each of `identityNumbers` through this app. */
-export const listApps = async (identityNumbers: bigint[]): Promise<Screen> => {
+/** The apps that notify each of `identityNumbers` through this app, with `storedSwitches`,
+ *  the ones the canister stored since they were last listed. Rejects once `signal` is
+ *  aborted. */
+export const listApps = async (
+  identityNumbers: bigint[],
+  storedSwitches: AppSwitch[],
+  signal: AbortSignal,
+): Promise<Extract<Screen, { kind: "apps" }>> => {
   const [actor, thisDevice] = await Promise.all([
     ensureAppKey().then(appKeyActor),
     describeBrowser(),
   ]);
   return {
     kind: "apps",
-    identities: await readAlertsApps(actor, identityNumbers, thisDevice),
+    identities: await readAlertsApps(
+      actor,
+      identityNumbers,
+      thisDevice,
+      storedSwitches,
+      signal,
+    ),
   };
 };
 

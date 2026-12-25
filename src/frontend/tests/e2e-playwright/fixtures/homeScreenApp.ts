@@ -87,6 +87,24 @@ export const comeBackTo = async (page: Page): Promise<void> => {
   );
 };
 
+/** Withdraws the permission of the only app the identity uses to notify it, in the
+ *  browser. `signIn` signs the identity in on the manage page. */
+export const withdrawPermission = async (
+  context: BrowserContext,
+  signIn: (managePage: Page) => Promise<void>,
+): Promise<void> => {
+  const managePage = await context.newPage();
+  await managePage.goto(`${II_URL}/manage/applications`);
+  await signIn(managePage);
+  await managePage.getByRole("button", { name: "Manage" }).click();
+  const permission = managePage.getByRole("switch", { name: "Notifications" });
+  await expect(permission).toBeChecked({ timeout: 30_000 });
+  await permission.click();
+  await expect(permission).toBeEnabled({ timeout: 30_000 });
+  await expect(permission).not.toBeChecked();
+  await managePage.close();
+};
+
 /** Switches the only app in the list, and waits until the canister has taken it. */
 export const switchTheListedApp = async (
   page: Page,

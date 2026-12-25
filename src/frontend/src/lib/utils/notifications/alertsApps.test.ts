@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   BrowserDescription,
   NotificationAppApplication,
@@ -7,8 +7,11 @@ import type {
 import {
   identityFrom,
   originsSharingAName,
+  readAlertsApps,
   sortIdentities,
   withAppMuted,
+  withShownOrder,
+  type AppSwitch,
 } from "./alertsApps";
 
 const device = (
@@ -159,13 +162,147 @@ describe("withAppMuted", () => {
     );
 
     expect(
-      withAppMuted(identities, BigInt(2), "https://a.example", true).map(
-        ({ apps }) => apps.map(({ isMuted }) => isMuted),
-      ),
+      withAppMuted(identities, {
+        identityNumber: BigInt(2),
+        origin: "https://a.example",
+        isMuted: true,
+      }).map(({ apps }) => apps.map(({ isMuted }) => isMuted)),
     ).toEqual([
       [false, false],
       [true, false],
     ]);
+  });
+});
+
+describe("withShownOrder", () => {
+  it("keeps identities and apps where they are shown, with new ones at the end", () => {
+    const identity = (identityNumber: number, ...origins: string[]) =>
+      identityFrom(
+        BigInt(identityNumber),
+        listed(...origins.map((origin) => application(origin))),
+        IPHONE,
+      );
+    const shownIdentities = [
+      identity(2, "https://a.example"),
+      identity(1, "https://a.example"),
+    ].map((shownIdentity) => ({
+      ...shownIdentity,
+      apps: ["https://c.example", "https://a.example"].map((origin) => {
+        const [app] = appsOf(application(origin));
+        return app;
+      }),
+    }));
+
+    expect(
+      withShownOrder(
+        [
+          identity(3, "https://a.example"),
+          identity(
+            1,
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+          ),
+          identity(2, "https://a.example"),
+        ],
+        shownIdentities,
+      ).map(({ identityNumber, apps }) => [
+        identityNumber,
+        apps.map(({ origin }) => origin),
+      ]),
+    ).toEqual([
+      [BigInt(2), ["https://a.example"]],
+      [
+        BigInt(1),
+        ["https://c.example", "https://a.example", "https://b.example"],
+      ],
+      [BigInt(3), ["https://a.example"]],
+    ]);
+  });
+});
+
+describe("readAlertsApps", () => {
+  const ORIGIN = "https://a.example";
+  const IDENTITY = BigInt(10_000);
+  const SWITCHED_OFF: AppSwitch = {
+    identityNumber: IDENTITY,
+    origin: ORIGIN,
+    isMuted: true,
+  };
+
+  /** Reads the list from a canister that gives `answers` in turn, and the last one from
+   *  then on. Answers the apps it ends on and how often it asked. */
+  const readFrom = async (
+    answers: NotificationAppApplication[][],
+    storedSwitches: AppSwitch[],
+  ) => {
+    let numReads = 0;
+    const reading = readAlertsApps(
+      {
+        list_notification_app_applications: () => {
+          const applications = answers.at(
+            Math.min(numReads, answers.length - 1),
+          );
+          numReads += 1;
+          return Promise.resolve({ Ok: listed(...(applications ?? [])) });
+        },
+      },
+      [IDENTITY],
+      IPHONE,
+      storedSwitches,
+      new AbortController().signal,
+    );
+    await vi.runAllTimersAsync();
+    const identities = await reading;
+    return { apps: identities.flatMap(({ apps }) => apps), numReads };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+  });
+
+  it("reads again while the list does not show a switch the canister stored", async () => {
+    const { apps, numReads } = await readFrom(
+      [[application(ORIGIN)], [application(ORIGIN, { muted: true })]],
+      [SWITCHED_OFF],
+    );
+
+    expect(apps.map(({ isMuted }) => isMuted)).toEqual([true]);
+    expect(numReads).toBe(2);
+  });
+
+  it("reads once where no switch was stored", async () => {
+    const { apps, numReads } = await readFrom([[application(ORIGIN)]], []);
+
+    expect(apps.map(({ isMuted }) => isMuted)).toEqual([false]);
+    expect(numReads).toBe(1);
+  });
+
+  it("goes by the list where it offers no switch for the app any more", async () => {
+    const goneList = await readFrom([[]], [SWITCHED_OFF]);
+    expect(goneList).toEqual({ apps: [], numReads: 1 });
+
+    const ownAppList = await readFrom(
+      [[application(ORIGIN, { delivery: { InstalledApp: null } })]],
+      [SWITCHED_OFF],
+    );
+    expect(ownAppList.apps.map(({ delivery }) => delivery)).toEqual([
+      "own-app",
+    ]);
+    expect(ownAppList.numReads).toBe(1);
+  });
+
+  it("goes by the list where it still shows something else after four reads", async () => {
+    const { apps, numReads } = await readFrom(
+      [[application(ORIGIN)]],
+      [SWITCHED_OFF],
+    );
+
+    expect(apps.map(({ isMuted }) => isMuted)).toEqual([false]);
+    expect(numReads).toBe(4);
   });
 });
 

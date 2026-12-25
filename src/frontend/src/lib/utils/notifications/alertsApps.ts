@@ -1,14 +1,21 @@
-import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type {
-  _SERVICE,
   BrowserDescription,
   ListNotificationAppApplicationsError,
+  ListNotificationAppApplicationsRequest,
   NotificationAppApplication,
   NotificationAppApplicationDelivery,
   NotificationAppApplications,
 } from "$lib/generated/internet_identity_types";
 import { nanosToMillis } from "$lib/utils/time";
-import { isCanisterError, throwCanisterError } from "$lib/utils/utils";
+import {
+  isCanisterError,
+  retryFor,
+  throwCanisterError,
+} from "$lib/utils/utils";
+
+/** How often the list is read right after a switch, over about six seconds: the query can
+ *  reach a replica that has yet to apply it. */
+const READ_ATTEMPTS_AFTER_SWITCH = 4;
 
 export type AlertsAppDelivery =
   /** ICP Alerts notifies for it here, unless it is switched off. */
@@ -36,6 +43,13 @@ export interface AlertsIdentity {
   name: string | undefined;
   createdAtMillis: number | undefined;
   apps: AlertsApp[];
+}
+
+/** An app on the list, switched for one identity. */
+export interface AppSwitch {
+  identityNumber: bigint;
+  origin: string;
+  isMuted: boolean;
 }
 
 /** The origins of the `apps` whose name another one also goes by. An app chooses its own
@@ -145,10 +159,20 @@ export const sortIdentities = (
       return byAttention(firstOfA, firstOfB);
     });
 
+/** The one canister method the list is read with. */
+interface AppsReader {
+  list_notification_app_applications: (
+    request: ListNotificationAppApplicationsRequest,
+  ) => Promise<
+    | { Ok: NotificationAppApplications }
+    | { Err: ListNotificationAppApplicationsError }
+  >;
+}
+
 /** `undefined` for an identity that signed out on this phone or switched ICP Alerts off
  *  since the app asked which ones it serves: nothing notifies it here. */
 const readIdentity = async (
-  actor: ActorSubclass<_SERVICE>,
+  actor: AppsReader,
   identityNumber: bigint,
   thisDevice: BrowserDescription,
 ): Promise<AlertsIdentity | undefined> => {
@@ -171,9 +195,8 @@ const readIdentity = async (
   }
 };
 
-/** What ICP Alerts lists on this phone, for the identities it serves. */
-export const readAlertsApps = async (
-  actor: ActorSubclass<_SERVICE>,
+const readIdentities = async (
+  actor: AppsReader,
   identityNumbers: bigint[],
   thisDevice: BrowserDescription,
 ): Promise<AlertsIdentity[]> => {
@@ -187,13 +210,109 @@ export const readAlertsApps = async (
   );
 };
 
+/** Whether `identities`, as the canister listed them, agree with `appSwitch`. They do too
+ *  where they offer no switch for its app: the app may no longer notify the identity, or
+ *  its own Home Screen app decides instead. */
+const isSwitchListed = (
+  identities: AlertsIdentity[],
+  { identityNumber, origin, isMuted }: AppSwitch,
+): boolean => {
+  const app = identities
+    .find((identity) => identity.identityNumber === identityNumber)
+    ?.apps.find((listedApp) => listedApp.origin === origin);
+  return (
+    app === undefined ||
+    app.delivery !== "icp-alerts" ||
+    app.isMuted === isMuted
+  );
+};
+
+/** What ICP Alerts lists on this phone, for the identities it serves.
+ *
+ *  Read again until it shows `storedSwitches`, the switches the canister stored since the
+ *  list was last read. Where it still doesn't after the last attempt, something else
+ *  switched the app since, so the list is right. Rejects once `signal` is aborted. */
+export const readAlertsApps = async (
+  actor: AppsReader,
+  identityNumbers: bigint[],
+  thisDevice: BrowserDescription,
+  storedSwitches: AppSwitch[],
+  signal: AbortSignal,
+): Promise<AlertsIdentity[]> => {
+  const lastRead: { identities?: AlertsIdentity[] } = {};
+  const numAttempts =
+    storedSwitches.length > 0 ? READ_ATTEMPTS_AFTER_SWITCH : 1;
+  try {
+    return await retryFor(numAttempts, async () => {
+      signal.throwIfAborted();
+      const identities = await readIdentities(
+        actor,
+        identityNumbers,
+        thisDevice,
+      );
+      lastRead.identities = identities;
+      if (
+        !storedSwitches.every((appSwitch) =>
+          isSwitchListed(identities, appSwitch),
+        )
+      ) {
+        throw new Error("The list does not show every stored switch yet");
+      }
+      return identities;
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (lastRead.identities === undefined) {
+      throw error;
+    }
+    return lastRead.identities;
+  }
+};
+
+/** `items` in the order of `shownItems`, matched by `keyOf`, with the ones that are not
+ *  among them at the end. */
+const sortAsShown = <Item, Key>(
+  items: Item[],
+  shownItems: Item[],
+  keyOf: (item: Item) => Key,
+): Item[] => {
+  const shownKeys = shownItems.map(keyOf);
+  const positionOf = (item: Item): number => {
+    const position = shownKeys.indexOf(keyOf(item));
+    return position === -1 ? shownKeys.length : position;
+  };
+  return [...items].sort((a, b) => positionOf(a) - positionOf(b));
+};
+
+/** `identities` and their apps in the order `shownIdentities` has them, so a row doesn't
+ *  move after the press that switched it. */
+export const withShownOrder = (
+  identities: AlertsIdentity[],
+  shownIdentities: AlertsIdentity[],
+): AlertsIdentity[] =>
+  sortAsShown(
+    identities,
+    shownIdentities,
+    ({ identityNumber }) => identityNumber,
+  ).map((identity) => {
+    const shownIdentity = shownIdentities.find(
+      ({ identityNumber }) => identityNumber === identity.identityNumber,
+    );
+    return {
+      ...identity,
+      apps: sortAsShown(
+        identity.apps,
+        shownIdentity?.apps ?? [],
+        ({ origin }) => origin,
+      ),
+    };
+  });
+
 /** `identities` with the app at `origin` of `identityNumber` switched. The order stays,
  *  so a row never moves under the finger that switched it. */
 export const withAppMuted = (
   identities: AlertsIdentity[],
-  identityNumber: bigint,
-  origin: string,
-  isMuted: boolean,
+  { identityNumber, origin, isMuted }: AppSwitch,
 ): AlertsIdentity[] =>
   identities.map((identity) =>
     identity.identityNumber !== identityNumber

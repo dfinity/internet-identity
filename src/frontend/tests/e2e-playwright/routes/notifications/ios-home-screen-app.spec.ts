@@ -21,6 +21,7 @@ import {
   expectSetUp,
   IPHONE_AGENT,
   switchTheListedApp,
+  withdrawPermission,
   type HomeScreenApp,
 } from "../../fixtures/homeScreenApp";
 import type { TestApp } from "../../fixtures/testApp";
@@ -588,6 +589,67 @@ test.describe("notifications on a Home Screen app", () => {
       (await shownByTheWorker(app.context)).map(({ body }) => body),
       "the message that arrived while the app was off was delivered anyway",
     ).not.toContain("while the app was off");
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are listed in the app as the canister has them after each switch @slow", async ({
+    browser,
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+    holdCanisterCalls,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+
+    // Switched off while coming back to the app has its list on the way.
+    const listing = await holdCanisterCalls(
+      "list_notification_app_applications",
+      app.context,
+    );
+    await comeBackTo(app.page);
+    await listing.waitForCall();
+    listing.passLaterCalls();
+    await switchTheListedApp(app.page, false);
+    listing.release();
+    await listing.waitForAnswer();
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+
+    // Come back to while a switch is still being saved.
+    const saving = await holdCanisterCalls(
+      "set_notification_app_application_muted",
+      app.context,
+    );
+    const toggle = app.page.getByRole("switch");
+    await toggle.click();
+    await saving.waitForCall();
+    await comeBackTo(app.page);
+    await expect(toggle).toBeDisabled();
+    await expect(toggle).toBeChecked();
+    saving.release();
+    await expect(toggle).toBeEnabled({ timeout: 30_000 });
+    await expect(toggle).toBeChecked();
+    await switchTheListedApp(app.page, false);
+
+    // Switching an app on is never refused, but one that may no longer notify the identity
+    // is not on either.
+    await withdrawPermission(context, (managePage) =>
+      signInWithIdentity(managePage, identities[0].identityNumber),
+    );
+    await toggle.click();
+    await expect(
+      app.page.getByRole("heading", { name: "No apps yet" }),
+    ).toBeVisible({ timeout: 30_000 });
 
     await app.delete();
     await relay.close();
