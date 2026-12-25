@@ -170,25 +170,162 @@ export const pickAppAccount = (account: AppAccount): void => {
   );
 };
 
+/** A change the user made to one of their accounts, with the canister's own answer to it. */
+interface AccountUpdate {
+  identityNumber: bigint;
+  effectiveOrigin: string;
+  /** `undefined` for a primary account that had no number before this update. */
+  previousAccountNumber: bigint | undefined;
+  account: AccountInfo;
+  /** Whether the account is the default one since. */
+  isDefault: boolean;
+}
+
+/** What the user changed in this window, the last change of an account only, oldest first.
+ *  An identity can have only a few accounts at an app, which bounds it. */
+let accountUpdates: AccountUpdate[] = [];
+
+const accountUpdatesOf = (
+  identityNumber: bigint,
+  effectiveOrigin: string,
+): AccountUpdate[] =>
+  accountUpdates.filter(
+    (update) =>
+      update.identityNumber === identityNumber &&
+      update.effectiveOrigin === effectiveOrigin,
+  );
+
+/** Remembers in this window what the user changed, for `readAccounts` and
+ *  `readDefaultAccountNumber`. */
+export const rememberAccountUpdate = (update: AccountUpdate): void => {
+  const earlierUpdate = accountUpdatesOf(
+    update.identityNumber,
+    update.effectiveOrigin,
+  ).find(({ account }) =>
+    [update.previousAccountNumber, update.account.account_number[0]].includes(
+      account.account_number[0],
+    ),
+  );
+  accountUpdates = [
+    ...accountUpdates.filter((other) => other !== earlierUpdate),
+    {
+      ...update,
+      previousAccountNumber:
+        earlierUpdate !== undefined
+          ? earlierUpdate.previousAccountNumber
+          : update.previousAccountNumber,
+    },
+  ];
+};
+
+/** The number the primary account of `identityNumber` got with its name, `undefined` where
+ *  neither this window nor a record in this browser tells. A number is never taken away, so
+ *  a read that lists the account without one is from before. */
+const findPrimaryAccountNumber = async (
+  identityNumber: bigint,
+  effectiveOrigin: string,
+): Promise<bigint | undefined> => {
+  const accountRecords = (await appAccountsForOrigin(effectiveOrigin)).filter(
+    (accountRecord) => accountRecord.identityNumber === identityNumber,
+  );
+  const primaryPrincipal = accountRecords.find(
+    ({ accountNumber }) => accountNumber === undefined,
+  )?.record.accountPrincipal;
+  const primaryUpdate = accountUpdatesOf(identityNumber, effectiveOrigin).find(
+    ({ previousAccountNumber }) => previousAccountNumber === undefined,
+  );
+  return (
+    primaryUpdate?.account.account_number[0] ??
+    accountRecords.find(
+      ({ accountNumber, record }) =>
+        accountNumber !== undefined &&
+        record.accountPrincipal === primaryPrincipal,
+    )?.accountNumber
+  );
+};
+
+/** The accounts the identity has at `effectiveOrigin`, with what the user changed in this
+ *  window: the replica that answers may not have applied that yet. */
+export const readAccounts = async (
+  { identityNumber, actor }: Pick<Authenticated, "identityNumber" | "actor">,
+  effectiveOrigin: string,
+): Promise<AccountInfo[]> => {
+  const accounts = await actor
+    .get_accounts(identityNumber, effectiveOrigin)
+    .then(throwCanisterError);
+  const primaryAccountNumber = await findPrimaryAccountNumber(
+    identityNumber,
+    effectiveOrigin,
+  );
+  const withCurrentNumber = (account: AccountInfo): AccountInfo =>
+    account.account_number[0] === undefined &&
+    primaryAccountNumber !== undefined
+      ? { ...account, account_number: [primaryAccountNumber] }
+      : account;
+  const updatedAccounts = accountUpdatesOf(identityNumber, effectiveOrigin).map(
+    ({ account }) => withCurrentNumber(account),
+  );
+  return [
+    ...accounts
+      .map(withCurrentNumber)
+      .filter(
+        ({ account_number }) =>
+          !updatedAccounts.some(
+            (updatedAccount) =>
+              updatedAccount.account_number[0] === account_number[0],
+          ),
+      ),
+    ...updatedAccounts,
+  ];
+};
+
+/** The number of the default account the identity has at `effectiveOrigin`, `undefined`
+ *  for its primary account without one, with what the user changed in this window as in
+ *  `readAccounts`. */
+export const readDefaultAccountNumber = async (
+  { identityNumber, actor }: Pick<Authenticated, "identityNumber" | "actor">,
+  effectiveOrigin: string,
+): Promise<bigint | undefined> => {
+  const defaultAccount = await actor
+    .get_default_account(identityNumber, effectiveOrigin)
+    .then(throwCanisterError);
+  const primaryAccountNumber = await findPrimaryAccountNumber(
+    identityNumber,
+    effectiveOrigin,
+  );
+  const defaultUpdate = accountUpdatesOf(identityNumber, effectiveOrigin)
+    .filter(({ isDefault }) => isDefault)
+    .at(-1);
+  return (
+    (defaultUpdate?.account ?? defaultAccount).account_number[0] ??
+    primaryAccountNumber
+  );
+};
+
 /** Uses the number that the app's account and the one the user picked have now, where they
  *  are of `identityNumber`, and forgets one that is not in `accounts`: the accounts that
- *  identity has at `effectiveOrigin`. A primary account named in another window has got a
- *  number, and is found by its principal, which it keeps. The canister gives no principals,
- *  so this takes a record of the numbered account in this browser. A number is never taken
- *  away, so `accounts` was read before the account got its number where only its record
- *  without one matches. */
+ *  identity has at `effectiveOrigin`, read with `readAccounts`. A primary account named in
+ *  another window has got a number, and is found by its principal, which it keeps. The
+ *  canister gives no principals, so this takes a record of the numbered account in this
+ *  browser. Changes nothing once `signal` is aborted. */
 export const updateAppAccount = async ({
   identityNumber,
   accounts,
   effectiveOrigin,
+  signal,
 }: {
   identityNumber: bigint;
   accounts: AccountInfo[];
   effectiveOrigin: string;
+  signal?: AbortSignal;
 }): Promise<void> => {
   const accountRecords = (await appAccountsForOrigin(effectiveOrigin)).filter(
     (accountRecord) => accountRecord.identityNumber === identityNumber,
   );
+  if (signal?.aborted === true) {
+    return;
+  }
+
   const hasAccount = (accountNumber: bigint | undefined) =>
     accounts.some(({ account_number }) => account_number[0] === accountNumber);
   const findExistingAccount = (
@@ -209,10 +346,7 @@ export const updateAppAccount = async ({
         hasAccount(accountNumber),
     );
     return existingAccount !== undefined
-      ? {
-          identityNumber,
-          accountNumber: existingAccount.accountNumber ?? account.accountNumber,
-        }
+      ? { identityNumber, accountNumber: existingAccount.accountNumber }
       : undefined;
   };
   pickedAccount = findExistingAccount(pickedAccount);
@@ -223,9 +357,10 @@ export const updateAppAccount = async ({
  *  picked, or else the one the app is using. `undefined` where neither is known, is one of
  *  this identity, or still exists. */
 export const refreshAppAccount = async (
-  { identityNumber, actor }: Pick<Authenticated, "identityNumber" | "actor">,
+  authenticated: Pick<Authenticated, "identityNumber" | "actor">,
   effectiveOrigin: string,
 ): Promise<AppAccount | undefined> => {
+  const { identityNumber } = authenticated;
   const findAccount = () =>
     [pickedAccount, get(appAccountInternal)].find(
       (account) => account?.identityNumber === identityNumber,
@@ -233,9 +368,7 @@ export const refreshAppAccount = async (
   if (findAccount() === undefined) {
     return undefined;
   }
-  const accounts = await actor
-    .get_accounts(identityNumber, effectiveOrigin)
-    .then(throwCanisterError);
+  const accounts = await readAccounts(authenticated, effectiveOrigin);
   await updateAppAccount({ identityNumber, accounts, effectiveOrigin });
   return findAccount();
 };
