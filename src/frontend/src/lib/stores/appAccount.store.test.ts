@@ -9,8 +9,17 @@ import type {
 
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
-  return { authenticationStore: writable<unknown>(undefined) };
+  const signedInStore = writable<unknown>(undefined);
+  return {
+    authenticationStore: {
+      ...signedInStore,
+      reset: () => signedInStore.set(undefined),
+    },
+  };
 });
+vi.mock("$lib/stores/session.store", () => ({
+  sessionStore: { reset: vi.fn() },
+}));
 
 const ORIGIN = "https://app.example.com";
 const OTHER_ORIGIN = "https://other.example.com";
@@ -49,6 +58,11 @@ const loadPage = async () => {
   // is in scope here.
   const signedInStore = authenticationStore as unknown as Writable<unknown>;
   signedInStore.set(undefined);
+  const signInAs = (identityNumber: bigint) =>
+    signedInStore.set({ identityNumber, identity: new AnonymousIdentity() });
+  const { sessionStore } = await import("$lib/stores/session.store");
+  const resetSession = vi.mocked(sessionStore.reset);
+  resetSession.mockClear();
   const { purgeAppSessions, rememberAppAccount, rememberPrimaryAccountNumber } =
     await import("$lib/stores/app-session.store");
   await Promise.all(
@@ -63,9 +77,12 @@ const loadPage = async () => {
     receiveSignIn: (await import("./signInQuestions.store")).receiveSignIn,
     lastUsedIdentitiesStore,
     authorizationStore,
+    authenticationStore,
+    resetSession,
+    signInAs,
     /** Signs in and authorizes the identity `identityNumber`. */
     authorizeAs: (identityNumber: bigint) => {
-      signedInStore.set({ identityNumber, identity: new AnonymousIdentity() });
+      signInAs(identityNumber);
       authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     },
     setHint: (hint: string | undefined, isOneClick = false) =>
@@ -444,7 +461,7 @@ describe("selectAppAccount", () => {
       await app.selectAppAccount(ORIGIN, false);
       expect(get(app.appAccountStore)?.accountNumber).toBe(BigInt(7));
 
-      app.selectAppIdentity();
+      app.continueInRegularFlow();
       expect(get(app.appAccountStore)).toBeUndefined();
       expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
     });
@@ -452,22 +469,29 @@ describe("selectAppAccount", () => {
     it.each(["before", "after"])(
       "selects the identity where the sign-in is canceled %s the app's request",
       async (moment) => {
-        const cancelSignIn = () => {
-          app.selectAppIdentity();
-          app.authorizationStore.setFlow({ type: "regular" });
-        };
-
         if (moment === "before") {
-          cancelSignIn();
+          app.continueInRegularFlow();
         }
         await app.selectAppAccount(ORIGIN, false);
         if (moment === "after") {
-          cancelSignIn();
+          app.continueInRegularFlow();
         }
 
         expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
       },
     );
+
+    it("drops a partial sign-in, so the regular screens sign in the identity they show", async () => {
+      await app.selectAppAccount(ORIGIN, false);
+      app.signInAs(LAST_USED_IDENTITY);
+
+      app.continueInRegularFlow();
+
+      expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+      expect(get(app.authenticationStore)).toBeUndefined();
+      expect(app.resetSession).toHaveBeenCalledOnce();
+      expect(get(app.authorizationStore)?.flow).toEqual({ type: "regular" });
+    });
 
     it.each([
       { identity: "the app's", identityNumber: KNOWN_IDENTITY },

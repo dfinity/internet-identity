@@ -41,7 +41,7 @@
   import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
   import {
     authorizeOneClick,
-    selectAppIdentity,
+    continueInRegularFlow,
   } from "$lib/stores/appAccount.store";
 
   // --- OpenID resume imports ---
@@ -375,13 +375,9 @@
     initiateOpenId(syntheticConfig);
   };
 
-  /** Ends a 1-click sign-in that can't go on: the user signs in on the regular
-   *  screens, which open on the account the app is using, and requests that wait for the
-   *  flow are answered for that one. */
   const fallBackToRegularFlow = () => {
     openIdResumeProcessing = false;
-    selectAppIdentity();
-    authorizationStore.setFlow({ type: "regular" });
+    continueInRegularFlow();
   };
 
   /** Process the OpenID callback and authorize. */
