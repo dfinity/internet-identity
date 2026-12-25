@@ -5,7 +5,8 @@ use super::disable::{another_accounts_installed_app_session, disable};
 use super::same_device::{link, phone, shared_entry_phone, Phone};
 use super::suite::subscribe_suite_frontend;
 use super::switch_off::{
-    alerts, install_alerts, install_with_alerts, safari, subscribe_browser, switch_off, ALERTS_SEED,
+    alerts_key, install_alerts, install_with_alerts, safari_key, subscribe_browser,
+    switch_application_off, ALERTS_SEED,
 };
 use super::*;
 use candid::Principal;
@@ -27,7 +28,7 @@ const OTHER_PHONE_ALERTS_SEED: u8 = 110;
 /// The push endpoint of that install.
 const OTHER_PHONE_ALERTS_ENDPOINT: &str = "https://alerts.push.example/other-device";
 
-fn try_list(
+fn try_list_applications(
     env: &PocketIc,
     canister_id: CanisterId,
     key: Principal,
@@ -51,7 +52,7 @@ fn only_application(
     key: Principal,
     anchor: AnchorNumber,
 ) -> NotificationAppApplication {
-    let mut applications = try_list(env, canister_id, key, anchor)
+    let mut applications = try_list_applications(env, canister_id, key, anchor)
         .expect("list refused")
         .applications;
     assert_eq!(applications.len(), 1);
@@ -71,7 +72,7 @@ fn application_delivered_by_alerts() -> NotificationAppApplication {
 
 /// The one app allowed by the identity of `phone`, as the ICP Alerts install there lists it.
 fn only_application_on_phone(env: &PocketIc, phone: &Phone) -> NotificationAppApplication {
-    only_application(env, phone.canister_id, alerts(), phone.anchor)
+    only_application(env, phone.canister_id, alerts_key(), phone.anchor)
 }
 
 // ---- Who may ask ----
@@ -84,7 +85,7 @@ fn should_refuse_to_list_for_a_key_of_no_browser_or_install_of_the_identity() {
     // Identity numbers are handed out in sequence, so the last one is of no identity.
     for other_anchor in [anchor + 1, anchor + 100] {
         assert_eq!(
-            try_list(&env, canister_id, alerts(), other_anchor),
+            try_list_applications(&env, canister_id, alerts_key(), other_anchor),
             Err(ListNotificationAppApplicationsError::InvalidBrowserKey)
         );
     }
@@ -96,7 +97,7 @@ fn should_refuse_to_list_for_a_key_of_no_browser_or_install_of_the_identity() {
         BrowserKey::new(2).successor().principal(),
     ] {
         assert_eq!(
-            try_list(&env, canister_id, stranger, anchor),
+            try_list_applications(&env, canister_id, stranger, anchor),
             Err(ListNotificationAppApplicationsError::InvalidBrowserKey)
         );
     }
@@ -110,7 +111,7 @@ fn should_refuse_to_list_while_notifications_are_disabled() {
     let anchor = flows::register_anchor(&env, canister_id);
 
     assert!(matches!(
-        try_list(&env, canister_id, safari(), anchor),
+        try_list_applications(&env, canister_id, safari_key(), anchor),
         Err(ListNotificationAppApplicationsError::InternalCanisterError(
             _
         ))
@@ -122,7 +123,7 @@ fn should_refuse_to_list_where_icp_alerts_does_not_deliver() -> Result<(), Rejec
     let env = env();
     let (canister_id, anchor, _) = install_signed_in(&env, None, None);
     assert_eq!(
-        try_list(&env, canister_id, safari(), anchor),
+        try_list_applications(&env, canister_id, safari_key(), anchor),
         Err(ListNotificationAppApplicationsError::NoNotificationApp)
     );
 
@@ -130,15 +131,15 @@ fn should_refuse_to_list_where_icp_alerts_does_not_deliver() -> Result<(), Rejec
     disable_notification_app(
         &env,
         canister_id,
-        safari(),
+        safari_key(),
         DisableNotificationAppRequest {
             anchor_number: anchor,
         },
     )?
     .expect("disable refused");
-    for key in [safari(), alerts()] {
+    for key in [safari_key(), alerts_key()] {
         assert_eq!(
-            try_list(&env, canister_id, key, anchor),
+            try_list_applications(&env, canister_id, key, anchor),
             Err(ListNotificationAppApplicationsError::NoNotificationApp)
         );
     }
@@ -150,8 +151,8 @@ fn should_refuse_to_list_where_the_identity_is_signed_out() -> Result<(), Reject
     let env = env();
     let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
     install_alerts(&env, canister_id, anchor);
-    for key in [safari(), alerts()] {
-        assert!(try_list(&env, canister_id, key, anchor).is_ok());
+    for key in [safari_key(), alerts_key()] {
+        assert!(try_list_applications(&env, canister_id, key, anchor).is_ok());
     }
 
     revoke_browser_sessions(
@@ -165,9 +166,9 @@ fn should_refuse_to_list_where_the_identity_is_signed_out() -> Result<(), Reject
     )?
     .expect("sign-out refused");
 
-    for key in [safari(), alerts()] {
+    for key in [safari_key(), alerts_key()] {
         assert_eq!(
-            try_list(&env, canister_id, key, anchor),
+            try_list_applications(&env, canister_id, key, anchor),
             Err(ListNotificationAppApplicationsError::NoNotificationApp)
         );
     }
@@ -182,9 +183,9 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
     grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
         .expect("grant refused");
-    for key in [safari(), alerts()] {
+    for key in [safari_key(), alerts_key()] {
         assert_eq!(
-            try_list(&env, canister_id, key, anchor)
+            try_list_applications(&env, canister_id, key, anchor)
                 .expect("list refused")
                 .applications,
             vec![
@@ -200,8 +201,9 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
     revoke_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
         .expect("revoke refused");
 
-    for key in [safari(), alerts()] {
-        let application_list = try_list(&env, canister_id, key, anchor).expect("list refused");
+    for key in [safari_key(), alerts_key()] {
+        let application_list =
+            try_list_applications(&env, canister_id, key, anchor).expect("list refused");
         assert_eq!(application_list.identity_name, None);
         assert_eq!(
             application_list.applications,
@@ -210,7 +212,7 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
     }
 
     deliver(&env, canister_id, recipient, 1, 201);
-    assert!(only_application(&env, canister_id, alerts(), anchor)
+    assert!(only_application(&env, canister_id, alerts_key(), anchor)
         .last_notified
         .is_some());
     Ok(())
@@ -236,8 +238,9 @@ fn should_answer_the_identitys_name_and_when_it_was_created() -> Result<(), Reje
         .created_at
         .expect("a new identity has a creation time");
 
-    for key in [safari(), alerts()] {
-        let application_list = try_list(&env, canister_id, key, anchor).expect("list refused");
+    for key in [safari_key(), alerts_key()] {
+        let application_list =
+            try_list_applications(&env, canister_id, key, anchor).expect("list refused");
         assert_eq!(application_list.identity_name, identity_name);
         assert_eq!(application_list.identity_created_at, Some(created_at));
     }
@@ -277,7 +280,8 @@ fn should_list_each_identity_on_a_shared_install_with_its_own_name_and_apps(
         (other_anchor, None, OTHER_APP),
     ] {
         let application_list =
-            try_list(&env, canister_id, alerts(), listed_anchor).expect("list refused");
+            try_list_applications(&env, canister_id, alerts_key(), listed_anchor)
+                .expect("list refused");
         assert_eq!(application_list.identity_name.as_deref(), identity_name);
         assert_eq!(
             application_list.applications,
@@ -301,7 +305,7 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
     };
     assert_eq!(only_application_on_phone(&env, &phone), maybe_duplicate);
 
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
     assert_eq!(
         only_application_on_phone(&env, &phone),
         NotificationAppApplication {
@@ -417,7 +421,7 @@ fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_
     disable_notification_app(
         &env,
         phone.canister_id,
-        safari(),
+        safari_key(),
         DisableNotificationAppRequest {
             anchor_number: phone.anchor,
         },
