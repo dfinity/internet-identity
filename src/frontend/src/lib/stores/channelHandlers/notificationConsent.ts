@@ -348,7 +348,17 @@ const askUntilSettled = async (
       isDeclined(authenticated.identityNumber, effectiveOrigin)
     ) {
       releaseScreen();
-      return false;
+      const isGranted = await read();
+      if (isIdentityChanged()) {
+        continue;
+      }
+      if (isGranted) {
+        notificationDeclinesStore.forget(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
+      return isGranted;
     }
     if (isAllowed) {
       const isTurnedOn = await turnOnWithoutScreen({
