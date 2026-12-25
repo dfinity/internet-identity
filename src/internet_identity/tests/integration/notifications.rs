@@ -3486,7 +3486,7 @@ mod sender_list_origin {
         Principal::from_slice(&[0xab, 0x01])
     }
 
-    fn send(
+    fn send_notification(
         env: &PocketIc,
         canister_id: CanisterId,
         origin: &str,
@@ -3508,14 +3508,41 @@ mod sender_list_origin {
         )
     }
 
+    /// The most rounds II gets to read a sender list, well above the few it needs.
+    const MAX_SENDER_LIST_TICKS: u32 = 30;
+
+    fn is_deferred(response: &SendNotificationResponse) -> bool {
+        response
+            .not_accepted
+            .iter()
+            .any(|not_accepted| matches!(not_accepted.reason, NotAcceptedReason::Deferred { .. }))
+    }
+
     /// Answers every outcall, with the sender list at `serving_origin` and a page anywhere
-    /// else, and returns the URLs that were fetched.
-    fn serve_sender_list_at(env: &PocketIc, serving_origin: &str) -> Vec<String> {
+    /// else, until a send for `origin` is no longer deferred for want of the list. Returns
+    /// the answer to that send and the URLs that were fetched.
+    fn send_notification_once_list_is_read(
+        env: &PocketIc,
+        canister_id: CanisterId,
+        origin: &str,
+        serving_origin: &str,
+    ) -> Result<
+        (
+            Result<SendNotificationResponse, SendNotificationError>,
+            Vec<String>,
+        ),
+        RejectResponse,
+    > {
+        let list_url = format!("{serving_origin}/.well-known/ii-notification-senders");
         let mut fetched_urls = vec![];
-        for _ in 0..6 {
+        for _ in 0..MAX_SENDER_LIST_TICKS {
+            let answer = send_notification(env, canister_id, origin)?;
+            if !answer.as_ref().is_ok_and(is_deferred) {
+                return Ok((answer, fetched_urls));
+            }
+
             env.tick();
             for request in env.get_canister_http() {
-                let list_url = format!("{serving_origin}/.well-known/ii-notification-senders");
                 let body = if request.url == list_url {
                     format!(r#"{{"senders":["{}"]}}"#, listed_sender().to_text())
                 } else {
@@ -3534,7 +3561,7 @@ mod sender_list_origin {
                 fetched_urls.push(request.url);
             }
         }
-        fetched_urls
+        panic!("sender list not read in {MAX_SENDER_LIST_TICKS} ticks, fetched {fetched_urls:?}");
     }
 
     /// Sends for `origin` while only `serving_origin` serves the list, and asserts the
@@ -3545,8 +3572,8 @@ mod sender_list_origin {
         let canister_id =
             install_ii_canister_with_arg(&env, II_WASM.clone(), arg_with_notifications_enabled());
 
-        send(&env, canister_id, origin)?.expect("the deferred send returned Err");
-        let mut fetched_urls = serve_sender_list_at(&env, serving_origin);
+        let (answer, mut fetched_urls) =
+            send_notification_once_list_is_read(&env, canister_id, origin, serving_origin)?;
         fetched_urls.dedup();
 
         assert_eq!(
@@ -3556,7 +3583,7 @@ mod sender_list_origin {
             )]
         );
         assert_eq!(
-            send(&env, canister_id, origin)?,
+            answer,
             Ok(SendNotificationResponse {
                 not_accepted: vec![NotAccepted {
                     id: 0,
