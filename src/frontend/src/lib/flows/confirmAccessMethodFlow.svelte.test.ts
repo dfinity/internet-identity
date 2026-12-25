@@ -28,6 +28,9 @@ vi.mock("$lib/stores/authentication.store", () => ({
 
 import { ConfirmAccessMethodFlow } from "./confirmAccessMethodFlow.svelte";
 
+/** An hour from now, so a registration that expires then stays open for the whole test. */
+const FAR_FUTURE_NS = BigInt(Date.now() + 3_600_000) * BigInt(1_000_000);
+
 const makeActor = () => ({
   authn_method_registration_mode_exit: vi.fn(() =>
     Promise.resolve({ Ok: null }),
@@ -78,7 +81,6 @@ describe("ConfirmAccessMethodFlow.enterRegistrationMode", () => {
 });
 
 describe("ConfirmAccessMethodFlow.confirmDevice", () => {
-  const FAR_FUTURE_NS = BigInt(Date.now() + 3_600_000) * BigInt(1_000_000);
   const passkey = (pubkeyByte: number) => ({
     authn_method: { PubKey: { pubkey: new Uint8Array([pubkeyByte]) } },
   });
@@ -147,11 +149,9 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     );
   });
 
-  it("reports cancellation, not confirmation, when cancelled while waiting", async () => {
-    authStore.set({
-      actor: makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]),
-      identityNumber: BigInt(1),
-    });
+  it("sends no confirmation when cancelled while reading the existing access methods", async () => {
+    const actor = makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]);
+    authStore.set({ actor, identityNumber: BigInt(1) });
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -159,6 +159,43 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
     await flow.cancelRegistration();
 
     await expect(confirmation).resolves.toBe("cancelled");
+    expect(actor.authn_method_confirm).not.toHaveBeenCalled();
+  });
+
+  it("reports cancellation, not the closed registration, when cancelled while confirming", async () => {
+    const flow = new ConfirmAccessMethodFlow();
+    const actor = {
+      ...makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]),
+      authn_method_confirm: vi.fn(() => {
+        void flow.cancelRegistration();
+        return Promise.resolve({ Err: { RegistrationModeOff: null } });
+      }),
+    };
+    authStore.set({ actor, identityNumber: BigInt(1) });
+    await flow.enterRegistrationMode();
+
+    await expect(flow.confirmDevice("123456")).resolves.toBe("cancelled");
+  });
+
+  it("reports cancellation, not confirmation, when cancelled while waiting", async () => {
+    const flow = new ConfirmAccessMethodFlow();
+    const confirmingActor = makeConfirmingActor(
+      [passkey(1)],
+      [passkey(1), passkey(2)],
+    );
+    const actor = {
+      ...confirmingActor,
+      identity_info: vi.fn(() => {
+        if (flow.view === "finishOnNewDevice") {
+          void flow.cancelRegistration();
+        }
+        return confirmingActor.identity_info();
+      }),
+    };
+    authStore.set({ actor, identityNumber: BigInt(1) });
+    await flow.enterRegistrationMode();
+
+    await expect(flow.confirmDevice("123456")).resolves.toBe("cancelled");
   });
 
   it("fails when the registration closed because another passkey was replaced", async () => {
@@ -179,8 +216,6 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
 });
 
 describe("ConfirmAccessMethodFlow registration closure", () => {
-  const FAR_FUTURE_NS = BigInt(Date.now() + 3_600_000) * BigInt(1_000_000);
-
   /** An actor whose registration is open until `FAR_FUTURE_NS` but reads as closed. */
   const makeClosedRegistrationActor = () => ({
     ...makeActor(),
@@ -202,15 +237,50 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
   });
 
   it("stops without failing when the registration is cancelled", async () => {
-    authStore.set({
-      actor: makeClosedRegistrationActor(),
-      identityNumber: BigInt(1),
-    });
+    const flow = new ConfirmAccessMethodFlow();
+    const actor = {
+      ...makeClosedRegistrationActor(),
+      identity_info: vi.fn(() => {
+        void flow.cancelRegistration();
+        return Promise.resolve({ Ok: { authn_method_registration: [] } });
+      }),
+    };
+    authStore.set({ actor, identityNumber: BigInt(1) });
+
+    await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
+    expect(actor.identity_info).toHaveBeenCalledOnce();
+  });
+
+  it("opens no registration when cancelled while an earlier one is closed", async () => {
+    const actor = makeClosedRegistrationActor();
+    authStore.set({ actor, identityNumber: BigInt(1) });
     const flow = new ConfirmAccessMethodFlow();
 
     const registration = flow.enterRegistrationMode();
     await flow.cancelRegistration();
 
     await expect(registration).resolves.toBeUndefined();
+    expect(actor.authn_method_registration_mode_enter).not.toHaveBeenCalled();
+  });
+
+  it("closes a registration that opens after it was cancelled", async () => {
+    const flow = new ConfirmAccessMethodFlow();
+    let isRegistrationOpen = false;
+    const actor = {
+      ...makeActor(),
+      authn_method_registration_mode_enter: vi.fn(() => {
+        void flow.cancelRegistration();
+        isRegistrationOpen = true;
+        return Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } });
+      }),
+      authn_method_registration_mode_exit: vi.fn(() => {
+        isRegistrationOpen = false;
+        return Promise.resolve({ Ok: null });
+      }),
+    };
+    authStore.set({ actor, identityNumber: BigInt(1) });
+
+    await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
+    expect(isRegistrationOpen).toBe(false);
   });
 });

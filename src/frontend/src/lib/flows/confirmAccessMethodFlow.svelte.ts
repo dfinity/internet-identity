@@ -35,9 +35,17 @@ export class ConfirmAccessMethodFlow {
 
     // Always exit any ongoing registration mode first
     await this.exitRegistrationMode();
+    if (this.#abortController.signal.aborted) {
+      return;
+    }
     const { expiration } = await actor
       .authn_method_registration_mode_enter(identityNumber, [registrationId])
       .then(throwCanisterError);
+    if (this.#abortController.signal.aborted) {
+      // The exit of `cancelRegistration` can reach the canister before this entry.
+      await this.exitRegistrationMode();
+      return;
+    }
 
     try {
       while (BigInt(Date.now()) * BigInt(1_000_000) < expiration) {
@@ -59,6 +67,9 @@ export class ConfirmAccessMethodFlow {
         }
         // Wait before retrying
         await waitFor(POLL_INTERVAL_MS);
+        if (this.#abortController.signal.aborted) {
+          return;
+        }
       }
     } catch (error) {
       // Close registration window if error was thrown
@@ -75,9 +86,18 @@ export class ConfirmAccessMethodFlow {
     const { authn_methods: existingAuthnMethods } = await actor
       .identity_info(identityNumber)
       .then(throwCanisterError);
-    await actor
-      .authn_method_confirm(identityNumber, confirmationCode)
-      .then(throwCanisterError);
+    if (this.#abortController.signal.aborted) {
+      return "cancelled";
+    }
+    const confirmation = await actor.authn_method_confirm(
+      identityNumber,
+      confirmationCode,
+    );
+    // Cancelling closes the registration, which the canister refuses to confirm.
+    if (this.#abortController.signal.aborted) {
+      return "cancelled";
+    }
+    await throwCanisterError(confirmation);
     this.#view = "finishOnNewDevice";
 
     if (this.#sessionExpiration === undefined) {
@@ -113,6 +133,9 @@ export class ConfirmAccessMethodFlow {
       }
       // Wait before retrying
       await waitFor(POLL_INTERVAL_MS);
+      if (this.#abortController.signal.aborted) {
+        return "cancelled";
+      }
     }
     throw new Error("Registration not completed within time window");
   };
