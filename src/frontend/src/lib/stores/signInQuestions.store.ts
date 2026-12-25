@@ -99,11 +99,15 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
 };
 
 export interface Question {
-  /** Resolves once the question may be asked. */
-  waitForTurn: () => Promise<void>;
+  /** Resolves once the question may be asked, or rejects once `signal` is aborted. */
+  waitForTurn: (signal?: AbortSignal) => Promise<void>;
   /** Resolves once a question asked as `authorized` may no longer be: the user switched
-   *  identity, or a sign-in that has to go first arrived. */
-  waitForLostTurn: (authorized: Authorized) => Promise<void>;
+   *  identity, or a sign-in that has to go first arrived. Rejects once `signal` is
+   *  aborted. */
+  waitForLostTurn: (
+    authorized: Authorized,
+    signal: AbortSignal,
+  ) => Promise<void>;
   /** Whether the question may still be asked as `authorized`. */
   hasTurn: (authorized: Authorized) => boolean;
   /** Whether a sign-in is on its way to the app. */
@@ -131,21 +135,23 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
 
   const isAskable = (requests: Requests, authorized: Authorized): boolean =>
     requests.authorized === authorized && hasTurn(requests, question);
-  const close = () => release([question]);
+  const close = () => releaseQuestions([question]);
   return {
-    waitForTurn: async () => {
+    waitForTurn: async (signal) => {
       // Another question can take the turn between the store's change and this resuming.
       while (!hasTurn(get(requestsStore), question)) {
         await waitForStore(
           requestsStore,
           (requests) => hasTurn(requests, question) || undefined,
+          signal,
         );
       }
     },
-    waitForLostTurn: async (authorized) => {
+    waitForLostTurn: async (authorized, signal) => {
       await waitForStore(
         requestsStore,
         (requests) => !isAskable(requests, authorized) || undefined,
+        signal,
       );
     },
     hasTurn: (authorized) => isAskable(get(requestsStore), authorized),
@@ -178,7 +184,7 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
 };
 
 /** Lets go of `questions`: no sign-in waits for them any more. */
-const release = (questions: QuestionState[]): void => {
+const releaseQuestions = (questions: QuestionState[]): void => {
   const isKept = (question: QuestionState) => !questions.includes(question);
   requestsInternal.update((requests) => {
     requests.signIns.forEach((signIn) => {
@@ -250,7 +256,7 @@ export const receiveSignIn = (): SignIn => {
       signIn.checkedOrigin = checkedOrigin;
       requestsInternal.update((requests) => ({ ...requests }));
     },
-    commit: () => release(signIn.questions),
+    commit: () => releaseQuestions(signIn.questions),
     close: (isSent) => {
       requestsInternal.update((requests) => ({
         ...requests,

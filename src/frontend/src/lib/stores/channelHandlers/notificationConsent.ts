@@ -254,12 +254,16 @@ const askUntilReleased = async ({
         disabledInstalledApps: undefined,
         isTurnedOn: false,
       });
+      const raceController = new AbortController();
+      const { signal } = raceController;
       const outcome = await Promise.race([
-        waitForStore(notificationConsentSettledStore).then(
+        waitForStore(notificationConsentSettledStore, undefined, signal).then(
           () => "answered" as const,
         ),
-        question.waitForLostTurn(authorized).then(() => "lost-turn" as const),
-      ]);
+        question
+          .waitForLostTurn(authorized, signal)
+          .then(() => "lost-turn" as const),
+      ]).finally(() => raceController.abort());
       // Until it is asked again the screen takes no answer.
       notificationConsentStore.clear();
       if (outcome === "lost-turn") {

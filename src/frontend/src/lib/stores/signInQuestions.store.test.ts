@@ -22,10 +22,11 @@ const openWindow = async () => {
   const { authorizedStore } = await import("$lib/stores/authorization.store");
   // Mocked as plain writables above, which outlive a module reset; only their real types
   // are in scope here.
-  const signedIn = authenticationStore as unknown as Writable<unknown>;
-  const authorizedNow = authorizedStore as unknown as Writable<unknown>;
-  signedIn.set(undefined);
-  authorizedNow.set(undefined);
+  const mockAuthenticationStore =
+    authenticationStore as unknown as Writable<unknown>;
+  const mockAuthorizedStore = authorizedStore as unknown as Writable<unknown>;
+  mockAuthenticationStore.set(undefined);
+  mockAuthorizedStore.set(undefined);
   return {
     receiveQuestion,
     receiveSignIn,
@@ -39,8 +40,8 @@ const openWindow = async () => {
         accessLevel: "full-access",
         shouldShareAsBefore: true,
       };
-      signedIn.set({ identityNumber, identity });
-      authorizedNow.set(authorized);
+      mockAuthenticationStore.set({ identityNumber, identity });
+      mockAuthorizedStore.set(authorized);
       return authorized;
     },
   };
@@ -187,7 +188,10 @@ describe("whose turn it is", () => {
   it("withdraws an open notifications question for a sign-in that arrives", async () => {
     const question = app.receiveQuestion("notifications");
     const authorized = app.authorizeAs(BigInt(10_000));
-    const lostTurn = question.waitForLostTurn(authorized);
+    const lostTurn = question.waitForLostTurn(
+      authorized,
+      new AbortController().signal,
+    );
     expect(await isSettled(lostTurn)).toBe(false);
 
     app.receiveSignIn();

@@ -541,7 +541,8 @@ test.describe("questions a sign-in waits for", () => {
     scriptedApp,
   }) => {
     const authPage = await scriptedApp.open([
-      sessionSignInRequest(),
+      sessionSignInRequest("session"),
+      signInRequest(),
       notificationsRequest(),
     ]);
     await continueAs(
@@ -559,11 +560,17 @@ test.describe("questions a sign-in waits for", () => {
     );
     await allowButton.click();
 
-    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("session")).result).toBeDefined();
+    const publicKey = await scriptedApp.signedInPublicKey();
     expect((await scriptedApp.response("notifications")).result).toEqual({
       granted: true,
     });
     await authPage.close();
+    expect(publicKey).toBe(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    );
 
     // Allowed for the identity switched to only.
     const nextAuthPage = await scriptedApp.open([

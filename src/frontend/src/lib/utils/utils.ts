@@ -443,17 +443,30 @@ export const secureRandomId = (
  * The condition maps the store value to `R | undefined` — returning `undefined`
  * means "keep waiting", any other value resolves the promise.
  * If no condition is provided, resolves when the store value is not `undefined`.
+ * Once `signal` is aborted it stops watching the store, and rejects with the
+ * reason of the abort where it had not resolved yet.
  */
-export function waitForStore<T>(store: Readable<T | undefined>): Promise<T>;
+export function waitForStore<T>(
+  store: Readable<T | undefined>,
+  condition?: undefined,
+  signal?: AbortSignal,
+): Promise<T>;
 export function waitForStore<T, R>(
   store: Readable<T>,
   condition: (value: T) => R | undefined,
+  signal?: AbortSignal,
 ): Promise<R>;
 export function waitForStore<T, R>(
   store: Readable<T>,
   condition: (value: T) => R | undefined = (value) => value as R | undefined,
+  signal?: AbortSignal,
 ): Promise<R> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason);
+      return;
+    }
+
     const unsubscribe = store.subscribe((value) => {
       const result = condition(value);
       if (result !== undefined) {
@@ -461,5 +474,13 @@ export function waitForStore<T, R>(
         resolve(result);
       }
     });
+    signal?.addEventListener(
+      "abort",
+      () => {
+        unsubscribe();
+        reject(signal.reason);
+      },
+      { once: true },
+    );
   });
 }

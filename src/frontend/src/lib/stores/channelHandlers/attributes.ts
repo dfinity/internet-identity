@@ -725,13 +725,20 @@ const shareAsBefore = async (params: {
 const waitForOneClickIdentity = async (
   question: Question,
 ): Promise<AuthorizedIdentity | "switched"> => {
-  const flowSwitch = waitForStore(authorizationStore, (ctx) =>
-    ctx?.flow?.type === "regular" ? ("switched" as const) : undefined,
+  const raceController = new AbortController();
+  const { signal } = raceController;
+  const flowSwitch = waitForStore(
+    authorizationStore,
+    (ctx) =>
+      ctx?.flow?.type === "regular" ? ("switched" as const) : undefined,
+    signal,
   );
   const authorizedIdentity = await Promise.race([
     flowSwitch,
-    question.waitForTurn().then(() => waitForStore(authorizedIdentityStore)),
-  ]);
+    question
+      .waitForTurn(signal)
+      .then(() => waitForStore(authorizedIdentityStore, undefined, signal)),
+  ]).finally(() => raceController.abort());
   if (authorizedIdentity === "switched") {
     return "switched";
   }
@@ -1131,12 +1138,18 @@ const askForAttributes = async ({
         const authorizedIdentity = await waitForStore(authorizedIdentityStore);
         // A switch does not wait for what is read for the earlier identity: the user
         // could answer another question meanwhile, or be left with a loading state.
+        const raceController = new AbortController();
         return Promise.race([
           readAnswer(authorizedIdentity, releasePassScreen),
-          waitForStore(authorizedIdentityStore, () =>
-            isSuperseded(authorizedIdentity) ? ("restart" as const) : undefined,
+          waitForStore(
+            authorizedIdentityStore,
+            () =>
+              isSuperseded(authorizedIdentity)
+                ? ("restart" as const)
+                : undefined,
+            raceController.signal,
           ),
-        ]);
+        ]).finally(() => raceController.abort());
       })();
       const pipelinePromise = answerPromise.then((answer) =>
         answer === null || answer === "restart" || !("result" in answer)
