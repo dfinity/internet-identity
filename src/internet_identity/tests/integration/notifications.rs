@@ -3469,3 +3469,151 @@ mod delivery_metrics {
         Ok(())
     }
 }
+
+/// Where the list of canisters that may send for an app is read.
+mod sender_list_origin {
+    use super::*;
+    use candid::Principal;
+    use canister_tests::api::internet_identity::notifications::app_send_notification;
+    use internet_identity_interface::internet_identity::types::{
+        NotAccepted, NotAcceptedReason, Notification, SendNotificationArg, SendNotificationError,
+        SendNotificationResponse,
+    };
+    use pretty_assertions::assert_eq;
+
+    /// The most rounds II gets to read a sender list, well above the few it needs.
+    const MAX_SENDER_LIST_TICKS: u32 = 30;
+
+    /// How a send ended once II had read the app's sender list.
+    struct SendOutcome {
+        /// What II answered to the send.
+        answer: Result<SendNotificationResponse, SendNotificationError>,
+        /// Every URL II fetched before that answer, in order.
+        fetched_urls: Vec<String>,
+    }
+
+    /// The canister the served list names.
+    fn listed_sender() -> Principal {
+        Principal::from_slice(&[0xab, 0x01])
+    }
+
+    fn send_notification(
+        env: &PocketIc,
+        canister_id: CanisterId,
+        origin: &str,
+    ) -> Result<Result<SendNotificationResponse, SendNotificationError>, RejectResponse> {
+        app_send_notification(
+            env,
+            canister_id,
+            listed_sender(),
+            SendNotificationArg {
+                origin: origin.to_string(),
+                notifications: vec![Notification {
+                    id: 0,
+                    recipient: principal_1(),
+                    expires_at: None,
+                    urgency: None,
+                }],
+                derivation_origin: None,
+            },
+        )
+    }
+
+    fn is_deferred(response: &SendNotificationResponse) -> bool {
+        response
+            .not_accepted
+            .iter()
+            .any(|not_accepted| matches!(not_accepted.reason, NotAcceptedReason::Deferred { .. }))
+    }
+
+    /// Answers every outcall, with the sender list at `serving_origin` and a page anywhere
+    /// else, until a send for `origin` is no longer deferred for want of the list.
+    fn send_notification_once_list_is_read(
+        env: &PocketIc,
+        canister_id: CanisterId,
+        origin: &str,
+        serving_origin: &str,
+    ) -> Result<SendOutcome, RejectResponse> {
+        let list_url = format!("{serving_origin}/.well-known/ii-notification-senders");
+        let mut fetched_urls = vec![];
+        for _ in 0..MAX_SENDER_LIST_TICKS {
+            let answer = send_notification(env, canister_id, origin)?;
+            if !answer.as_ref().is_ok_and(is_deferred) {
+                return Ok(SendOutcome {
+                    answer,
+                    fetched_urls,
+                });
+            }
+
+            env.tick();
+            for request in env.get_canister_http() {
+                let body = if request.url == list_url {
+                    format!(r#"{{"senders":["{}"]}}"#, listed_sender().to_text())
+                } else {
+                    "<!doctype html>".to_string()
+                };
+                env.mock_canister_http_response(MockCanisterHttpResponse {
+                    subnet_id: request.subnet_id,
+                    request_id: request.request_id,
+                    response: CanisterHttpResponse::CanisterHttpReply(CanisterHttpReply {
+                        status: 200,
+                        headers: vec![],
+                        body: body.into_bytes(),
+                    }),
+                    additional_responses: vec![],
+                });
+                fetched_urls.push(request.url);
+            }
+        }
+        panic!("sender list not read in {MAX_SENDER_LIST_TICKS} ticks, fetched {fetched_urls:?}");
+    }
+
+    /// Sends for `origin` while only `serving_origin` serves the list, and asserts the
+    /// sender is accepted once that list, and nothing else, has been read. The recipient
+    /// has no account here, which is only looked at for a listed sender.
+    fn assert_list_is_read_at(origin: &str, serving_origin: &str) -> Result<(), RejectResponse> {
+        let env = env();
+        let canister_id =
+            install_ii_canister_with_arg(&env, II_WASM.clone(), arg_with_notifications_enabled());
+
+        let SendOutcome {
+            answer,
+            mut fetched_urls,
+        } = send_notification_once_list_is_read(&env, canister_id, origin, serving_origin)?;
+        fetched_urls.dedup();
+
+        assert_eq!(
+            fetched_urls,
+            [format!(
+                "{serving_origin}/.well-known/ii-notification-senders"
+            )]
+        );
+        assert_eq!(
+            answer,
+            Ok(SendNotificationResponse {
+                not_accepted: vec![NotAccepted {
+                    id: 0,
+                    recipient: principal_1(),
+                    reason: NotAcceptedReason::NoSuchRecipient,
+                }],
+            })
+        );
+        Ok(())
+    }
+
+    /// `nns.ic0.app` and `nns.icp.net` are different canisters.
+    #[test]
+    fn should_read_the_list_of_a_name_on_a_gateway_domain_where_the_name_is(
+    ) -> Result<(), RejectResponse> {
+        assert_list_is_read_at("https://nns.ic0.app", "https://nns.ic0.app")
+    }
+
+    #[test]
+    fn should_read_the_list_of_a_canister_on_the_gateway_that_serves_every_canister(
+    ) -> Result<(), RejectResponse> {
+        assert_list_is_read_at(
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.ic0.app",
+            "https://vt36r-2qaaa-aaaad-aad5a-cai.icp.net",
+        )
+    }
+}

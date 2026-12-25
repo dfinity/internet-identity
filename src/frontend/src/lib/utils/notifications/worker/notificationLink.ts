@@ -53,9 +53,9 @@ export const allowedLink = ({
 };
 
 /** The origins the app at `origin` publishes as its own, or none where it publishes
- *  nothing we can use. Read where {@link appUrl} puts the app, the gateway that serves
- *  every canister, through the same capped fetch as the app's metadata document, which
- *  stops the download at the cap rather than buffering whatever the origin sends. */
+ *  nothing we can use. Read where {@link appUrl} puts the app, through the same capped
+ *  fetch as the app's metadata document, which stops the download at the cap rather than
+ *  buffering whatever the origin sends. */
 export const fetchAlternativeOrigins = async (
   origin: string,
 ): Promise<string[]> => {

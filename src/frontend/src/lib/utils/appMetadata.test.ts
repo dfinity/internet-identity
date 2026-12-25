@@ -739,6 +739,12 @@ test("should not invent twins for a custom domain", () => {
   expect(appMetadataOrigins(ORIGIN)).toEqual([ORIGIN]);
 });
 
+test("should not invent twins for a name on a gateway domain", () => {
+  expect(appMetadataOrigins("https://nns.ic0.app")).toEqual([
+    "https://nns.ic0.app",
+  ]);
+});
+
 test("should fall back to the icp0.io twin when ic0.app does not serve the canister", async () => {
   // What the staging test app does: the metadata is on `.icp0.io`, while
   // `.ic0.app` answers `400 client_domain_canister_mismatch`.
