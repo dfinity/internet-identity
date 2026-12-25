@@ -22,6 +22,7 @@ import {
   handleSupportedStandards,
   handlePermissions,
 } from "$lib/stores/channelHandlers/icrc25";
+import { isRequestLimitExceeded } from "$lib/stores/signInQuestions.store";
 import { handleDelegationRequest } from "$lib/stores/channelHandlers/delegation";
 import { handleSessionDelegationRequest } from "$lib/stores/channelHandlers/sessionDelegation";
 import { handleNotificationConsentRequest } from "$lib/stores/channelHandlers/notificationConsent";
@@ -105,36 +106,27 @@ export const channelStore: ChannelStore = {
 
       const onError = (error: ChannelError) => channelErrorStore.set(error);
 
-      channel.addEventListener("request", handleSupportedStandards(channel));
-      channel.addEventListener("request", handlePermissions(channel));
-      channel.addEventListener(
-        "request",
+      const requestHandlers = [
+        handleSupportedStandards(channel),
+        handlePermissions(channel),
         handleDelegationRequest(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleSessionDelegationRequest(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleNotificationConsentRequest(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleLegacyAttributes(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleIcrc3OneClickOpenIdAttributes(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleIcrc3OneClickSsoAttributes(channel, onError),
-      );
-      channel.addEventListener(
-        "request",
         handleIcrc3ConsentAttributes(channel, onError),
-      );
+      ];
+      for (const handleRequest of requestHandlers) {
+        channel.addEventListener("request", (request) => {
+          if (!isRequestLimitExceeded()) {
+            void handleRequest(request);
+          }
+          if (isRequestLimitExceeded()) {
+            onError("invalid-request");
+          }
+        });
+      }
       channel.addEventListener("close", () =>
         channelErrorStore.set("connection-closed"),
       );

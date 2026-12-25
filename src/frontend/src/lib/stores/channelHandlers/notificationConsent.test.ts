@@ -492,7 +492,7 @@ describe("handleNotificationConsentRequest", () => {
       origin: ORIGIN,
       send: () => Promise.resolve(),
     } as unknown as Channel;
-    const requestConsent = (id: number) =>
+    const ask = (id: number) =>
       handleNotificationConsentRequest(channel, () => {})({
         jsonrpc: "2.0",
         id,
@@ -501,20 +501,20 @@ describe("handleNotificationConsentRequest", () => {
       } as unknown as JsonRequest);
 
     // Both accepted, so both probe, before either has its turn.
-    const firstRequest = requestConsent(1);
-    const secondRequest = requestConsent(2);
+    const first = ask(1);
+    const second = ask(2);
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     // The first has its turn. It reused its own probe, taken a moment earlier.
     await waitForStore(notificationConsentStore);
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
     notificationConsentStore.settle(get(notificationConsentStore));
-    await firstRequest;
+    await first;
 
     // The second's turn, with its probe now predating a ceremony.
     await waitForStore(notificationConsentStore);
     notificationConsentStore.settle(get(notificationConsentStore));
-    await secondRequest;
+    await second;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
 
@@ -524,30 +524,30 @@ describe("handleNotificationConsentRequest", () => {
       origin: ORIGIN,
       send: () => Promise.resolve(),
     } as unknown as Channel;
-    const ask = (id: number) =>
+    const requestConsent = (id: number) =>
       handleNotificationConsentRequest(channel, () => {})({
         jsonrpc: "2.0",
         id,
         method: NOTIFICATION_CONSENT_METHOD,
         params: {},
       } as unknown as JsonRequest);
-    const first = ask(1);
+    const firstRequest = requestConsent(1);
     vi.mocked(validateDerivationOrigin).mockReturnValueOnce(
       new Promise((resolve) => {
         finishValidation = () => resolve({ result: "valid" });
       }),
     );
-    const second = ask(2);
+    const secondRequest = requestConsent(2);
 
     await waitForStore(notificationConsentStore);
     notificationConsentStore.settle(get(notificationConsentStore));
-    await first;
+    await firstRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     finishValidation();
     await waitForStore(notificationConsentStore);
     notificationConsentStore.settle(get(notificationConsentStore));
-    await second;
+    await secondRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
 

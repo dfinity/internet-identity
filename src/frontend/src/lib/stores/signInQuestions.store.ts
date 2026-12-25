@@ -20,6 +20,12 @@ import {
 import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
 import { waitForStore } from "$lib/utils/utils";
 
+/** How many sign-ins and questions of the app may wait in this window at once. A sign-in
+ *  keeps a list of the questions it waits for, so this bounds the memory both take. An app
+ *  needs a handful: an attributes request counts three times, once for each handler that
+ *  takes it in. */
+const MAX_WAITING_REQUESTS = 100;
+
 type QuestionKind = "attributes" | "notifications";
 
 interface QuestionState {
@@ -52,6 +58,12 @@ const requestsInternal = writable<RequestsState>({
   signIns: [],
   isSignInSent: false,
 });
+
+/** Whether more sign-ins and questions wait than may at once. */
+export const isRequestLimitExceeded = (): boolean => {
+  const { questions, signIns } = get(requestsInternal);
+  return questions.length + signIns.length > MAX_WAITING_REQUESTS;
+};
 
 const requestsStore = derived(
   [requestsInternal, authorizedIdentityStore],
