@@ -269,18 +269,18 @@ export const discoverSsoConfig = async (
       throwIfAborted(signal);
     }
 
-    let statusReadSettled = false;
+    let hasStatusReadSettled = false;
     const statusRead = anonymousActor
       .get_sso_discovery_status({
         org_domain: validatedDomain,
         target_app_origin: originArg,
       })
       .finally(() => {
-        statusReadSettled = true;
+        hasStatusReadSettled = true;
       });
     await waitUntil(deadlineMillis, signal, statusRead);
     throwIfAborted(signal);
-    if (!statusReadSettled) {
+    if (!hasStatusReadSettled) {
       throw new DomainNotConfiguredError("timeout");
     }
     const status = await statusRead;
