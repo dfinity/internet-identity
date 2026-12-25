@@ -3,6 +3,7 @@ import type {
   GetNotificationPathStatusError,
   ProbeNotificationPathError,
   RemoveUnansweredPwaWebPushSubscriptionsError,
+  RemoveWebPushSubscriptionError,
 } from "$lib/generated/internet_identity_types";
 import { toaster } from "$lib/components/utils/toaster";
 import { t } from "$lib/stores/locale.store";
@@ -14,6 +15,7 @@ type RepairCallError =
   | GetNotificationPathStatusError
   | ProbeNotificationPathError
   | RemoveUnansweredPwaWebPushSubscriptionsError
+  | RemoveWebPushSubscriptionError
   | DisableNotificationAppError;
 
 /** A refusal's variant, with the reason the canister gave where it gave one. */
