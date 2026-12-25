@@ -60,7 +60,7 @@ const SIGN_IN_REQUEST: JsonRequest = {
 };
 
 /** A connection to an app that has asked for `requests`. */
-const channelWith = (requests: JsonRequest[]): Channel => {
+const createChannel = (requests: JsonRequest[]): Channel => {
   const closeListeners: (() => void)[] = [];
   const channel: Channel = {
     origin: "https://app.example.com",
@@ -103,7 +103,7 @@ describe("channelErrorStore", () => {
   });
 
   it("keeps saying the connection closed when the sign-in under way fails after it", async () => {
-    const channel = channelWith([SIGN_IN_REQUEST]);
+    const channel = createChannel([SIGN_IN_REQUEST]);
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -119,7 +119,7 @@ describe("channelErrorStore", () => {
   });
 
   it("keeps saying the sign-in failed when the connection closes after it", async () => {
-    const channel = channelWith([SIGN_IN_REQUEST]);
+    const channel = createChannel([SIGN_IN_REQUEST]);
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { fail: failNothing } = signIn;
     await connect(channel);
@@ -135,7 +135,7 @@ describe("channelErrorStore", () => {
   });
 
   it("reports the error of a new connection attempt instead of the earlier one", async () => {
-    const channel = channelWith([]);
+    const channel = createChannel([]);
     await connect(channel);
     await channel.close();
     expect(get(channelErrorStore)).toBe("connection-closed");
@@ -148,7 +148,7 @@ describe("channelErrorStore", () => {
   });
 
   it("ignores a sign-in of an earlier connection that fails once there is a new one", async () => {
-    const earlierChannel = channelWith([SIGN_IN_REQUEST]);
+    const earlierChannel = createChannel([SIGN_IN_REQUEST]);
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
@@ -157,7 +157,7 @@ describe("channelErrorStore", () => {
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
     const failEarlierSignIn = signIn.fail;
     await earlierChannel.close();
-    await connect(channelWith([SIGN_IN_REQUEST]));
+    await connect(createChannel([SIGN_IN_REQUEST]));
 
     failEarlierSignIn();
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failEarlierSignIn));
