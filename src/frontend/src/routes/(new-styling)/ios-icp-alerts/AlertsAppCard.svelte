@@ -18,6 +18,8 @@
 
   const { app, isNameShared, identityLabel, onSwitch }: Props = $props();
 
+  const statusId = $props.id();
+
   const metadataStore = $derived(getAppMetadataStore(app.origin));
   const hostname = $derived(originLabel(appUrl(app.origin)));
   const name = $derived($metadataStore.name ?? hostname);
@@ -63,6 +65,7 @@
       <span class="text-text-tertiary truncate text-sm/[19px]">{hostname}</span>
     {/if}
     <span
+      id={statusId}
       class={[
         "text-sm/[19px]",
         isDuplicate ? "text-text-primary font-medium" : "text-text-tertiary",
@@ -90,6 +93,7 @@
       disabled={isSwitching}
       onchange={() => void handleSwitch()}
       aria-label={switchLabel}
+      aria-describedby={statusId}
     />
   {/if}
 </div>
