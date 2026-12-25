@@ -171,7 +171,8 @@ export const handleNotificationConsentRequest =
  * Asks each identity the user settles on, until the answer of one is released. Resolves
  * with what the canister recorded rather than with what was pressed, which keeps the
  * answer to the app from drifting from the stored state and covers an app that was
- * already allowed.
+ * already allowed. Declining on the notification check still counts where this question
+ * has nothing left to ask.
  */
 const askUntilReleased = async ({
   question,
@@ -278,7 +279,7 @@ const askUntilReleased = async ({
     // browser that delivers.
     const granted =
       resolution.screen === "skip"
-        ? resolution.granted
+        ? resolution.granted && !isDeclined
         : await readGranted({
             identityNumber,
             origin: effectiveOrigin,
