@@ -79,9 +79,11 @@ export interface AppMetadata {
  * client_domain_canister_mismatch` at `<id>.ic0.app`. Asking only the remapped
  * origin would lose the metadata of every app in that position.
  *
- * So the remap is inverted here (via {@link gatewayOriginTwins}) and the twins
- * are used as fallbacks. All three resolve to the same canister, so this
- * widens where the document may be served, never whose document is used.
+ * So for a canister id the remap is inverted here (via {@link gatewayOriginTwins})
+ * and the twins are used as fallbacks. All three resolve to the same canister, so
+ * this widens where the document may be served, never whose document is used. A
+ * name such as `nns.ic0.app` has no twins, because each gateway domain may point
+ * it at a different canister.
  */
 export const appMetadataOrigins = (origin: string): string[] => [
   origin,
@@ -534,8 +536,9 @@ const fetchLogoBlob = async (url: URL): Promise<Blob | undefined> => {
  * then fall back to other sources (e.g. the hostname).
  *
  * When that origin is a canister gateway origin it has already been remapped
- * onto `ic0.app`, and the canister may not be served there; its `icp0.io` and
- * `icp.net` twins are then tried in turn (see {@link appMetadataOrigins}). An
+ * onto `ic0.app`, and the canister may not be served there; for a canister id its
+ * `icp0.io` and `icp.net` twins are then tried in turn (see
+ * {@link appMetadataOrigins}), while a name is asked for only at that origin. An
  * origin that answers `404`, or answers at all with the document, settles the
  * question and no twin is tried, so the ordinary case of an app that publishes
  * nothing still costs a single request.

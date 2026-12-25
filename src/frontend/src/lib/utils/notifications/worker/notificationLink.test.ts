@@ -198,6 +198,17 @@ describe("fetchAlternativeOrigins", () => {
     }
   });
 
+  it("reads the list of a name on a gateway domain where the name is", async () => {
+    const fetchedUrls = serve(documentOfSize(0));
+
+    await expect(
+      fetchAlternativeOrigins("https://nns.ic0.app"),
+    ).resolves.toEqual([suiteFrontend]);
+    expect(fetchedUrls).toEqual([
+      "https://nns.ic0.app/.well-known/ii-alternative-origins",
+    ]);
+  });
+
   it("reads a list of up to 40 KiB, and none past it", async () => {
     serve(documentOfSize(40 * 1024));
     await expect(fetchAlternativeOrigins(APP)).resolves.toEqual([
