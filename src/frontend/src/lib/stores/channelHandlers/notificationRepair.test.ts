@@ -5,8 +5,10 @@ import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import type { BrowserCalls } from "$lib/utils/notifications/repairPath";
 import { authenticationStore } from "$lib/stores/authentication.store";
+import { authorizationStore } from "$lib/stores/authorization.store";
 import { repairNotificationPath } from "./notificationRepair";
 import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { UnregisteredBrowserError } from "$lib/utils/notifications/browserActor";
 import { get } from "svelte/store";
 import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
@@ -428,6 +430,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
   afterEach(() => {
     vi.useRealTimers();
     notificationConsentStore.clear();
+    authorizationStore.setFlow({ type: "regular" });
   });
 
   it("asks only to remove the mute where the app already holds consent", async () => {
@@ -442,5 +445,84 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
     await expect(repaired).resolves.toBe("identity-changed");
+  });
+
+  it('keeps a "Not now" for the app\'s own request, over what was allowed before it', async () => {
+    notificationDeclinesStore.allow(
+      IDENTITY_NUMBER,
+      "https://app.example",
+      IDENTITY_NUMBER,
+    );
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+
+    await expect(repaired).resolves.toBe("asked");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(true);
+    expect(
+      notificationDeclinesStore.takeAllowed(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
+  });
+
+  it('asks nothing while a "Not now" is remembered', async () => {
+    notificationDeclinesStore.decline(IDENTITY_NUMBER, "https://app.example");
+
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    expect(get(notificationConsentStore)).toBeUndefined();
+    await expect(repaired).resolves.toBe("done");
+  });
+
+  it('forgets a "Not now" of another sign-in once notifications are allowed', async () => {
+    notificationDeclinesStore.decline(IDENTITY_NUMBER, "https://app.example");
+    authorizationStore.setFlow({ type: "1-click-sso", domain: "sso.example" });
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "enabled");
+
+    await expect(repaired).resolves.toBe("asked");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    { type: "1-click-openid", issuer: "https://issuer.example" },
+    { type: "1-click-sso", domain: "sso.example" },
+  ] as const)('keeps a "Not now" once in a $type sign-in', async (flow) => {
+    notificationDeclinesStore.forget(IDENTITY_NUMBER, "https://app.example");
+    authorizationStore.setFlow(flow);
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+
+    await expect(repaired).resolves.toBe("asked");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
+    expect(
+      notificationDeclinesStore.takeDeclinedOnce(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(true);
   });
 });

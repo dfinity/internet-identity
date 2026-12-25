@@ -35,7 +35,11 @@ export interface NotificationConsentContext {
 }
 
 const contextInternal = writable<NotificationConsentContext | undefined>();
-const settledInternal = writable<true | undefined>();
+/** How a screen was done: `enabled` where notifications were turned on here, `declined`
+ *  where the user answered "Not now", `unfinished` where they went on to install the Home
+ *  Screen app. */
+export type NotificationConsentOutcome = "enabled" | "declined" | "unfinished";
+const settledInternal = writable<NotificationConsentOutcome | undefined>();
 
 export const notificationConsentStore = {
   /** Clears the previous request first, so a stale settle from it cannot resolve this
@@ -49,11 +53,14 @@ export const notificationConsentStore = {
    *  recorded is read back from the canister rather than reported from here. A screen
    *  that answers after another one has replaced it settles nothing: the answer was
    *  about a question nobody is asking any more. */
-  settle: (context: NotificationConsentContext | undefined): void => {
+  settle: (
+    context: NotificationConsentContext | undefined,
+    outcome: NotificationConsentOutcome,
+  ): void => {
     if (context === undefined || get(contextInternal) !== context) {
       return;
     }
-    settledInternal.set(true);
+    settledInternal.set(outcome);
   },
   clear: (): void => {
     contextInternal.set(undefined);
@@ -62,6 +69,8 @@ export const notificationConsentStore = {
   subscribe: contextInternal.subscribe,
 };
 
-export const notificationConsentSettledStore: Readable<true | undefined> = {
+export const notificationConsentSettledStore: Readable<
+  NotificationConsentOutcome | undefined
+> = {
   subscribe: settledInternal.subscribe,
 };

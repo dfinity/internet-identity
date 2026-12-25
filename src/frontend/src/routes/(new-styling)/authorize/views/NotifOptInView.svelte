@@ -6,6 +6,7 @@
     _SERVICE,
     RemoveUnansweredPwaWebPushSubscriptionsRequest,
   } from "$lib/generated/internet_identity_types";
+  import type { NotificationConsentOutcome } from "$lib/stores/notificationConsent.store";
   import { t } from "$lib/stores/locale.store";
   import { Trans } from "$lib/components/locale";
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
@@ -74,7 +75,7 @@
      *  input. */
     isHeld: boolean;
     /** Continues sign-in: after enabling, allowing, skipping, or handing the user to the install. */
-    onDone: () => void;
+    onDone: (outcome: NotificationConsentOutcome) => void;
   }
 
   const {
@@ -133,13 +134,13 @@
       });
       busy = false;
     }
-    done();
+    done("declined");
   };
 
   /** Hands sign-in back, which is where this screen's funnel ends. */
-  const done = () => {
+  const done = (outcome: NotificationConsentOutcome) => {
     funnel?.close();
-    onDone();
+    onDone(outcome);
   };
 
   // Always opens on the ask, so the unblock guidance is only ever reached by asking
@@ -235,7 +236,7 @@
     try {
       await granting;
       clearFailure();
-      done();
+      done("unfinished");
     } catch (error) {
       variant = "enable";
       reportFailure(error);
@@ -300,7 +301,7 @@
         funnel?.trigger(BrowserNotificationsEvents.Enabled);
       }
       clearFailure();
-      done();
+      done("enabled");
     } catch (error) {
       reportFailure(error);
     } finally {

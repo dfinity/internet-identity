@@ -3,6 +3,7 @@ export const storeLocalStorageKey = {
   Locale: "ii-locale",
   CliAccess: "ii-cli-access",
   AccessLevel: "ii-access-level",
+  NotificationDeclines: "ii-notification-declines",
   McpLocalServerNotice: "ii-mcp-local-server-notice",
 } as const;
 

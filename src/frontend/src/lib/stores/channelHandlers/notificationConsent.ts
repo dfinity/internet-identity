@@ -9,6 +9,7 @@ import {
   authorizationPromptStore,
   authorizationStore,
   authorizedStore,
+  isOneClickStore,
 } from "$lib/stores/authorization.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import {
@@ -20,16 +21,24 @@ import {
   readGranted,
   resolveOptIn,
   type BrowserPushState,
+  type OptInResolution,
 } from "$lib/utils/notifications/notificationState";
+import {
+  turnOnNotifications,
+  turnsOnWithoutPress,
+} from "$lib/utils/notifications/enableNotifications";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
-import { waitForStore } from "$lib/utils/utils";
+import { retryFor, waitForStore } from "$lib/utils/utils";
 import {
   serializeAuthorizationRequest,
   signInWaitingStore,
 } from "$lib/stores/channelHandlers/serialize";
 import { get } from "svelte/store";
+import type { ActorSubclass } from "@icp-sdk/core/agent";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
@@ -175,19 +184,19 @@ const answerConsent = async (
   probedAt: number,
   releaseScreen: () => void,
 ): Promise<TurnOutcome> => {
+  const effectiveOrigin = remapToLegacyDomain(
+    params.icrc95DerivationOrigin ?? channel.origin,
+  );
   try {
     const validation = await validateDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin: params.icrc95DerivationOrigin,
     });
     if (validation.result === "invalid") {
+      notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
       onError("unverified-origin");
       return "answered";
     }
-
-    const effectiveOrigin = remapToLegacyDomain(
-      params.icrc95DerivationOrigin ?? channel.origin,
-    );
 
     const granted = await runConsentCeremony(
       effectiveOrigin,
@@ -199,6 +208,7 @@ const answerConsent = async (
     if (granted === "yielded") {
       return "yielded";
     }
+    notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
 
     await channel.send({
       jsonrpc: "2.0",
@@ -208,6 +218,7 @@ const answerConsent = async (
     return "answered";
   } catch (error) {
     console.error(error);
+    notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
     onError("notification-consent-failed");
     return "answered";
   }
@@ -253,13 +264,15 @@ const runConsentCeremony = async (
 const askUntilSettled = async (
   effectiveOrigin: string,
   isInstalledApp: boolean,
-  browser: Promise<BrowserPushState | undefined>,
+  probedBrowser: Promise<BrowserPushState | undefined>,
   /** Called as soon as this request will put nothing more on screen, which is
    *  before the answer is read back: the redirect is what belongs on screen for
    *  that, not the screen the user came from. */
   releaseScreen: () => void,
 ): Promise<boolean | "yielded"> => {
-  for (;;) {
+  // Read again for every identity after the first: turning notifications on for the one
+  // the user left can have subscribed this browser and registered the others on it.
+  for (let browser = probedBrowser; ; browser = readBrowserPushState()) {
     // Awaited for its ordering and not its value: the user has to have chosen an
     // identity before a screen can ask them about notifying it. A sign-in waiting
     // behind this takes the turn instead: it carries the app's requested session
@@ -275,6 +288,10 @@ const askUntilSettled = async (
       return "yielded";
     }
     const authenticated = await waitForStore(authenticationStore);
+    // A screen that is still up behind this can switch identity while it waits, and
+    // nothing may be answered for the identity the user has left.
+    const isIdentityChanged = () =>
+      get(authenticationStore)?.identity !== authenticated.identity;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -286,18 +303,81 @@ const askUntilSettled = async (
       browser,
       isInstalledApp,
     });
-    // The user can switch while another question is on screen, and what was read is then
-    // not about the identity that is signed in now.
-    if (get(authenticationStore)?.identity !== authenticated.identity) {
+    if (isIdentityChanged()) {
+      // Allowed for this request, which is now answered for another identity.
+      notificationDeclinesStore.takeAllowed(
+        authenticated.identityNumber,
+        effectiveOrigin,
+      );
       continue;
     }
     if (resolution.screen === "skip") {
       releaseScreen();
+      if (resolution.granted) {
+        notificationDeclinesStore.forget(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
       return resolution.granted;
     }
     // Signed in already, but the sign-in that registers this browser has yet to run.
     if (get(signInWaitingStore)) {
       return "yielded";
+    }
+
+    // What the app is told is read back rather than reported from what the user pressed,
+    // and it is both halves: the consent this identity holds, and a browser that delivers.
+    const read = () =>
+      readGranted({
+        identityNumber: authenticated.identityNumber,
+        origin: effectiveOrigin,
+        actor: authenticated.actor,
+        isInstalledApp,
+      });
+
+    const isAllowed = notificationDeclinesStore.takeAllowed(
+      authenticated.identityNumber,
+      effectiveOrigin,
+    );
+    const isDeclined = get(isOneClickStore)
+      ? notificationDeclinesStore.takeDeclinedOnce
+      : notificationDeclinesStore.isDeclined;
+    if (
+      !isAllowed &&
+      isDeclined(authenticated.identityNumber, effectiveOrigin)
+    ) {
+      releaseScreen();
+      const isGranted = await read();
+      if (isIdentityChanged()) {
+        continue;
+      }
+      if (isGranted) {
+        notificationDeclinesStore.forget(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
+      return isGranted;
+    }
+    if (isAllowed) {
+      const isTurnedOn = await turnOnWithoutScreen({
+        identityNumber: authenticated.identityNumber,
+        origin: effectiveOrigin,
+        actor: authenticated.actor,
+        resolution,
+      });
+      if (isIdentityChanged()) {
+        continue;
+      }
+      if (isTurnedOn) {
+        releaseScreen();
+        const isGranted = await readUntilGranted(read);
+        if (isIdentityChanged()) {
+          continue;
+        }
+        return isGranted;
+      }
     }
 
     notificationConsentStore.setContext({
@@ -316,9 +396,7 @@ const askUntilSettled = async (
     // leaves it holding the identity it opened for, so a grant would land on one
     // identity while the answer was read for another. Start it again instead.
     const outcome = await Promise.race([
-      waitForStore(notificationConsentSettledStore).then(
-        () => "settled" as const,
-      ),
+      waitForStore(notificationConsentSettledStore),
       waitForStore(authenticationStore, (current) =>
         current?.identityNumber !== authenticated.identityNumber
           ? ("switched" as const)
@@ -341,13 +419,88 @@ const askUntilSettled = async (
     }
     releaseScreen();
 
-    // What the app is told is read back rather than reported from the screen, and it
-    // is both halves: the consent this identity holds, and a browser that delivers.
-    return readGranted({
-      identityNumber: authenticated.identityNumber,
-      origin: effectiveOrigin,
-      actor: authenticated.actor,
-      isInstalledApp,
-    });
+    if (outcome === "declined") {
+      if (!get(isOneClickStore)) {
+        notificationDeclinesStore.decline(
+          authenticated.identityNumber,
+          effectiveOrigin,
+        );
+      }
+    } else {
+      notificationDeclinesStore.forget(
+        authenticated.identityNumber,
+        effectiveOrigin,
+      );
+    }
+    const isGranted =
+      outcome === "enabled" ? await readUntilGranted(read) : await read();
+    if (isIdentityChanged()) {
+      continue;
+    }
+    return isGranted;
   }
 };
+
+/**
+ * Does what pressing Allow on the screen does, for an app the user allowed on the Continue
+ * screen. Answers whether notifications are on now.
+ *
+ * Where it answers no the screen opens after all, with Allow in front of the user: an
+ * install and the browser's own prompt each need a press of their own, and a failure is
+ * reported by the press that repeats it.
+ */
+const turnOnWithoutScreen = async ({
+  identityNumber,
+  origin,
+  actor,
+  resolution,
+}: {
+  identityNumber: bigint;
+  origin: string;
+  actor: ActorSubclass<_SERVICE>;
+  resolution: Extract<OptInResolution, { screen: "enable" }>;
+}): Promise<boolean> => {
+  if (resolution.installFirst || !turnsOnWithoutPress(resolution.state)) {
+    return false;
+  }
+  try {
+    const { status } = await turnOnNotifications({
+      identityNumber,
+      origin,
+      actor,
+      device: resolution.state,
+      consented: resolution.consented,
+    });
+    return status === "enabled";
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+};
+
+/** How often {@link readUntilGranted} reads: over about six seconds, while the user waits
+ *  on the redirect. */
+const GRANTED_READ_ATTEMPTS = 4;
+
+/** `read` for notifications that were just turned on, repeated while it answers no: the
+ *  query can reach a replica that has yet to apply what turned them on. */
+const readUntilGranted = async (
+  read: () => Promise<boolean>,
+): Promise<boolean> => {
+  let isGranted = false;
+  const readOnce = async () => {
+    isGranted = await read();
+    if (!isGranted) {
+      throw new NotGrantedYetError();
+    }
+  };
+  await retryFor(GRANTED_READ_ATTEMPTS, readOnce).catch((error: unknown) => {
+    if (!(error instanceof NotGrantedYetError)) {
+      throw error;
+    }
+  });
+  return isGranted;
+};
+
+/** Thrown inside {@link readUntilGranted} to have the read repeated. */
+class NotGrantedYetError extends Error {}
