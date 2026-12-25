@@ -391,10 +391,12 @@ const askIdentity = async ({
 
   // What the app is told is read back rather than reported from what the user pressed,
   // and it is both halves: the consent this identity holds, and a browser that delivers.
-  const read = () =>
+  const readGrantedState = () =>
     readGranted({ identityNumber, origin, actor, isInstalledApp });
   const granted = await Promise.race([
-    outcome === "enabled" ? readUntilGranted(read, signal) : read(),
+    outcome === "enabled"
+      ? readUntilGranted(readGrantedState, signal)
+      : readGrantedState(),
     waitForSwitch(signal),
   ]);
   if (granted === true && earlierOutcome === "declined") {
@@ -518,16 +520,16 @@ const turnOnWithoutScreen = async ({
  *  on the redirect. */
 const GRANTED_READ_ATTEMPTS = 4;
 
-/** `read` for notifications that were just turned on, repeated while it answers no: the
- *  query can reach a replica that has yet to apply what turned them on. Rejects once
- *  `signal` is aborted. */
+/** `readGrantedState` for notifications that were just turned on, repeated while it
+ *  answers no: the query can reach a replica that has yet to apply what turned them on.
+ *  Rejects once `signal` is aborted. */
 const readUntilGranted = async (
-  read: () => Promise<boolean>,
+  readGrantedState: () => Promise<boolean>,
   signal: AbortSignal,
 ): Promise<boolean> => {
   let isGranted = false;
   const readOnce = async () => {
-    isGranted = await read();
+    isGranted = await readGrantedState();
     if (!isGranted) {
       throw new NotGrantedYetError();
     }

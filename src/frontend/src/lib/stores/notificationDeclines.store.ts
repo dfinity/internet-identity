@@ -40,15 +40,16 @@ const declinesStore = writableStored<NotificationDeclines>({
 /** The apps allowed on the Continue screen whose request has yet to be answered. */
 const allowedApps = new Set<string>();
 
-/** The apps declined in a 1-click sign-in before their own request, as {@link allowedAppKey}s. */
+/** The apps declined in a 1-click sign-in before their own request. */
 const appsDeclinedOnce = new Set<string>();
 
-/** Starts every {@link allowedAppKey} of `identityNumber`, and of no other identity. */
-const allowedAppKeyPrefix = (identityNumber: bigint): string =>
+/** Starts every {@link pendingAnswerKey} of `identityNumber`, and of no other identity. */
+const pendingAnswerKeyPrefix = (identityNumber: bigint): string =>
   `${identityNumber} `;
 
-const allowedAppKey = (identityNumber: bigint, origin: string): string =>
-  `${allowedAppKeyPrefix(identityNumber)}${origin}`;
+/** What {@link allowedApps} and {@link appsDeclinedOnce} hold an app at `origin` as. */
+const pendingAnswerKey = (identityNumber: bigint, origin: string): string =>
+  `${pendingAnswerKeyPrefix(identityNumber)}${origin}`;
 
 /** The identities removed from this browser since the page opened. */
 const removedIdentities = new Set<bigint>();
@@ -134,7 +135,7 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   isDeclined: (identityNumber, origin) =>
     isDeclinedIn(get(declinesStore), identityNumber, origin),
   decline: (identityNumber, origin) => {
-    allowedApps.delete(allowedAppKey(identityNumber, origin));
+    allowedApps.delete(pendingAnswerKey(identityNumber, origin));
     if (isRemoved(identityNumber)) {
       return;
     }
@@ -150,10 +151,10 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
     });
   },
   declineOnce: (identityNumber, origin) => {
-    appsDeclinedOnce.add(allowedAppKey(identityNumber, origin));
+    appsDeclinedOnce.add(pendingAnswerKey(identityNumber, origin));
   },
   takeDeclinedOnce: (identityNumber, origin) =>
-    appsDeclinedOnce.delete(allowedAppKey(identityNumber, origin)),
+    appsDeclinedOnce.delete(pendingAnswerKey(identityNumber, origin)),
   forget: forgetDecline,
   forgetIdentity: (identityNumber) => {
     removedIdentities.add(identityNumber);
@@ -161,7 +162,7 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       const { [identityNumber.toString()]: _, ...otherIdentities } = declines;
       return otherIdentities;
     });
-    const keyPrefix = allowedAppKeyPrefix(identityNumber);
+    const keyPrefix = pendingAnswerKeyPrefix(identityNumber);
     for (const pendingApps of [allowedApps, appsDeclinedOnce]) {
       for (const appKey of pendingApps) {
         if (appKey.startsWith(keyPrefix)) {
@@ -175,10 +176,10 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       return;
     }
     forgetDecline(identityNumber, origin);
-    allowedApps.add(allowedAppKey(identityNumber, origin));
+    allowedApps.add(pendingAnswerKey(identityNumber, origin));
   },
   takeAllowed: (identityNumber, origin) =>
-    allowedApps.delete(allowedAppKey(identityNumber, origin)),
+    allowedApps.delete(pendingAnswerKey(identityNumber, origin)),
   forgetPendingAnswers: (origin) => {
     for (const pendingApps of [allowedApps, appsDeclinedOnce]) {
       for (const appKey of pendingApps) {
