@@ -1,7 +1,10 @@
 import { expect } from "@playwright/test";
 import { IDL } from "@icp-sdk/core/candid";
 import { test } from "../../fixtures";
-import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
+import {
+  ALTERNATE_OPENID_PORT,
+  DEFAULT_OPENID_PORT,
+} from "../../fixtures/openid";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
 import { addVirtualAuthenticator, fromBase64, II_URL } from "../../utils";
 
@@ -220,4 +223,150 @@ test.describe("Authorize over the redirect transport", () => {
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
     });
   });
+});
+
+test.describe("Silent requests for details over the redirect transport", () => {
+  test("are refused without showing anything", async ({ redirectApp }) => {
+    await redirectApp.open([redirectApp.detailsRequest(["email"])], {
+      prompt: "none",
+    });
+
+    expect(await redirectApp.responses()).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: "details",
+        error: { code: 3002, message: "Interaction required" },
+      },
+    ]);
+  });
+
+  test("are answered after a 1-click sign-in for the details it shares by itself", async ({
+    redirectApp,
+    page,
+    openIdUsers,
+    signInWithOpenId,
+  }) => {
+    const { issuer, id, claims } = openIdUsers[0];
+    const emailKey = `openid:${issuer.url}:email`;
+    await redirectApp.open(
+      [redirectApp.signInRequest(), redirectApp.detailsRequest([emailKey])],
+      { prompt: "none", openid: issuer.url },
+    );
+    await signInWithOpenId(page, id);
+
+    const [signInResponse, detailsResponse] = await redirectApp.responses();
+    expect(signInResponse).toMatchObject({
+      id: "sign-in",
+      result: { signerDelegation: expect.any(Array) },
+    });
+    expect(detailsResponse).toMatchObject({
+      id: "details",
+      result: { data: expect.any(String) },
+    });
+    expect(decodeIcrc3TextEntries(detailsResponse.result.data)).toMatchObject({
+      [emailKey]: claims.email,
+    });
+  });
+
+  test("are answered after a 1-click sign-in for a request without details", async ({
+    redirectApp,
+    page,
+    openIdUsers,
+    signInWithOpenId,
+  }) => {
+    const { issuer, id } = openIdUsers[0];
+    await redirectApp.open(
+      [redirectApp.signInRequest(), redirectApp.detailsRequest([])],
+      {
+        prompt: "none",
+        openid: issuer.url,
+      },
+    );
+    await signInWithOpenId(page, id);
+
+    const [signInResponse, detailsResponse] = await redirectApp.responses();
+    expect(signInResponse).toMatchObject({
+      id: "sign-in",
+      result: { signerDelegation: expect.any(Array) },
+    });
+    expect(detailsResponse).toMatchObject({
+      id: "details",
+      result: { data: expect.any(String) },
+    });
+    expect(
+      Object.keys(decodeIcrc3TextEntries(detailsResponse.result.data)).filter(
+        (key) => !key.startsWith("implicit:"),
+      ),
+    ).toEqual([]);
+  });
+
+  test("are answered after a 1-click sign-in with what was shared before", async ({
+    redirectApp,
+    page,
+    openIdUsers,
+    signInWithOpenId,
+    attributeConsentView,
+  }) => {
+    const { issuer, id, claims } = openIdUsers[0];
+    await redirectApp.open(
+      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
+      { openid: issuer.url },
+    );
+    await signInWithOpenId(page, id);
+    await attributeConsentView(page).accept();
+    await redirectApp.responses();
+    await page.context().clearCookies();
+
+    await redirectApp.open(
+      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
+      { prompt: "none", openid: issuer.url },
+    );
+    await signInWithOpenId(page, id);
+
+    const [signInResponse, detailsResponse] = await redirectApp.responses();
+    expect(signInResponse).toMatchObject({
+      id: "sign-in",
+      result: { signerDelegation: expect.any(Array) },
+    });
+    expect(detailsResponse).toMatchObject({
+      id: "details",
+      result: { data: expect.any(String) },
+    });
+    expect(decodeIcrc3TextEntries(detailsResponse.result.data)).toMatchObject({
+      name: claims.name,
+    });
+  });
+
+  for (const { name, keys } of [
+    {
+      name: "details it would ask about",
+      keys: [`openid:http://localhost:${DEFAULT_OPENID_PORT}:email`, "name"],
+    },
+    {
+      name: "details the identity does not have",
+      keys: [`openid:http://localhost:${ALTERNATE_OPENID_PORT}:email`],
+    },
+    { name: "details that do not exist", keys: ["favorite_color"] },
+  ]) {
+    test(`are refused after a 1-click sign-in for ${name}`, async ({
+      redirectApp,
+      page,
+      openIdUsers,
+      signInWithOpenId,
+    }) => {
+      const { issuer, id } = openIdUsers[0];
+      await redirectApp.open(
+        [redirectApp.signInRequest(), redirectApp.detailsRequest(keys)],
+        { prompt: "none", openid: issuer.url },
+      );
+      await signInWithOpenId(page, id);
+
+      const [, detailsResponse] = await redirectApp.responses();
+      expect(detailsResponse).toEqual({
+        jsonrpc: "2.0",
+        id: "details",
+        error: { code: 3002, message: "Interaction required" },
+      });
+    });
+  }
 });
