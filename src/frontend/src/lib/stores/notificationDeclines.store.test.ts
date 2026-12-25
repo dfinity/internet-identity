@@ -133,9 +133,9 @@ describe("notificationDeclinesStore", () => {
   });
 
   it("takes back what every identity allowed for an app whose request is answered", () => {
-    allow(IDENTITY, APP);
-    allow(OTHER_IDENTITY, APP);
-    allow(IDENTITY, OTHER_APP);
+    allow(IDENTITY, APP, IDENTITY);
+    allow(OTHER_IDENTITY, APP, OTHER_IDENTITY);
+    allow(IDENTITY, OTHER_APP, IDENTITY);
 
     forgetPendingAnswers(APP);
 
@@ -160,9 +160,9 @@ describe("notificationDeclinesStore", () => {
   });
 
   it("takes back every app an identity was allowed on the Continue screen once it is forgotten", () => {
-    allow(IDENTITY, APP);
-    allow(IDENTITY, OTHER_APP);
-    allow(LONGER_IDENTITY, APP);
+    allow(IDENTITY, APP, IDENTITY);
+    allow(IDENTITY, OTHER_APP, IDENTITY);
+    allow(LONGER_IDENTITY, APP, LONGER_IDENTITY);
 
     forgetIdentity(IDENTITY);
 
@@ -172,7 +172,7 @@ describe("notificationDeclinesStore", () => {
   });
 
   it("takes back what was allowed on the Continue screen on a later decline", () => {
-    allow(IDENTITY, APP);
+    allow(IDENTITY, APP, IDENTITY);
 
     decline(IDENTITY, APP);
 
@@ -180,10 +180,30 @@ describe("notificationDeclinesStore", () => {
     expect(isDeclined(IDENTITY, APP)).toBe(true);
   });
 
+  it("allows nothing where another identity signed in than the one it was ticked for", () => {
+    decline(IDENTITY, APP);
+
+    allow(IDENTITY, APP, OTHER_IDENTITY);
+
+    expect(takeAllowed(IDENTITY, APP)).toBe(false);
+    expect(takeAllowed(OTHER_IDENTITY, APP)).toBe(false);
+    expect(isDeclined(IDENTITY, APP)).toBe(true);
+  });
+
+  it("allows the app it was ticked for where that identity signed in", () => {
+    decline(IDENTITY, APP);
+
+    allow(IDENTITY, APP, IDENTITY);
+
+    expect(takeAllowed(IDENTITY, OTHER_APP)).toBe(false);
+    expect(takeAllowed(IDENTITY, APP)).toBe(true);
+    expect(isDeclined(IDENTITY, APP)).toBe(false);
+  });
+
   it("answers one request for an app allowed on the Continue screen", () => {
     decline(IDENTITY, APP);
 
-    allow(IDENTITY, APP);
+    allow(IDENTITY, APP, IDENTITY);
 
     expect(isDeclined(IDENTITY, APP)).toBe(false);
     expect(takeAllowed(OTHER_IDENTITY, APP)).toBe(false);

@@ -448,7 +448,11 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
   });
 
   it('keeps a "Not now" for the app\'s own request, over what was allowed before it', async () => {
-    notificationDeclinesStore.allow(IDENTITY_NUMBER, "https://app.example");
+    notificationDeclinesStore.allow(
+      IDENTITY_NUMBER,
+      "https://app.example",
+      IDENTITY_NUMBER,
+    );
     const repaired = repairDisabled(true);
     await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
 

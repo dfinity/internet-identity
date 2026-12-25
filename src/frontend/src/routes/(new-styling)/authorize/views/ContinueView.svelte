@@ -393,14 +393,11 @@
         effectiveOrigin,
         { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
       );
-      if (
-        notificationsAllowedFor !== undefined &&
-        notificationsAllowedFor.identityNumber ===
-          $authenticationStore?.identityNumber
-      ) {
+      if (notificationsAllowedFor !== undefined) {
         notificationDeclinesStore.allow(
           notificationsAllowedFor.identityNumber,
           notificationsAllowedFor.origin,
+          $authenticationStore?.identityNumber,
         );
       }
       onAuthorize(
