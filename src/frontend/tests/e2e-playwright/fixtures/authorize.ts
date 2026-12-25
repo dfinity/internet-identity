@@ -38,7 +38,7 @@ export type AuthorizeConfig = {
     }
 );
 
-class AuthorizePage {
+export class AuthorizePage {
   readonly #page: Page;
 
   constructor(page: Page) {
@@ -47,6 +47,20 @@ class AuthorizePage {
 
   get page(): Page {
     return this.#page;
+  }
+
+  /** On the Continue screen, shows all options and unticks "Share same details as
+   *  before", so an attribute request at this sign-in asks for consent. */
+  async uncheckShareAsBefore(): Promise<void> {
+    await this.#page
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    const checkbox = this.#page.getByRole("checkbox", {
+      name: "Share same details as before",
+    });
+    await expect(checkbox).toBeChecked();
+    await checkbox.uncheck();
+    await expect(checkbox).not.toBeChecked();
   }
 }
 

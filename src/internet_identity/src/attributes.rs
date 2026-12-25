@@ -1,3 +1,4 @@
+use crate::attribute_decisions::{EarlierChoiceError, ResolvedAttributeSpecs};
 use crate::{
     attribute_decisions, delegation,
     openid::{OpenIdCredential, OpenIdCredentialKey},
@@ -374,11 +375,7 @@ fn collect_shared_values(
 ) -> BTreeMap<String, String> {
     let mut shared_values = BTreeMap::new();
     for spec in attribute_specs {
-        let requested_key = if spec.omit_scope {
-            spec.key.attribute_name.to_string()
-        } else {
-            spec.key.to_string()
-        };
+        let requested_key = attribute_decisions::derive_requested_key(spec).to_string();
         if let Some(Icrc3Value::Text(value)) = certified_pairs.get(&requested_key) {
             shared_values.insert(requested_key, value.clone());
         }
@@ -442,6 +439,14 @@ impl Anchor {
     /// Resolves attribute specs against stored credentials, builds the Candid-encoded
     /// ICRC-3 message, signs it, and returns the message blob.
     ///
+    /// A spec without a value first takes the value `account` agreed to at `origin` for the
+    /// key as the app asked for it (see `attribute_decisions::resolve_earlier_choices`). It
+    /// is left out where `account` declined it, and where the identity holds no value for it
+    /// that this sign-in can certify, unless it is an unscoped `email` or `verified_email`.
+    /// Any such spec that can't be answered that way fails the whole call with
+    /// `ConsentRequired`. Apple private relay addresses count as values for such a spec only
+    /// where `include_private_relay_emails` is set.
+    ///
     /// For each `ValidatedAttributeSpec`:
     /// - Looks up the stored value from the matching OpenID credential.
     /// - If `spec.value` is `Some`, validates it matches the stored value.
@@ -451,9 +456,10 @@ impl Anchor {
     /// Certifies the attributes for sharing with the app at `origin`, so before signing it
     /// remembers for `account` there the certified values as shared and
     /// `declined_attributes`, keys the app asked for that the user did not share, as
-    /// declined, at `issued_at_timestamp_ns`. A declined key with a scope the identity holds
-    /// no linked account for is a `ValidationError`; failing to remember is an
-    /// `InternalCanisterError`, and nothing is signed then.
+    /// declined, at `issued_at_timestamp_ns`, which also renews the earlier choices used. A
+    /// declined key with a scope the identity holds no linked account for is a
+    /// `ValidationError`; failing to remember is an `InternalCanisterError`, and nothing is
+    /// signed then.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_icrc3_attributes(
         &self,
@@ -476,6 +482,7 @@ impl Anchor {
         // stop being valid, from the domain's `session_max_age_seconds`.
         sso_session_expiry_ns: Option<u64>,
         declined_attributes: Vec<AttributeKey>,
+        include_private_relay_emails: bool,
     ) -> Result<Vec<u8>, PrepareIcrc3AttributeError> {
         let problems = attribute_decisions::check_declined_attributes(
             &self.openid_credentials,
@@ -484,6 +491,21 @@ impl Anchor {
         if !problems.is_empty() {
             return Err(PrepareIcrc3AttributeError::ValidationError { problems });
         }
+
+        let ResolvedAttributeSpecs {
+            attribute_specs,
+            declined_attributes: earlier_declined_attributes,
+        } = attribute_decisions::resolve_earlier_choices(
+            self,
+            &origin,
+            &account,
+            attribute_specs,
+            sso_session_domain.as_deref(),
+            include_private_relay_emails,
+            issued_at_timestamp_ns,
+        )
+        .map_err(|_: EarlierChoiceError| PrepareIcrc3AttributeError::ConsentRequired)?;
+        let declined_attributes = [declined_attributes, earlier_declined_attributes].concat();
 
         let mut certified_pairs: BTreeMap<String, Icrc3Value> = BTreeMap::new();
         let mut problems = Vec::new();
@@ -2308,6 +2330,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2338,7 +2361,7 @@ mod tests {
                         }),
                         attribute_name: AttributeName::Email,
                     },
-                    value: None,
+                    value: Some(b"alice@example.com".to_vec()),
                     omit_scope: false,
                 }],
                 vec![0u8; 32],
@@ -2349,6 +2372,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2389,6 +2413,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2412,8 +2437,8 @@ mod tests {
             // Two specs that both resolve to certified key "email" due to omit_scope=true
             let result = anchor.prepare_icrc3_attributes(
                 vec![
-                    google_spec(AttributeName::Email, None, true),
-                    google_spec(AttributeName::Email, None, true),
+                    google_spec(AttributeName::Email, Some(b"user@example.com"), true),
+                    google_spec(AttributeName::Email, Some(b"user@example.com"), true),
                 ],
                 vec![0u8; 32],
                 "https://dapp.com".to_string(),
@@ -2423,6 +2448,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
 
             match result {
@@ -2870,7 +2896,7 @@ mod tests {
                     scope: sso_scope(),
                     attribute_name: AttributeName::VerifiedEmail,
                 },
-                value: None,
+                value: Some(b"alice@example.com".to_vec()),
                 omit_scope: false,
             };
             let res = anchor.prepare_icrc3_attributes(
@@ -2884,6 +2910,7 @@ mod tests {
                 Some(SSO_DOMAIN.to_string()),
                 None,
                 Vec::new(),
+                false,
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -2923,7 +2950,7 @@ mod tests {
                     scope: openid_sso_issuer_scope(),
                     attribute_name: AttributeName::Email,
                 },
-                value: None,
+                value: Some(b"alice@example.com".to_vec()),
                 omit_scope: false,
             };
             let res = anchor.prepare_icrc3_attributes(
@@ -2936,6 +2963,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3204,6 +3232,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3244,6 +3273,7 @@ mod tests {
                 None,
                 None,
                 Vec::new(),
+                false,
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3252,42 +3282,6 @@ mod tests {
                             .iter()
                             .any(|p| p.contains("only scoped attributes")),
                         "expected scope-required rejection in {problems:?}"
-                    );
-                }
-                other => panic!("expected AttributeMismatch, got {other:?}"),
-            }
-        }
-
-        #[test]
-        fn prepare_icrc3_rejects_unscoped_email_without_value() {
-            let anchor = anchor_with_verified(&["alice@example.com"]);
-            let account = Account::new(ANCHOR_NUMBER, "https://dapp.com".to_string(), None, None);
-
-            let spec = ValidatedAttributeSpec {
-                key: AttributeKey {
-                    scope: None,
-                    attribute_name: AttributeName::Email,
-                },
-                value: None,
-                omit_scope: true,
-            };
-
-            let result = anchor.prepare_icrc3_attributes(
-                vec![spec],
-                vec![0u8; 32],
-                "https://dapp.com".to_string(),
-                None,
-                1_000_000_000,
-                account,
-                None,
-                None,
-                Vec::new(),
-            );
-            match result {
-                Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
-                    assert!(
-                        problems.iter().any(|p| p.contains("requires a value")),
-                        "expected value-required rejection in {problems:?}"
                     );
                 }
                 other => panic!("expected AttributeMismatch, got {other:?}"),
@@ -3327,6 +3321,7 @@ mod tests {
                     None,
                     None,
                     Vec::new(),
+                    false,
                 )
             }));
             // Reaching the panic (signature store) means the matcher

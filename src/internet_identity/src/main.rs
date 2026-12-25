@@ -3868,6 +3868,7 @@ mod attribute_sharing {
             attributes,
             nonce,
             declined_attributes,
+            include_private_relay_emails,
         } = request.try_into()?;
 
         // SSO session iff a certified bundle for this origin is attached; gates `sso:<domain>` attributes.
@@ -3903,6 +3904,7 @@ mod attribute_sharing {
             sso_session_domain,
             sso_session_expiry_ns,
             declined_attributes,
+            include_private_relay_emails,
         )?;
 
         Ok(PrepareIcrc3AttributeResponse { message })

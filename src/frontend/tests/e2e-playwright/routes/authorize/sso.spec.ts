@@ -1,6 +1,7 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { IDL } from "@icp-sdk/core/candid";
 import { test } from "../../fixtures";
+import { AuthorizePage } from "../../fixtures/authorize";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
 import { skipEmailButton } from "../../fixtures/authorizeScreens";
 import { attributesRequest, signInRequest } from "../../fixtures/scriptedApp";
@@ -969,6 +970,10 @@ test.describe("Continue as a last-used SSO identity", () => {
     const secondAuthPromise = page.context().waitForEvent("page");
     await page.getByRole("button", { name: "Sign In" }).click();
     const secondAuth = await secondAuthPromise;
+
+    // The first authorize recorded a choice for both keys, so without unticking
+    // "Share same details as before" the app would get them without the consent screen.
+    await new AuthorizePage(secondAuth).uncheckShareAsBefore();
 
     // Continue re-runs the SSO ceremony; the first sign-in's IdP session is
     // reused (`mediation: "optional"`), so the popup auto-completes without a

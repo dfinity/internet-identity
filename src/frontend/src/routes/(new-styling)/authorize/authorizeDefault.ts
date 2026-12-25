@@ -4,6 +4,7 @@ import { authenticationStore } from "$lib/stores/authentication.store";
 import {
   authorizationContextStore,
   authorizationStore,
+  authorizedStore,
 } from "$lib/stores/authorization.store";
 import { throwCanisterError } from "$lib/utils/utils";
 
@@ -23,7 +24,13 @@ export const authorizeDefault = async (): Promise<void> => {
     if (isStale()) {
       return;
     }
-    authorizationStore.authorize(Promise.resolve(accountNumber), "full-access");
+    authorizationStore.authorize(
+      Promise.resolve(accountNumber),
+      "full-access",
+      undefined,
+      // Who asked to be asked at this sign-in is still asked after a switch.
+      get(authorizedStore)?.shouldShareAsBefore,
+    );
   } catch (error) {
     if (isStale()) {
       return;

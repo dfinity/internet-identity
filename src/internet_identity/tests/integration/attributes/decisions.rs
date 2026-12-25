@@ -1,7 +1,7 @@
 //! Tests that II remembers what the user shared and declined per account at an app, and
 //! reports it as `AttributeMetadata` when listing attributes.
 
-use super::{setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid};
+use super::{setup_icrc3_test_env, setup_icrc3_test_env_with_fake_openid, GOOGLE_EMAIL_VALUE};
 use crate::email_recovery::TEST_DOMAIN;
 use crate::verified_emails::run_verified_doh_flow;
 use candid::Principal;
@@ -61,11 +61,12 @@ fn share_email(
         account_number,
         attributes: vec![AttributeSpec {
             key: GOOGLE_EMAIL.to_string(),
-            value: None,
+            value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
             omit_scope: true,
         }],
         nonce: vec![0u8; 32],
         declined_attributes: Some(declined_attributes.into_iter().map(String::from).collect()),
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(env, canister_id, sender, request)
         .expect("prepare_icrc3_attributes call failed")
@@ -405,6 +406,7 @@ fn should_keep_scoped_and_unscoped_choices_apart() {
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(&env, canister_id, principal, request)
         .expect("prepare_icrc3_attributes call failed")
@@ -471,6 +473,7 @@ fn should_report_no_choice_for_other_values_once_the_shared_one_is_removed() {
         }],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
     api::prepare_icrc3_attributes(&env, canister_id, principal, request)
         .expect("prepare_icrc3_attributes call failed")

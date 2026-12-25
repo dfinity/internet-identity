@@ -23,7 +23,12 @@ import {
 } from "$lib/stores/authorization.store";
 import { getMetadataString } from "$lib/utils/openID";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
-import { retryFor, throwCanisterError, waitForStore } from "$lib/utils/utils";
+import {
+  isCanisterError,
+  retryFor,
+  throwCanisterError,
+  waitForStore,
+} from "$lib/utils/utils";
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import {
@@ -33,7 +38,10 @@ import {
   attributeConsentStore,
 } from "$lib/stores/attributeConsent.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
-import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import type {
+  ListAvailableAttributesResponse,
+  PrepareIcrc3AttributeError,
+} from "$lib/generated/internet_identity_types";
 
 /** Extract the attribute name from a fully scoped key.
  *  e.g., "openid:https://accounts.google.com:email" → "email" */
@@ -47,6 +55,55 @@ export const extractAttributeName = (key: string): string => {
 export const extractScope = (key: string): string | undefined => {
   const lastColon = key.lastIndexOf(":");
   return lastColon >= 0 ? key.slice(0, lastColon) : undefined;
+};
+
+/** The attribute names the canister knows, mirroring `AttributeName` in
+ *  `src/internet_identity_interface/src/internet_identity/types/attributes.rs`. */
+const KNOWN_ATTRIBUTE_NAMES = ["email", "name", "verified_email"];
+
+/** What an OpenID issuer in a scope starts with, mirroring
+ *  `validate_openid_credential_issuer_identifier` in the same file. */
+const OPENID_ISSUER_PREFIXES = ["https://", "http://localhost:"];
+
+/** Longest OpenID issuer in a scope, mirroring `OPENID_ISSUER_MAX_BYTES` in the same
+ *  file. */
+const MAX_OPENID_ISSUER_BYTES = 1024;
+
+/** Longest SSO domain in a scope, mirroring `SSO_DOMAIN_MAX_BYTES` in the same file. */
+const MAX_SSO_DOMAIN_BYTES = 253;
+
+const byteLengthOf = (text: string): number =>
+  new TextEncoder().encode(text).length;
+
+const isValidOpenIdIssuer = (issuer: string): boolean =>
+  OPENID_ISSUER_PREFIXES.some((prefix) => issuer.startsWith(prefix)) &&
+  !/[?#]/.test(issuer) &&
+  byteLengthOf(issuer) <= MAX_OPENID_ISSUER_BYTES;
+
+const isValidSsoDomain = (domain: string): boolean =>
+  domain.length > 0 &&
+  !/\p{White_Space}/u.test(domain) &&
+  byteLengthOf(domain) <= MAX_SSO_DOMAIN_BYTES;
+
+/** Whether the canister accepts `scope`, mirroring `AttributeScope` in the same file. */
+const isKnownScope = (scope: string): boolean => {
+  if (scope.startsWith("openid:")) {
+    return isValidOpenIdIssuer(scope.slice("openid:".length));
+  }
+  if (scope.startsWith("sso:")) {
+    return isValidSsoDomain(scope.slice("sso:".length));
+  }
+  return false;
+};
+
+/** Whether the canister accepts the name and the scope of `key`. It refuses a whole
+ *  request over one key it does not accept. */
+export const isKnownAttributeKey = (key: string): boolean => {
+  const scope = extractScope(key);
+  return (
+    KNOWN_ATTRIBUTE_NAMES.includes(extractAttributeName(key)) &&
+    (scope === undefined || isKnownScope(scope))
+  );
 };
 
 /** Serialize ICRC-3 consent requests so the user only ever sees one
@@ -397,13 +454,13 @@ const isSuperseded = ({
 
 /**
  * Resolve everything the consent handler needs before it can either show
- * the consent UI or certify an empty set: validate the derivation origin, ask
- * the canister for available attributes, and shape the groups for the UI.
+ * the consent UI or certify an empty set: ask the canister for available
+ * attributes, and shape the groups for the UI.
  * Errors are swallowed and reported via `onError` — returning `null` tells the
  * caller to give up without throwing (Svelte's `{#await}` doesn't render
  * rejected promises). Returns `"restart"`, and reports nothing, when the user
  * switched identity meanwhile: what was read, or failed to be, is then about
- * the earlier one.
+ * the earlier one. `derivationOrigin` has to be validated already.
  */
 const resolveConsentPipeline = async (params: {
   channel: Channel;
@@ -422,15 +479,6 @@ const resolveConsentPipeline = async (params: {
   const { authenticated, authorized } = authorizedIdentity;
   const { accountNumberPromise } = authorized;
   try {
-    const validationResult = await validateDerivationOrigin({
-      requestOrigin: channel.origin,
-      derivationOrigin,
-    });
-    if (validationResult.result === "invalid") {
-      onError("unverified-origin");
-      return null;
-    }
-
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
 
@@ -501,11 +549,40 @@ const resolveConsentPipeline = async (params: {
 };
 
 /**
+ * Fetch the signature of a `message` that `prepare_icrc3_attributes` returned
+ * and resolve both, base64-encoded, as the result of the relying party's
+ * request. The signature is retried because certification lags the prepare
+ * call by a few heartbeats.
+ */
+const certifyMessage = async (params: {
+  authenticated: { identityNumber: bigint; actor: Authenticated["actor"] };
+  accountNumber: bigint | undefined;
+  origin: string;
+  message: Uint8Array | number[];
+}): Promise<{ data: string; signature: string }> => {
+  const { authenticated, accountNumber, origin, message } = params;
+  const { signature } = await retryFor(8, () =>
+    authenticated.actor
+      .get_icrc3_attributes({
+        origin,
+        account_number: accountNumber !== undefined ? [accountNumber] : [],
+        identity_number: authenticated.identityNumber,
+        message,
+      })
+      .then(throwCanisterError),
+  );
+
+  return {
+    data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
+    signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
+  };
+};
+
+/**
  * Drive the canister's two-phase ICRC-3 certification and hand the result
  * back to the relying party: `prepare_icrc3_attributes` returns a message
- * to certify, `get_icrc3_attributes` returns the signature once the
- * message has been certified (retried because certification lags the
- * prepare call by a few heartbeats). Shared by both ICRC-3 handlers.
+ * to certify, {@link certifyMessage} its signature. Shared by both
+ * ICRC-3 handlers.
  */
 const certifyAndSend = async (params: {
   channel: Channel;
@@ -547,31 +624,129 @@ const certifyAndSend = async (params: {
         nonce: z.util.base64ToUint8Array(nonce),
         declined_attributes:
           declinedAttributes !== undefined ? [declinedAttributes] : [],
+        include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
       })
       .then(throwCanisterError);
 
-    const { signature } = await retryFor(8, () =>
-      authenticated.actor
-        .get_icrc3_attributes({
-          origin,
-          account_number: accountNumber !== undefined ? [accountNumber] : [],
-          identity_number: authenticated.identityNumber,
-          message,
-        })
-        .then(throwCanisterError),
-    );
-
-    await channel.send({
-      jsonrpc: "2.0",
-      id: requestId,
-      result: {
-        data: z.util.uint8ArrayToBase64(new Uint8Array(message)),
-        signature: z.util.uint8ArrayToBase64(new Uint8Array(signature)),
-      },
+    const result = await certifyMessage({
+      authenticated,
+      accountNumber,
+      origin,
+      message,
     });
+    await channel.send({ jsonrpc: "2.0", id: requestId, result });
   } catch (error) {
     console.error(error);
     onError("attributes-failed");
+  }
+};
+
+/** Whether `error`, from `prepare_icrc3_attributes`, means the user has to be asked. */
+const needsConsent = (error: unknown): boolean => {
+  if (!isCanisterError<PrepareIcrc3AttributeError>(error)) {
+    return false;
+  }
+  switch (error.type) {
+    case "ConsentRequired":
+    case "ValidationError":
+    case "AttributeMismatch":
+      return true;
+    case "AuthorizationError":
+    case "GetAccountError":
+    case "InternalCanisterError":
+      return false;
+  }
+};
+
+/**
+ * Answer the request with what the account `authorizedIdentity` names shared
+ * with this app before, without the consent screen: every requested key goes to
+ * `prepare_icrc3_attributes` without a value (an unscoped key with
+ * `omit_scope`), and the canister certifies the earlier choices. Resolves
+ * `"ask"` where the user has to be asked: no choice within the past 30 days,
+ * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
+ * without answering when, by the time the answer is certified or has failed,
+ * the user has switched identity or authorized again, so a switch of identity
+ * mid-call never sends the earlier account's attributes or error. Resolves
+ * `"done"` once the request is answered, or its failure reported through
+ * `onError`. `releaseScreen` is called once `prepare_icrc3_attributes` has
+ * succeeded, before the signature of the answer is fetched.
+ * `derivationOrigin` has to be validated already.
+ */
+const shareAsBefore = async (params: {
+  channel: Channel;
+  onError: (error: ChannelError) => void;
+  requestId: string | number;
+  nonce: string;
+  derivationOrigin: string | undefined;
+  requestedKeys: string[];
+  authorizedIdentity: AuthorizedIdentity;
+  releaseScreen: () => void;
+}): Promise<"done" | "ask" | "restart"> => {
+  const {
+    channel,
+    onError,
+    requestId,
+    nonce,
+    derivationOrigin,
+    requestedKeys,
+    authorizedIdentity,
+    releaseScreen,
+  } = params;
+  const { authenticated, authorized } = authorizedIdentity;
+  try {
+    const unmappedOrigin = derivationOrigin ?? channel.origin;
+    const origin = remapToLegacyDomain(unmappedOrigin);
+    const accountNumber = await authorized.accountNumberPromise;
+
+    const prepared = await authenticated.actor
+      .prepare_icrc3_attributes({
+        origin,
+        unmapped_origin: [unmappedOrigin],
+        account_number: accountNumber !== undefined ? [accountNumber] : [],
+        identity_number: authenticated.identityNumber,
+        attributes: requestedKeys.map((key) => ({
+          key,
+          value: [],
+          omit_scope: extractScope(key) === undefined,
+        })),
+        nonce: z.util.base64ToUint8Array(nonce),
+        declined_attributes: [],
+        include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+      })
+      .then(throwCanisterError)
+      .catch((error: unknown) => {
+        if (needsConsent(error)) {
+          return undefined;
+        }
+        throw error;
+      });
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
+    if (prepared === undefined) {
+      return "ask";
+    }
+    releaseScreen();
+
+    const result = await certifyMessage({
+      authenticated,
+      accountNumber,
+      origin,
+      message: prepared.message,
+    });
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
+    await channel.send({ jsonrpc: "2.0", id: requestId, result });
+    return "done";
+  } catch (error) {
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
+    console.error(error);
+    onError("attributes-failed");
+    return "done";
   }
 };
 
@@ -816,7 +991,7 @@ export const handleIcrc3ConsentAttributes =
     // Held from here until this request knows its answer, its wait behind another
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
-    const releaseScreen = claimScreen();
+    let releaseScreen = claimScreen();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
     const flow = await waitForSettledFlow();
@@ -835,32 +1010,78 @@ export const handleIcrc3ConsentAttributes =
       try {
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
-        const emailRequested = requestedKeys.some((key) => {
+        const requestedEmailKeys = requestedKeys.filter((key) => {
           if (extractScope(key) !== undefined) return false;
           const name = extractAttributeName(key);
           return name === "email" || name === "verified_email";
         });
+        const emailRequested = requestedEmailKeys.length > 0;
 
         // The authorization the previous pass asked with. Switching back to its
         // identity authorizes again, and this is not that authorization.
         let previousAuthorized: Authorized | undefined;
         for (;;) {
-          // Kick off the pipeline but don't await it yet — we want to set the
-          // consent context synchronously from the (still-pending) promise so
-          // the consent view can paint its loading skeleton while auth
-          // resolves and `list_available_attributes` runs in the background.
-          const pipelinePromise = waitForAuthorizedIdentity(
-            previousAuthorized,
-          ).then((authorizedIdentity) => {
+          // Held until this pass knows its answer, so authorizing does not take
+          // the screen the user is on while the pipeline is still reading what
+          // this app may ask for. Claimed on every pass, since a pass that shares
+          // as before releases it before it knows whether it has to restart, and
+          // before the previous pass's claim is released, so the screen is never
+          // let go between two passes.
+          const releasePassScreen = claimScreen();
+          releaseScreen();
+          releaseScreen = releasePassScreen;
+
+          // Set the consent context synchronously from the (still-pending)
+          // answer, before the user authorizes: the delegation handlers hold
+          // the delegation while a consent context is pending, so it is minted
+          // for the identity the user settles on here.
+          const answerPromise = (async () => {
+            const authorizedIdentity =
+              await waitForAuthorizedIdentity(previousAuthorized);
             previousAuthorized = authorizedIdentity.authorized;
+
+            const derivationOrigin = paramsResult.data.icrc95DerivationOrigin;
+            const validationResult = await validateDerivationOrigin({
+              requestOrigin: channel.origin,
+              derivationOrigin,
+            });
+            if (validationResult.result === "invalid") {
+              onError("unverified-origin");
+              return "done";
+            }
+
+            const knownRequestedKeys = [...new Set(requestedKeys)].filter(
+              isKnownAttributeKey,
+            );
+            if (
+              authorizedIdentity.authorized.shouldShareAsBefore &&
+              knownRequestedKeys.length > 0
+            ) {
+              const outcome = await shareAsBefore({
+                channel,
+                onError,
+                requestId,
+                nonce: paramsResult.data.nonce,
+                derivationOrigin,
+                requestedKeys: knownRequestedKeys,
+                authorizedIdentity,
+                releaseScreen: releasePassScreen,
+              });
+              if (outcome !== "ask") {
+                return outcome;
+              }
+            }
             return resolveConsentPipeline({
               channel,
               onError,
-              derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+              derivationOrigin,
               requestedKeys,
               authorizedIdentity,
             });
-          });
+          })();
+          const pipelinePromise = answerPromise.then((answer) =>
+            answer === "done" ? null : answer,
+          );
 
           attributeConsentStore.setContext(
             pipelinePromise.then((pipeline) =>
@@ -879,14 +1100,21 @@ export const handleIcrc3ConsentAttributes =
             ),
           );
 
-          const pipeline = await pipelinePromise;
-          if (pipeline === "restart") {
+          const answer = await answerPromise;
+          if (answer === "restart") {
             continue;
           }
+          if (answer === "done") {
+            attributeConsentStore.setConsent({
+              attributes: [],
+              offeredAttributes: [],
+            });
+            return;
+          }
+          const pipeline = answer;
           if (pipeline === null) {
-            // Error (or invalid origin) already reported — resolve the consent
-            // result so the UI transitions away from the loading state instead
-            // of hanging.
+            // Error already reported — resolve the consent result so the UI
+            // transitions away from the loading state instead of hanging.
             attributeConsentStore.setConsent({
               attributes: [],
               offeredAttributes: [],
@@ -946,8 +1174,14 @@ export const handleIcrc3ConsentAttributes =
             const sharedKeys = new Set(
               outcome.consent.attributes.map(requestedKeyOf),
             );
+            const offeredKeys = new Set(
+              outcome.consent.offeredAttributes.map(requestedKeyOf),
+            );
+            // An email key with no row of its own counts as declined: the
+            // screen offered adding an email, either as the verify prompt or
+            // as "Add another email" on the email row.
             declinedAttributes = [
-              ...new Set(outcome.consent.offeredAttributes.map(requestedKeyOf)),
+              ...new Set([...requestedEmailKeys, ...offeredKeys]),
             ].filter((key) => !sharedKeys.has(key));
           }
 

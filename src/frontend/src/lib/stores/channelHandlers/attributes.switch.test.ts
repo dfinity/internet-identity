@@ -57,8 +57,16 @@ describe("an attributes request around a switch of identity", () => {
     return actor;
   };
 
-  const authorize = (accountNumber?: bigint) =>
-    authorizationStore.authorize(Promise.resolve(accountNumber), "full-access");
+  /** Authorizes the identity, whose user chose to be asked again. */
+  const authorize = (accountNumber?: bigint) => {
+    const shouldShareAsBefore = false;
+    authorizationStore.authorize(
+      Promise.resolve(accountNumber),
+      "full-access",
+      undefined,
+      shouldShareAsBefore,
+    );
+  };
 
   const requestEmail = () => {
     const channel = { origin: "https://app.example", send: vi.fn() };

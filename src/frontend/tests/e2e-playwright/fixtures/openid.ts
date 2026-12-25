@@ -32,6 +32,15 @@ export const test = base.extend<{
     press: () => Promise<void>,
     userId: string,
   ) => Promise<void>;
+  /**
+   * Signs up as `userId`, who has no identity yet. `press` opens the provider's pop-up
+   * from `opener`, which then asks to sign up in a dialog.
+   */
+  signUpWithOpenIdPopup: (
+    opener: Page,
+    press: () => Promise<void>,
+    userId: string,
+  ) => Promise<void>;
 }>({
   openIdConfig: {
     defaultPort: DEFAULT_OPENID_PORT,
@@ -104,6 +113,16 @@ export const test = base.extend<{
       const closePromise = popup.waitForEvent("close", { timeout: 15_000 });
       await signInWithOpenId(popup, userId);
       await closePromise;
+    });
+  },
+  signUpWithOpenIdPopup: async ({ signInWithOpenIdPopup }, use) => {
+    await use(async (opener, press, userId) => {
+      await signInWithOpenIdPopup(opener, press, userId);
+      const dialog = opener.getByRole("dialog");
+      await dialog
+        .getByRole("button", { name: "Sign up", exact: true })
+        .click();
+      await expect(dialog).toBeHidden({ timeout: 15_000 });
     });
   },
 });

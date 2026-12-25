@@ -426,7 +426,23 @@ test.describe("Authorize — explicit consent UI", () => {
       expect(entries.email).toBeUndefined();
     });
 
-    test("should start from what was shared before @slow", async ({
+    test("should share the same as before without asking @slow", async ({
+      identities,
+      signInWithIdentity,
+      authorizePage,
+    }) => {
+      await signInWithIdentity(
+        authorizePage.page,
+        identities[0].identityNumber,
+      );
+      const closedPromise = authorizePage.page.waitForEvent("close");
+      await authorizePage.page
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await closedPromise;
+    });
+
+    test("should start from what was shared before when asked again @slow", async ({
       identities,
       signInWithIdentity,
       attributeConsentView,
@@ -437,6 +453,7 @@ test.describe("Authorize — explicit consent UI", () => {
         authorizePage.page,
         identities[0].identityNumber,
       );
+      await authorizePage.uncheckShareAsBefore();
       await authorizePage.page
         .getByRole("button", { name: "Continue", exact: true })
         .click();
@@ -601,6 +618,73 @@ test.describe("Authorize — explicit consent UI", () => {
       await authorizePage.page
         .getByRole("button", { name: "Skip for now" })
         .click();
+    });
+  });
+
+  test.describe("with a name but no email for an unscoped email request", () => {
+    const name = "Nameonly User";
+    const iiUrlWithOpenId = `${II_URL}/authorize?openid=${encodeURIComponent(`http://localhost:${DEFAULT_OPENID_PORT}`)}`;
+
+    test.use({
+      openIdConfig: {
+        defaultPort: DEFAULT_OPENID_PORT,
+        createUsers: [{ claims: { name } }],
+      },
+    });
+
+    test.afterEach(({ authorizedIcrc3Attributes }) => {
+      expect(authorizedIcrc3Attributes).toBeDefined();
+      if (authorizedIcrc3Attributes === undefined) return;
+      const entries = decodeIcrc3TextEntries(authorizedIcrc3Attributes.data);
+      expect(entries.name).toBe(name);
+      expect(entries.email).toBeUndefined();
+    });
+
+    test("should ask to verify an email before the name and remember the skip", async ({
+      page,
+      attributeConsentView,
+      signInWithOpenId,
+      openIdUsers,
+    }) => {
+      await authorizeWithUrl(
+        page,
+        TEST_APP_URL,
+        iiUrlWithOpenId,
+        async (authPage) => {
+          const consent = attributeConsentView(authPage);
+          const emailPromptHeading = authPage.getByRole("heading", {
+            name: "Associate an email address with your Internet Identity",
+          });
+          await signInWithOpenId(authPage, openIdUsers[0].id);
+          await expect(emailPromptHeading).toBeVisible();
+          await consent.expectHidden();
+          await authPage.getByRole("button", { name: "Skip for now" }).click();
+          await consent.waitForVisible();
+          await expect(emailPromptHeading).toBeHidden();
+          await expect(consent.row("Name:")).toBeVisible();
+          await expect(consent.rows).toHaveCount(1);
+          await consent.continue();
+        },
+        true,
+        ["email", "name"],
+      );
+      await expect(page.locator("#icrc3Attributes")).not.toHaveText("");
+      const firstVisitEntries = decodeIcrc3TextEntries(
+        JSON.parse(await page.locator("#icrc3Attributes").innerText()).data,
+      );
+      expect(firstVisitEntries.name).toBe(name);
+      expect(firstVisitEntries.email).toBeUndefined();
+
+      await page.context().clearCookies();
+      await authorizeWithUrl(
+        page,
+        TEST_APP_URL,
+        iiUrlWithOpenId,
+        // The window closes on its own only when no consent screen holds it.
+        (authPage) => signInWithOpenId(authPage, openIdUsers[0].id),
+        true,
+        ["email", "name"],
+      );
     });
   });
 

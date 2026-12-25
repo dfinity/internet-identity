@@ -1,6 +1,7 @@
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
+  isKnownAttributeKey,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
@@ -9,6 +10,7 @@ import type { ListAvailableAttributesResponse } from "$lib/generated/internet_id
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
 import type { Channel } from "$lib/utils/transport/utils";
+import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import type { Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
@@ -16,6 +18,9 @@ vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
 });
+vi.mock("$lib/utils/validateDerivationOrigin", () => ({
+  validateDerivationOrigin: vi.fn(() => Promise.resolve({ result: "valid" })),
+}));
 
 const GOOGLE_ISSUER = "https://accounts.google.com";
 const APPLE_ISSUER = "https://appleid.apple.com";
@@ -467,6 +472,106 @@ describe("resolveAttributeGroups", () => {
   });
 });
 
+describe("isKnownAttributeKey", () => {
+  it.each([
+    "email",
+    "name",
+    "verified_email",
+    `openid:${GOOGLE_ISSUER}:email`,
+    `sso:${SSO_DOMAIN}:name`,
+    "openid:http://localhost:11105:email",
+    "sso:localhost:11107:email",
+    `openid:https://${"a".repeat(1016)}:email`,
+    `sso:${"a".repeat(253)}:email`,
+  ])("knows %s", (key) => {
+    expect(isKnownAttributeKey(key)).toBe(true);
+  });
+
+  it.each([
+    "phone",
+    `openid:${GOOGLE_ISSUER}:phone`,
+    "custom:email",
+    "openid:email",
+    ":email",
+    "openid::email",
+    "openid:accounts.google.com:email",
+    "openid:http://accounts.google.com:email",
+    `openid:${GOOGLE_ISSUER}?tenant=a:email`,
+    `openid:${GOOGLE_ISSUER}#a:email`,
+    `openid:https://${"a".repeat(1017)}:email`,
+    "sso::email",
+    "sso:dfinity org:email",
+    `sso:${"a".repeat(254)}:email`,
+    `sso:${"é".repeat(127)}:email`,
+  ])("does not know %s", (key) => {
+    expect(isKnownAttributeKey(key)).toBe(false);
+  });
+});
+
+describe("the derivation origin of a consent request", () => {
+  const actor = {
+    prepare_icrc3_attributes: vi.fn(() =>
+      Promise.resolve({ Err: { ConsentRequired: null } }),
+    ),
+    list_available_attributes: vi.fn(() => Promise.resolve({ Ok: [] })),
+    identity_info: vi.fn(() => Promise.reject(new Error("unavailable"))),
+  };
+
+  /** Handles a request for an email from an app that derives from another origin, and
+   *  returns the errors it reported. */
+  const requestEmail = async (): Promise<string[]> => {
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      actor,
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const errors: string[] = [];
+
+    await handleIcrc3ConsentAttributes(channel as unknown as Channel, (error) =>
+      errors.push(error),
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: {
+        keys: ["email"],
+        nonce: btoa("n".repeat(32)),
+        icrc95DerivationOrigin: "https://main.example",
+      },
+    });
+    return errors;
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it("is validated once when the earlier choices can't answer the request", async () => {
+    await requestEmail();
+
+    expect(actor.prepare_icrc3_attributes).toHaveBeenCalledOnce();
+    expect(actor.list_available_attributes).toHaveBeenCalledOnce();
+    expect(validateDerivationOrigin).toHaveBeenCalledExactlyOnceWith({
+      requestOrigin: "https://app.example",
+      derivationOrigin: "https://main.example",
+    });
+  });
+
+  it("reaches no canister call when it is invalid", async () => {
+    vi.mocked(validateDerivationOrigin).mockResolvedValueOnce({
+      result: "invalid",
+      message: "not listed",
+    });
+
+    const errors = await requestEmail();
+
+    expect(errors).toEqual(["unverified-origin"]);
+    expect(actor.prepare_icrc3_attributes).not.toHaveBeenCalled();
+    expect(actor.list_available_attributes).not.toHaveBeenCalled();
+    expect(actor.identity_info).not.toHaveBeenCalled();
+  });
+});
+
 describe("ssoDomainsOf", () => {
   const group = (...keys: string[]) => ({
     name: "email",
@@ -565,7 +670,13 @@ describe("handleIcrc3ConsentAttributes", () => {
       (_, reject) => (failAccountLookup = reject),
     );
     authorizationStore.setFlow({ type: "regular" });
-    authorizationStore.authorize(accountNumberPromise, "full-access");
+    const shouldShareAsBefore = false;
+    authorizationStore.authorize(
+      accountNumberPromise,
+      "full-access",
+      undefined,
+      shouldShareAsBefore,
+    );
     const channel = { origin: "https://app.example", send: vi.fn() };
     const onError = vi.fn();
 
@@ -587,5 +698,46 @@ describe("handleIcrc3ConsentAttributes", () => {
     failAccountLookup(new Error("no account"));
     await handled;
     expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
+  });
+
+  it("fails rather than asks when the signature of the earlier choices can't be read", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const actor = {
+      prepare_icrc3_attributes: vi.fn(() =>
+        Promise.resolve({ Ok: { message: bytes("message") } }),
+      ),
+      get_icrc3_attributes: vi.fn(() =>
+        Promise.resolve({ Err: { ValidationError: { problems: [] } } }),
+      ),
+      list_available_attributes: vi.fn(() => Promise.resolve({ Ok: [] })),
+      identity_info: vi.fn(() => new Promise(() => {})),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      actor,
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+
+    void handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+    await vi.runAllTimersAsync();
+
+    expect(actor.get_icrc3_attributes).toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
+    expect(actor.list_available_attributes).not.toHaveBeenCalled();
+    expect(channel.send).not.toHaveBeenCalled();
   });
 });

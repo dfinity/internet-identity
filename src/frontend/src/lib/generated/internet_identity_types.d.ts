@@ -461,6 +461,17 @@ export interface AttributeSpec {
    * If `value` is set, this attribute should be certified only if it matches
    * the current value. This enables the II frontend to request a certificate
    * for a set of attributes that is guaranteed to be approved by the user.
+   * 
+   * If `value` is absent, II goes by what this account chose for this key within
+   * the past 30 days: it certifies the value the account agreed to share, or
+   * leaves the key out if the account declined it. The key here is the attribute
+   * name if `omit_scope` is true, and `key` otherwise. A key the identity holds no
+   * value for that this sign-in can certify is left out, except an unscoped
+   * `email` or `verified_email` key the account did not decline.
+   * If the account made no such choice, a new value for the attribute was added
+   * after it, the value it shared is no longer one this sign-in can certify, or
+   * the identity holds no email for an unscoped email key the account did not
+   * decline, the call fails with `ConsentRequired`.
    */
   'value' : [] | [Uint8Array | number[]],
   /**
@@ -2381,6 +2392,16 @@ export type PrepareIcrc3AttributeError = { 'AuthorizationError' : Principal } |
   } |
   { 'ValidationError' : { 'problems' : Array<string> } } |
   { 'GetAccountError' : GetAccountError } |
+  {
+    /**
+     * An attribute without a `value` has no choice by this account within the past
+     * 30 days, a new value for it was added since, the value the account shared is
+     * no longer one this sign-in can certify, or it is an unscoped email key the
+     * identity holds no email for and the account did not decline: ask the user.
+     * Nothing was certified.
+     */
+    'ConsentRequired' : null
+  } |
   { 'AttributeMismatch' : { 'problems' : Array<string> } };
 export interface PrepareIcrc3AttributeRequest {
   /**
@@ -2432,6 +2453,13 @@ export interface PrepareIcrc3AttributeRequest {
    * Identity for which the attributes should be prepared.
    */
   'identity_number' : IdentityNumber,
+  /**
+   * Whether Apple private relay addresses count as values the identity holds
+   * for an `AttributeSpec` without a `value`, as `email` and `verified_email`.
+   * They only take mail from senders registered with II's Apple developer
+   * team. Absent or `false` leaves them out.
+   */
+  'include_private_relay_emails' : [] | [boolean],
 }
 export interface PrepareIcrc3AttributeResponse {
   /**

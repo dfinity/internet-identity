@@ -18,6 +18,13 @@ use serde_bytes::ByteBuf;
 use std::time::Duration;
 
 mod decisions;
+mod earlier_choices;
+
+/// The email in the Google credential `setup_icrc3_test_env` links.
+const GOOGLE_EMAIL_VALUE: &str = "andri.schatz@dfinity.org";
+
+/// The name in the Google credential `setup_icrc3_test_env` links.
+const GOOGLE_NAME_VALUE: &str = "Andri Schatz";
 
 fn verify_delegation_and_attribute_signatures(
     env: &PocketIc,
@@ -620,6 +627,7 @@ fn should_get_icrc3_certified_attributes() {
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let prepare_response = api::prepare_icrc3_attributes(
@@ -765,17 +773,18 @@ fn should_certify_icrc3_attributes_mixed_omit_scope() {
         attributes: vec![
             AttributeSpec {
                 key: "openid:https://accounts.google.com:email".into(),
-                value: None,
+                value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
                 omit_scope: true,
             },
             AttributeSpec {
                 key: "openid:https://accounts.google.com:name".into(),
-                value: None,
+                value: Some(GOOGLE_NAME_VALUE.as_bytes().to_vec()),
                 omit_scope: false,
             },
         ],
         nonce: nonce.clone(),
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let time_before = env.get_time().as_nanos_since_unix_epoch();
@@ -907,11 +916,12 @@ fn should_return_no_such_signature_for_unknown_message() {
         unmapped_origin: None,
         attributes: vec![AttributeSpec {
             key: "openid:https://accounts.google.com:email".into(),
-            value: None,
+            value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
             omit_scope: false,
         }],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -1008,7 +1018,7 @@ fn icrc3_test_vectors() {
             vec![0u8; 32],
             vec![AttributeSpec {
                 key: "openid:https://accounts.google.com:email".into(),
-                value: None,
+                value: Some(fake_email.as_bytes().to_vec()),
                 omit_scope: false,
             }],
         ),
@@ -1018,7 +1028,7 @@ fn icrc3_test_vectors() {
             vec![0u8; 32],
             vec![AttributeSpec {
                 key: "openid:https://accounts.google.com:email".into(),
-                value: None,
+                value: Some(fake_email.as_bytes().to_vec()),
                 omit_scope: true,
             }],
         ),
@@ -1028,7 +1038,7 @@ fn icrc3_test_vectors() {
             vec![0u8; 32],
             vec![AttributeSpec {
                 key: "openid:https://accounts.google.com:name".into(),
-                value: None,
+                value: Some(fake_name.as_bytes().to_vec()),
                 omit_scope: false,
             }],
         ),
@@ -1039,12 +1049,12 @@ fn icrc3_test_vectors() {
             vec![
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:email".into(),
-                    value: None,
+                    value: Some(fake_email.as_bytes().to_vec()),
                     omit_scope: false,
                 },
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:name".into(),
-                    value: None,
+                    value: Some(fake_name.as_bytes().to_vec()),
                     omit_scope: false,
                 },
             ],
@@ -1056,12 +1066,12 @@ fn icrc3_test_vectors() {
             vec![
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:email".into(),
-                    value: None,
+                    value: Some(fake_email.as_bytes().to_vec()),
                     omit_scope: true,
                 },
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:name".into(),
-                    value: None,
+                    value: Some(fake_name.as_bytes().to_vec()),
                     omit_scope: true,
                 },
             ],
@@ -1073,12 +1083,12 @@ fn icrc3_test_vectors() {
             vec![
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:email".into(),
-                    value: None,
+                    value: Some(fake_email.as_bytes().to_vec()),
                     omit_scope: true,
                 },
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:name".into(),
-                    value: None,
+                    value: Some(fake_name.as_bytes().to_vec()),
                     omit_scope: false,
                 },
             ],
@@ -1100,7 +1110,7 @@ fn icrc3_test_vectors() {
                 .expect("failed to decode specific nonce"),
             vec![AttributeSpec {
                 key: "openid:https://accounts.google.com:email".into(),
-                value: None,
+                value: Some(fake_email.as_bytes().to_vec()),
                 omit_scope: false,
             }],
         ),
@@ -1112,12 +1122,12 @@ fn icrc3_test_vectors() {
             vec![
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:email".into(),
-                    value: None,
+                    value: Some(fake_email.as_bytes().to_vec()),
                     omit_scope: true,
                 },
                 AttributeSpec {
                     key: "openid:https://accounts.google.com:name".into(),
-                    value: None,
+                    value: Some(fake_name.as_bytes().to_vec()),
                     omit_scope: false,
                 },
             ],
@@ -1143,6 +1153,7 @@ fn icrc3_test_vectors() {
             attributes: attributes.clone(),
             nonce: nonce.clone(),
             declined_attributes: None,
+            include_private_relay_emails: None,
         };
 
         let prepare_response =
@@ -1556,24 +1567,25 @@ fn should_return_error_for_unavailable_icrc3_attributes() {
         attributes: vec![
             AttributeSpec {
                 key: "openid:https://accounts.google.com:email".into(),
-                value: None,
+                value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
                 omit_scope: false,
             },
             // The test user has no verified_email
             AttributeSpec {
                 key: "openid:https://accounts.google.com:verified_email".into(),
-                value: None,
+                value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
                 omit_scope: false,
             },
             // Unknown issuer
             AttributeSpec {
                 key: "openid:https://unknown-issuer.com:email".into(),
-                value: None,
+                value: Some(GOOGLE_EMAIL_VALUE.as_bytes().to_vec()),
                 omit_scope: false,
             },
         ],
         nonce: vec![0u8; 32],
         declined_attributes: None,
+        include_private_relay_emails: None,
     };
 
     let result = api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -1746,6 +1758,7 @@ mod apple_verified_email {
                     attributes: attribute_specs,
                     nonce: vec![0u8; 32],
                     declined_attributes: None,
+                    include_private_relay_emails: None,
                 },
             )
             .expect("failed to call prepare_icrc3_attributes")
@@ -1876,12 +1889,12 @@ mod apple_verified_email {
         let certified_attributes = identity.certified_attributes(vec![
             AttributeSpec {
                 key: format!("openid:{APPLE_ISSUER}:email"),
-                value: None,
+                value: Some(RELAY_ADDRESS.as_bytes().to_vec()),
                 omit_scope: false,
             },
             AttributeSpec {
                 key: format!("openid:{APPLE_ISSUER}:verified_email"),
-                value: None,
+                value: Some(RELAY_ADDRESS.as_bytes().to_vec()),
                 omit_scope: true,
             },
             AttributeSpec {
@@ -1914,7 +1927,7 @@ mod apple_verified_email {
         let certified_attributes = identity.certified_attributes(vec![
             AttributeSpec {
                 key: format!("openid:{APPLE_ISSUER}:email"),
-                value: None,
+                value: Some(b"user@example.com".to_vec()),
                 omit_scope: false,
             },
             AttributeSpec {

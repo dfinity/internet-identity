@@ -621,7 +621,14 @@ pub const ICRC3_MESSAGE_MAX_BYTES: usize = ICRC3_MESSAGE_CANDID_OVERHEAD_BYTES
 pub struct AttributeSpec {
     /// `attribute_scope:attribute_name`, e.g. `openid:https://accounts.google.com:email`
     pub key: String,
-    /// If set, only certify if the current value matches.
+    /// If set, only certify if the current value matches. If not set, go by what the account
+    /// chose for this key within the past 30 days: certify the value it agreed to share, or
+    /// leave the key out where it declined. Also leave the key out where the identity holds
+    /// no value for it that this sign-in can certify (unless it is an unscoped email key the
+    /// account did not decline). The call fails with `ConsentRequired` where the account made
+    /// no such choice, a new value was added after it, the value it shared can no longer be
+    /// certified by this sign-in, or there is no email for an unscoped email key it did not
+    /// decline.
     pub value: Option<Vec<u8>>,
     /// Whether to omit the scope prefix in the certified attribute key.
     pub omit_scope: bool,
@@ -655,6 +662,7 @@ pub struct PrepareIcrc3AttributeRequest {
     /// with the app at `origin`, so every attribute it certifies is remembered as shared
     /// for the account under the key as the app asked for it, whoever the caller.
     pub declined_attributes: Option<Vec<String>>,
+    pub include_private_relay_emails: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -666,6 +674,9 @@ pub struct ValidatedPrepareIcrc3AttributeRequest {
     pub attributes: Vec<ValidatedAttributeSpec>,
     pub nonce: Vec<u8>,
     pub declined_attributes: Vec<AttributeKey>,
+    /// Whether Apple private relay addresses count as values the identity holds for an
+    /// attribute spec without a value.
+    pub include_private_relay_emails: bool,
 }
 
 impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeRequest {
@@ -680,6 +691,7 @@ impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeReq
             attributes: unparsed_attributes,
             nonce,
             declined_attributes: unparsed_declined_attributes,
+            include_private_relay_emails,
         } = value;
 
         let mut problems = Vec::new();
@@ -783,6 +795,7 @@ impl TryFrom<PrepareIcrc3AttributeRequest> for ValidatedPrepareIcrc3AttributeReq
             attributes,
             nonce,
             declined_attributes,
+            include_private_relay_emails: include_private_relay_emails == Some(true),
         })
     }
 }
@@ -799,6 +812,7 @@ pub enum PrepareIcrc3AttributeError {
     GetAccountError(GetAccountError),
     AttributeMismatch { problems: Vec<String> },
     InternalCanisterError(String),
+    ConsentRequired,
 }
 
 #[derive(CandidType, Debug, Deserialize)]
@@ -2012,6 +2026,7 @@ mod tests {
                         )],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     1,
                 ),
@@ -2025,6 +2040,7 @@ mod tests {
                         attributes: vec![make_spec("openid:https://google.com:email", None, false)],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     1,
                 ),
@@ -2038,6 +2054,7 @@ mod tests {
                         attributes: vec![make_spec("openid:https://google.com:email", None, true)],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     1,
                 ),
@@ -2058,6 +2075,7 @@ mod tests {
                         ],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     2,
                 ),
@@ -2071,6 +2089,7 @@ mod tests {
                         attributes: vec![],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     0,
                 ),
@@ -2101,6 +2120,7 @@ mod tests {
                 ],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let validated = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap();
             assert!(validated.attributes[0].omit_scope);
@@ -2124,6 +2144,7 @@ mod tests {
                 ],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let validated = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap();
             pretty_assert_eq!(
@@ -2149,6 +2170,7 @@ mod tests {
                         attributes: vec![],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     vec![format!(
                         "Frontend hostname length {} exceeds limit of {} bytes",
@@ -2168,6 +2190,7 @@ mod tests {
                             .collect(),
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     vec![format!(
                         "Number of attributes {} exceeds limit of {}",
@@ -2185,6 +2208,7 @@ mod tests {
                         attributes: vec![make_spec("invalid_key", None, false)],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     vec!["Unknown attribute: invalid_key".to_string()],
                 ),
@@ -2202,6 +2226,7 @@ mod tests {
                         }],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     vec![format!(
                         "Attribute value length {} exceeds limit of {} bytes",
@@ -2219,6 +2244,7 @@ mod tests {
                         attributes: vec![make_spec("bad_key", None, false)],
                         nonce: vec![0u8; 32],
                         declined_attributes: None,
+                        include_private_relay_emails: None,
                     },
                     vec![
                         format!(
@@ -2265,6 +2291,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let validated =
                 ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
@@ -2286,6 +2313,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
         }
@@ -2300,6 +2328,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
             match err {
@@ -2325,6 +2354,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let err = ValidatedPrepareIcrc3AttributeRequest::try_from(request).unwrap_err();
             match err {
@@ -2351,6 +2381,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: None,
+                include_private_relay_emails: None,
             };
             let validated =
                 ValidatedPrepareIcrc3AttributeRequest::try_from(request).expect("should validate");
@@ -2368,6 +2399,7 @@ mod tests {
                 attributes: vec![],
                 nonce: vec![0u8; 32],
                 declined_attributes: Some(declined_attributes),
+                include_private_relay_emails: None,
             }
         }
 
