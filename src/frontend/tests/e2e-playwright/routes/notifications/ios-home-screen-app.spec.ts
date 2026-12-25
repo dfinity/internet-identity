@@ -8,6 +8,7 @@ import { test } from "../../fixtures";
 import {
   armRealWorkerPush,
   deliverNewPushes,
+  readAppLastSeenNs,
   shownByTheWorker,
   startPushRelay,
   type PushRelay,
@@ -27,7 +28,7 @@ import {
   expectOneMoreShown,
   someoneElseSends,
 } from "../../fixtures/chatRoom";
-import { II_URL } from "../../utils";
+import { II_URL, watchForTimer } from "../../utils";
 import { continueAs } from "../authorize/app-sessions/helpers";
 
 /**
@@ -259,22 +260,29 @@ const QUERIES_TO_OUTLAST = 5;
 const DISPATCH_PASSES_WITHIN_MS = 5_000;
 
 /** How long a held canister call may take to be made. */
-const HELD_CALL_TIMEOUT_MS = 30_000;
+const HELD_CALL_TIMEOUT_MS = 15_000;
 
 /** How far ahead to pause a page's clock that is still running, since it can't be paused in
  *  its past. */
 const PAUSE_MARGIN_MS = 500;
 
-/** How far a paused clock moves at a time until the page looks for the app's answer, which
- *  it does 3 seconds after the probe: small enough to stay within the 6 seconds it waits. */
-const FIRST_LOOK_STEP_MS = 1_000;
+/** How long the page waits for the app to answer the probe. */
+const PROBE_WAIT_MS = 6_000;
+
+/** How far a paused clock moves at a time until the page starts to wait for the app, since
+ *  the call that sends the probe may need its timers to finish. Shorter than the 3 seconds
+ *  from there to the first look, so a last step that comes too late doesn't reach it. */
+const PROBE_CALL_STEP_MS = 1_000;
+
+/** From the start of the page's wait for the app to its first look for the answer. */
+const FIRST_LOOK_DELAY_MS = 3_000;
 
 /** How long the first look takes to be answered. The page looks again 3 seconds after that,
  *  which is then later than the 6 seconds it waits for the app. */
 const FIRST_LOOK_DURATION_MS = 500;
 
-/** From the answer to the first look, 3.5 seconds after the probe, to the end of the 6
- *  seconds the page waits for the app. */
+/** From the answer to the first look, 3.5 seconds into the page's wait for the app, to the
+ *  end of the 6 seconds it waits. */
 const REST_OF_PROBE_WAIT_MS = 2_500;
 
 test.describe("notifications on a Home Screen app", () => {
@@ -575,35 +583,41 @@ test.describe("notifications on a Home Screen app", () => {
       // until the test moves it.
       const sentBeforeProbe = relay.received();
       const probe = await holdCanisterCalls("enable_notification_app");
+      const hasProbeWaitStarted = await watchForTimer(settings, PROBE_WAIT_MS);
       await notifications.click();
       await test.step("wait for the probe", probe.waitForCall, {
         timeout: HELD_CALL_TIMEOUT_MS,
       });
       await settings.clock.pauseAt(Date.now() + PAUSE_MARGIN_MS);
       const firstLook = await holdCanisterCalls("get_notification_app_status");
-      let isFirstLookHeld = false;
-      void firstLook.waitForCall().then(() => {
-        isFirstLookHeld = true;
-      });
       probe.release();
       await relay.waitForWakeUps(sentBeforeProbe + 1);
 
-      // The app stays asleep past the first look.
       await expect
         .poll(
           async () => {
-            if (!isFirstLookHeld) {
-              await settings.clock.fastForward(FIRST_LOOK_STEP_MS);
+            const hasStarted = await hasProbeWaitStarted();
+            if (!hasStarted) {
+              await settings.clock.fastForward(PROBE_CALL_STEP_MS);
             }
-            return isFirstLookHeld;
+            return hasStarted;
           },
           {
-            message: "the page never looked for the app's answer",
+            message: "the page never waited for the app's answer",
             timeout: HELD_CALL_TIMEOUT_MS,
             intervals: [1_000],
           },
         )
         .toBe(true);
+
+      // The app stays asleep past the first look.
+      await settings.clock.fastForward(FIRST_LOOK_DELAY_MS);
+      const statusQuery = await test.step(
+        "wait for the first look",
+        firstLook.waitForCall,
+        { timeout: HELD_CALL_TIMEOUT_MS },
+      );
+      const lastSeenBeforeAnswerNs = await readAppLastSeenNs(statusQuery);
       await settings.clock.fastForward(FIRST_LOOK_DURATION_MS);
       firstLook.release();
       await test.step(
@@ -614,20 +628,16 @@ test.describe("notifications on a Home Screen app", () => {
         },
       );
 
-      // The app wakes up and answers before the wait is over, with the one update it sends.
-      let hasAppAnswered = false;
-      app.context.on("response", (response) => {
-        hasAppAnswered ||= response.url().endsWith("/call");
-      });
+      // The app wakes up, and the canister has its answer before the wait is over.
       await expect
         .poll(
           async () => {
             await deliverNewPushes(app.page, II_URL, relay);
-            return hasAppAnswered;
+            return await readAppLastSeenNs(statusQuery);
           },
           { message: "the app never answered the probe", timeout: 30_000 },
         )
-        .toBe(true);
+        .toBeGreaterThan(lastSeenBeforeAnswerNs);
       await settings.clock.fastForward(REST_OF_PROBE_WAIT_MS);
       await settings.clock.resume();
 

@@ -6,7 +6,17 @@ import {
   createPublicKey,
   verify as verifySignature,
 } from "node:crypto";
-import { expect, type BrowserContext, type Page } from "@playwright/test";
+import {
+  expect,
+  type BrowserContext,
+  type Page,
+  type Request,
+} from "@playwright/test";
+import { Actor, HttpAgent } from "@icp-sdk/core/agent";
+import { readCanisterId } from "@dfinity/internet-identity-vite-plugins/utils";
+import { idlFactory as internet_identity_idl } from "$lib/generated/internet_identity_idl";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
+import { REPLICA_URL } from "./chatRoom";
 
 /**
  * Makes a browser look push-capable.
@@ -615,6 +625,45 @@ export const deliverNewPushes = async (
     await deliverPush(page, origin, payload);
   }
   alreadyDelivered.set(relay, posted.length);
+};
+
+/**
+ * When the Home Screen app last called the canister, read by sending `statusQuery`, a
+ * page's `get_notification_app_status` query, once more.
+ *
+ * Only the browser that points at the app may ask, and its key can't leave the page. The
+ * query the page signed stays valid for minutes, so the canister answers it again with
+ * what it holds now.
+ */
+export const readAppLastSeenNs = async (
+  statusQuery: Request,
+): Promise<bigint> => {
+  const statusQueryBody = statusQuery.postDataBuffer();
+  if (statusQueryBody === null) {
+    throw new Error("The status query the page sent has no body");
+  }
+  const agent = await HttpAgent.create({
+    host: REPLICA_URL,
+    verifyQuerySignatures: false,
+    fetch: (url, options) =>
+      fetch(url, {
+        ...options,
+        body: new Uint8Array(statusQueryBody),
+      }),
+  });
+  const actor = Actor.createActor<_SERVICE>(internet_identity_idl, {
+    agent,
+    canisterId: readCanisterId({ canisterName: "internet_identity" }),
+  });
+
+  // The body sent is the page's, so the identity named here is never read.
+  const status = await actor.get_notification_app_status({
+    anchor_number: BigInt(0),
+  });
+  if (!("Linked" in status)) {
+    throw new Error("the browser that sent the query points at no app");
+  }
+  return status.Linked.last_seen_ns;
 };
 
 /** What the worker registered in this context has on screen, as the browser holds it. */
