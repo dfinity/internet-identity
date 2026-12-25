@@ -50,8 +50,11 @@ export class AuthorizePage {
   }
 
   /** On the Continue screen, shows all options, and adds and picks an account named
-   *  `name`. */
-  async addAccount(name: string): Promise<void> {
+   *  `name`, which becomes the default sign-in with `isDefaultSignIn`. */
+  async addAccount(
+    name: string,
+    { isDefaultSignIn = false }: { isDefaultSignIn?: boolean } = {},
+  ): Promise<void> {
     await this.#page
       .getByRole("switch", { name: "Show all options" })
       .setChecked(true);
@@ -59,6 +62,9 @@ export class AuthorizePage {
       .getByRole("button", { name: "Add another account" })
       .click();
     await this.#page.getByLabel("Account name").fill(name);
+    await this.#page
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .setChecked(isDefaultSignIn);
     await this.#page.getByRole("button", { name: "Create account" }).click();
     const account = this.#page.getByRole("radio", { name });
     await account.click();
