@@ -117,8 +117,13 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
   /** Forgets every "Not now" of an identity that is removed from this browser, and every
    *  {@link allow} and {@link declineOnce} of it no request has used yet. */
   forgetIdentity: (identityNumber: bigint) => void;
-  /** The user ticked "Allow notifications" for the app they are signing in to. */
-  allow: (identityNumber: bigint, origin: string) => void;
+  /** The user ticked "Allow notifications" for `identityNumber` and the app they are
+   *  signing in to. Does nothing where `signedInIdentityNumber` is another identity. */
+  allow: (
+    identityNumber: bigint,
+    origin: string,
+    signedInIdentityNumber: bigint | undefined,
+  ) => void;
   /** Whether {@link allow} was called for this app since the last time this was asked. */
   takeAllowed: (identityNumber: bigint, origin: string) => boolean;
   /** Takes back every {@link allow} and {@link declineOnce} for the app at `origin`,
@@ -165,7 +170,10 @@ export const notificationDeclinesStore: Readable<NotificationDeclines> & {
       }
     }
   },
-  allow: (identityNumber, origin) => {
+  allow: (identityNumber, origin, signedInIdentityNumber) => {
+    if (identityNumber !== signedInIdentityNumber) {
+      return;
+    }
     forgetDecline(identityNumber, origin);
     allowedApps.add(allowedAppKey(identityNumber, origin));
   },

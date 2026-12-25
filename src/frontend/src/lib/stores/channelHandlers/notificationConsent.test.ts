@@ -774,7 +774,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("does not keep what was allowed on the Continue screen for a later request", async () => {
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       vi.mocked(resolveOptIn).mockResolvedValueOnce({
         screen: "skip",
         granted: true,
@@ -791,7 +791,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("does not keep what was allowed on the Continue screen where the request fails", async () => {
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       vi.mocked(resolveOptIn).mockRejectedValueOnce(new Error("offline"));
 
       const { sent, errors } = await run({ settle: false });
@@ -804,7 +804,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("does not keep what was allowed on the Continue screen where the derivation origin is refused", async () => {
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       vi.mocked(validateDerivationOrigin).mockResolvedValueOnce({
         result: "invalid",
         message: "not listed",
@@ -837,7 +837,11 @@ describe("handleNotificationConsentRequest", () => {
       {
         during: "notifications are turned on",
         arrange: (switchIdentity: () => void) => {
-          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          notificationDeclinesStore.allow(
+            BigInt(10_000),
+            ORIGIN,
+            BigInt(10_000),
+          );
           vi.mocked(turnOnNotifications).mockImplementationOnce(() => {
             switchIdentity();
             return Promise.resolve({ status: "enabled" });
@@ -874,7 +878,12 @@ describe("handleNotificationConsentRequest", () => {
     it.each([
       {
         where: "on the Continue screen",
-        arrange: () => notificationDeclinesStore.allow(BigInt(10_000), ORIGIN),
+        arrange: () =>
+          notificationDeclinesStore.allow(
+            BigInt(10_000),
+            ORIGIN,
+            BigInt(10_000),
+          ),
         numScreens: 0,
       },
       {
@@ -922,7 +931,11 @@ describe("handleNotificationConsentRequest", () => {
       {
         during: "what was allowed on the Continue screen is read back",
         arrange: (switchIdentity: () => void) => {
-          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          notificationDeclinesStore.allow(
+            BigInt(10_000),
+            ORIGIN,
+            BigInt(10_000),
+          );
           vi.mocked(readGranted).mockImplementationOnce(() => {
             switchIdentity();
             return Promise.resolve(true);
@@ -933,7 +946,11 @@ describe("handleNotificationConsentRequest", () => {
       {
         during: "notifications are turned on without a screen",
         arrange: (switchIdentity: () => void) => {
-          notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+          notificationDeclinesStore.allow(
+            BigInt(10_000),
+            ORIGIN,
+            BigInt(10_000),
+          );
           vi.mocked(turnOnNotifications).mockImplementationOnce(() => {
             switchIdentity();
             return Promise.resolve({ status: "enabled" });
@@ -992,7 +1009,7 @@ describe("handleNotificationConsentRequest", () => {
     it("does not keep what an identity allowed once the user switched to another", async () => {
       const { authenticationStore } =
         await import("$lib/stores/authentication.store");
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       vi.mocked(resolveOptIn).mockImplementationOnce(() => {
         (authenticationStore as unknown as Writable<unknown>).set({
           identityNumber: BigInt(20_000),
@@ -1015,7 +1032,7 @@ describe("handleNotificationConsentRequest", () => {
     it("does not keep what an identity allowed where the user switched to another before the app asked", async () => {
       const { authenticationStore } =
         await import("$lib/stores/authentication.store");
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       (authenticationStore as unknown as Writable<unknown>).set({
         identityNumber: BigInt(20_000),
         actor: {},
@@ -1030,7 +1047,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
-      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       const { opened, unsubscribe } = countScreens();
 
       const { sent } = await run({ settle: false });
@@ -1078,7 +1095,7 @@ describe("handleNotificationConsentRequest", () => {
       "opens the screen for an app allowed on the Continue screen where $reason",
       async ({ arrange, attempts }) => {
         arrange();
-        notificationDeclinesStore.allow(BigInt(10_000), ORIGIN);
+        notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
         const { opened, unsubscribe } = countScreens();
 
         const { sent } = await run();
