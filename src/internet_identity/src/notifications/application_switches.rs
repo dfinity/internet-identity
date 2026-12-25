@@ -142,11 +142,13 @@ fn find_delivering_app(
     anchor: &Anchor,
     key: NotificationKey,
 ) -> Option<(&Browser, NotificationAppId)> {
+    use NotificationKey::*;
+
     let app_id = match key {
-        NotificationKey::Browser(browser_id) => anchor
+        Browser(browser_id) => anchor
             .notification_app(browser_id)
             .and_then(NotificationAppRef::linked_app),
-        NotificationKey::App(app_id) => Some(app_id),
+        App(app_id) => Some(app_id),
     }?;
     let browser_id = anchor.browser_delivering_through(app_id)?;
     let browser = anchor

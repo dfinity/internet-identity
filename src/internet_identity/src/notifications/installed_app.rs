@@ -149,9 +149,11 @@ impl NotificationAppRef {
     /// Whether this identity switched the app numbered `application_number` off on the
     /// install this browser points at.
     pub fn is_application_muted(&self, application_number: ApplicationNumber) -> bool {
+        use NotificationAppRef::*;
+
         match self {
-            NotificationAppRef::Pending { .. } => false,
-            NotificationAppRef::Linked {
+            Pending { .. } => false,
+            Linked {
                 muted_applications, ..
             } => muted_applications.contains(&application_number),
         }
