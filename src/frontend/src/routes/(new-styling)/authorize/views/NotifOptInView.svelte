@@ -11,7 +11,6 @@
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
   import NotifEnablePitch from "./NotifEnablePitch.svelte";
   import { startAppInstall } from "./notifInstall";
-  import { stopRepairChecks } from "./stopRepairChecks";
   import { removeDisabledInstalledApps } from "./removeDisabledInstalledApps";
   import NotifBlockedSteps from "./notifBlocked/NotifBlockedSteps.svelte";
   import {
@@ -123,18 +122,8 @@
     return () => started?.close();
   });
 
-  const skip = async () => {
-    isSkipped = true;
+  const skip = () => {
     funnel?.trigger(BrowserNotificationsEvents.Skipped);
-    if (isRepair && disabledInstalledApps === undefined) {
-      busy = true;
-      await stopRepairChecks({
-        identityNumber,
-        actor,
-        onFailure: reportFailure,
-      });
-      busy = false;
-    }
     done(true);
   };
 
@@ -157,9 +146,6 @@
 
   /** True while a press is still doing what it started. */
   let busy = $state(false);
-
-  /** Whether the user pressed "Not now", which lifting a block afterwards doesn't undo. */
-  let isSkipped = $state(false);
 
   /** The steps are walked in a tab of their own and this one settles sign-in behind
    *  them, so the press leaves nothing else on screen.
@@ -353,7 +339,7 @@
   // guidance after a refusal installs a watcher again rather than stranding the user
   // there with nothing but "Not now".
   $effect(() => {
-    if (variant !== "blocked" || isHeld || isSkipped) {
+    if (variant !== "blocked" || isHeld) {
       return;
     }
     return watchNotificationPermission(() => void resumeAfterUnblock());
@@ -375,7 +361,7 @@
       }
       void runEnable(device);
     }}
-    onSkip={() => void skip()}
+    onSkip={skip}
   />
 {:else}
   <!-- No app header: this screen is about the browser's own settings, not about the
@@ -396,7 +382,7 @@
     <div class="mt-7 flex flex-col gap-2.5">
       <button
         class="btn btn-tertiary btn-xl"
-        onclick={() => void skip()}
+        onclick={skip}
         disabled={busy || isHeld}
       >
         {$t`Not now`}

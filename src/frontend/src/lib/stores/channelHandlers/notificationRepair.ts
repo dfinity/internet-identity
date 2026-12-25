@@ -26,6 +26,11 @@ import {
   browserKeyActor,
   UnregisteredBrowserError,
 } from "$lib/utils/notifications/browserActor";
+import {
+  failureMessage,
+  recordFailure,
+} from "$lib/utils/notifications/notificationDiagnostics";
+import { stopRepairChecks } from "$lib/utils/notifications/stopRepairChecks";
 import type { Principal } from "@icp-sdk/core/principal";
 
 /** How the check ended for the sign-in waiting on it: `done` whatever it found, `asked`
@@ -137,6 +142,21 @@ export const repairNotificationPath = async ({
       clearTimeout(deadline);
       if (context !== undefined) {
         answer = (await askToRepair(context)) ? "declined" : "asked";
+        // Installed web apps the app disabled stay, so the next sign-in asks again.
+        if (
+          answer === "declined" &&
+          context.disabledInstalledApps === undefined &&
+          !isIdentityChanged
+        ) {
+          await stopRepairChecks({
+            identityNumber,
+            actor,
+            onFailure: (error) => {
+              recordFailure("register-failed", failureMessage(error));
+              failure = error;
+            },
+          });
+        }
       }
     }
   } catch (error) {
