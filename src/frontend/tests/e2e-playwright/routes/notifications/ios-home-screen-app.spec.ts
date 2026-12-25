@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
+  allowNotificationsAndContinue,
   armRealWorkerPush,
   deliverNewPushes,
   shownByTheWorker,
@@ -588,6 +589,75 @@ test.describe("notifications on a Home Screen app", () => {
       (await shownByTheWorker(app.context)).map(({ body }) => body),
       "the message that arrived while the app was off was delivered anyway",
     ).not.toContain("while the app was off");
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are offered again by an app switched off in the list, and come back on Allow or from the Continue screen @slow", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    const authenticate = continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    );
+    // Installed and allowed, so asking puts no question on screen.
+    await askToNotify(testApp.page, authenticate);
+    await testApp.expectMayNotify();
+
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage
+        .getByRole("button", { name: "Allow", exact: true })
+        .click();
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage.getByRole("button", { name: "Not now" }).click();
+    });
+    await testApp.expectMayNotNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // Nothing is pressed after Continue: ICP Alerts is there to switch the app on in.
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await allowNotificationsAndContinue(authPage);
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).toBeChecked();
+
+    await joinTheRoomAndLeave(page);
+    await expectDelivery(
+      app,
+      relay,
+      "allowed again",
+      "nothing arrived after the app was allowed again",
+    );
 
     await app.delete();
     await relay.close();

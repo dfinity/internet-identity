@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 // Mocked before the unit is imported: the device registration reaches for a browser,
 // and what is under test is which steps run and in what order.
 vi.mock("./subscribeDevice", () => ({
@@ -9,6 +9,10 @@ vi.mock("./pushSubscription", () => ({
 }));
 vi.mock("./notificationState", () => ({
   notificationsNeedInstallHere: vi.fn(() => false),
+}));
+vi.mock("./appSwitch", () => ({
+  isAppSwitchedOff: vi.fn(() => Promise.resolve(true)),
+  switchAppOn: vi.fn(),
 }));
 vi.mock("./deviceApp", () => ({ claimDeviceApp: vi.fn() }));
 vi.mock("$lib/utils/notifications/appStatus", () => ({
@@ -29,6 +33,7 @@ import {
   browserAppStatus,
   type BrowserAppStatus,
 } from "$lib/utils/notifications/appStatus";
+import { isAppSwitchedOff, switchAppOn } from "./appSwitch";
 import { claimDeviceApp } from "./deviceApp";
 import { turnOnAndProve } from "./turnOnAndProve";
 import { browserKeyActor } from "./browserActor";
@@ -264,6 +269,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     vi.clearAllMocks();
     // Reset, not clear: a queued one-shot answer outlives a clear and would answer the next case here.
     appStatus.mockReset();
+    vi.mocked(isAppSwitchedOff).mockResolvedValue(true);
     switchOn.mockResolvedValue(ok);
     browserActor.mockResolvedValue({
       enable_notification_app: switchOn,
@@ -311,7 +317,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("writes nothing where the app already delivers for this identity", async () => {
+  it("only switches the dapp on in the app where the rest is on already", async () => {
     appStatus.mockResolvedValue(appInfo(true));
     const { actor, grant } = actorAnswering(ok);
 
@@ -325,7 +331,96 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
       }),
     ).resolves.toEqual({ status: "enabled" });
 
+    expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
     expect(switchOn).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("switches the dapp on in the app along with a consent that was not known", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    const { actor, grant } = actorAnswering(ok);
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+  });
+
+  it("only records the consent for a dapp the app doesn't list yet", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    vi.mocked(isAppSwitchedOff).mockResolvedValue(undefined);
+    const { actor, grant } = actorAnswering(ok);
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(switchAppOn).not.toHaveBeenCalled();
+  });
+
+  it("leaves the dapp's switch alone where its own Home Screen app may notify instead", async () => {
+    appStatus.mockResolvedValue(appInfo(false));
+    prove.mockResolvedValue(true);
+    vi.mocked(isAppSwitchedOff)
+      .mockRejectedValueOnce(new Error("not on yet"))
+      .mockResolvedValue(false);
+    const { actor } = actorAnswering();
+
+    await expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState({ enabled: false }),
+        consented: true,
+      }),
+    ).resolves.toEqual({ status: "enabled" });
+
+    expect(isAppSwitchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+    expect(switchAppOn).not.toHaveBeenCalled();
+    // Read once ICP Alerts is on again: while it is off, it lists nothing.
+    expect(prove.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(isAppSwitchedOff).mock.invocationCallOrder[0],
+    );
+  });
+
+  it("changes nothing where it can't be read whether the dapp is switched off", async () => {
+    appStatus.mockResolvedValue(appInfo(true));
+    vi.mocked(isAppSwitchedOff).mockRejectedValue(new Error("offline"));
+    const { actor, grant } = actorAnswering(ok);
+
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const rejection = expect(
+      turnOnNotifications({
+        identityNumber: IDENTITY,
+        origin: ORIGIN,
+        actor,
+        device: appState(),
+        consented: false,
+      }),
+    ).rejects.toThrow("offline");
+    await vi.runAllTimersAsync();
+    await rejection;
+
+    expect(switchAppOn).not.toHaveBeenCalled();
     expect(grant).not.toHaveBeenCalled();
   });
 
