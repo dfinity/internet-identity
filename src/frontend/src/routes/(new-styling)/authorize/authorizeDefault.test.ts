@@ -57,4 +57,26 @@ describe("authorizeDefault", () => {
       expect(handleError).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the access level, session length and sharing choice of the sign-in", async () => {
+    signIn(() => accountRead(BigInt(1)));
+    const maxTimeToLive = BigInt(600_000_000_000);
+    authorizationStore.authorize(
+      Promise.resolve(BigInt(1)),
+      "read-only",
+      maxTimeToLive,
+      false,
+    );
+
+    signIn(() => accountRead(BigInt(2)));
+    await authorizeDefault();
+
+    const authorized = get(authorizedStore);
+    await expect(authorized?.accountNumberPromise).resolves.toBe(BigInt(2));
+    expect(authorized).toMatchObject({
+      accessLevel: "read-only",
+      maxTimeToLive,
+      shouldShareAsBefore: false,
+    });
+  });
 });
