@@ -24,6 +24,7 @@ use internet_identity_interface::internet_identity::types::{
 const OTHER_PHONE_SEED: u8 = 60;
 /// The seed of the key the ICP Alerts install on that phone signs with.
 const OTHER_PHONE_ALERTS_SEED: u8 = 110;
+/// The push endpoint of that install.
 const OTHER_PHONE_ALERTS_ENDPOINT: &str = "https://alerts.push.example/other-device";
 
 fn try_list(
@@ -58,7 +59,7 @@ fn only_application(
 }
 
 /// [`APP`] as ICP Alerts alone delivers it, never notified yet.
-fn delivered_by_alerts() -> NotificationAppApplication {
+fn application_delivered_by_alerts() -> NotificationAppApplication {
     NotificationAppApplication {
         origin: APP.to_string(),
         last_notified: None,
@@ -68,7 +69,8 @@ fn delivered_by_alerts() -> NotificationAppApplication {
     }
 }
 
-fn on_phone(env: &PocketIc, phone: &Phone) -> NotificationAppApplication {
+/// The one app allowed by the identity of `phone`, as the ICP Alerts install there lists it.
+fn only_application_on_phone(env: &PocketIc, phone: &Phone) -> NotificationAppApplication {
     only_application(env, phone.canister_id, alerts(), phone.anchor)
 }
 
@@ -186,10 +188,10 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
                 .expect("list refused")
                 .applications,
             vec![
-                delivered_by_alerts(),
+                application_delivered_by_alerts(),
                 NotificationAppApplication {
                     origin: OTHER_APP.to_string(),
-                    ..delivered_by_alerts()
+                    ..application_delivered_by_alerts()
                 },
             ]
         );
@@ -199,9 +201,12 @@ fn should_list_the_apps_the_identity_allows_and_no_others() -> Result<(), Reject
         .expect("revoke refused");
 
     for key in [safari(), alerts()] {
-        let listed = try_list(&env, canister_id, key, anchor).expect("list refused");
-        assert_eq!(listed.identity_name, None);
-        assert_eq!(listed.applications, vec![delivered_by_alerts()]);
+        let application_list = try_list(&env, canister_id, key, anchor).expect("list refused");
+        assert_eq!(application_list.identity_name, None);
+        assert_eq!(
+            application_list.applications,
+            vec![application_delivered_by_alerts()]
+        );
     }
 
     deliver(&env, canister_id, recipient, 1, 201);
@@ -232,9 +237,9 @@ fn should_answer_the_identitys_name_and_when_it_was_created() -> Result<(), Reje
         .expect("a new identity has a creation time");
 
     for key in [safari(), alerts()] {
-        let listed = try_list(&env, canister_id, key, anchor).expect("list refused");
-        assert_eq!(listed.identity_name, identity_name);
-        assert_eq!(listed.identity_created_at, Some(created_at));
+        let application_list = try_list(&env, canister_id, key, anchor).expect("list refused");
+        assert_eq!(application_list.identity_name, identity_name);
+        assert_eq!(application_list.identity_created_at, Some(created_at));
     }
     Ok(())
 }
@@ -271,13 +276,14 @@ fn should_list_each_identity_on_a_shared_install_with_its_own_name_and_apps(
         (anchor, Some("Alice"), APP),
         (other_anchor, None, OTHER_APP),
     ] {
-        let listed = try_list(&env, canister_id, alerts(), listed_anchor).expect("list refused");
-        assert_eq!(listed.identity_name.as_deref(), identity_name);
+        let application_list =
+            try_list(&env, canister_id, alerts(), listed_anchor).expect("list refused");
+        assert_eq!(application_list.identity_name.as_deref(), identity_name);
         assert_eq!(
-            listed.applications,
+            application_list.applications,
             vec![NotificationAppApplication {
                 origin: origin.to_string(),
-                ..delivered_by_alerts()
+                ..application_delivered_by_alerts()
             }]
         );
     }
@@ -291,13 +297,13 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
     install_alerts(&env, phone.canister_id, phone.anchor);
     let maybe_duplicate = NotificationAppApplication {
         unlinked_installed_apps: vec![chrome_on_a_mac()],
-        ..delivered_by_alerts()
+        ..application_delivered_by_alerts()
     };
-    assert_eq!(on_phone(&env, &phone), maybe_duplicate);
+    assert_eq!(only_application_on_phone(&env, &phone), maybe_duplicate);
 
     switch_off(&env, &phone);
     assert_eq!(
-        on_phone(&env, &phone),
+        only_application_on_phone(&env, &phone),
         NotificationAppApplication {
             muted: true,
             ..maybe_duplicate
@@ -306,10 +312,10 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
 
     let phone = link(&env, phone);
     assert_eq!(
-        on_phone(&env, &phone),
+        only_application_on_phone(&env, &phone),
         NotificationAppApplication {
             delivery: NotificationAppApplicationDelivery::InstalledApp,
-            ..delivered_by_alerts()
+            ..application_delivered_by_alerts()
         }
     );
 
@@ -318,10 +324,10 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
         AppDisablePwaWebPushSubscriptionResult::Ok
     );
     assert_eq!(
-        on_phone(&env, &phone),
+        only_application_on_phone(&env, &phone),
         NotificationAppApplication {
             delivery: NotificationAppApplicationDelivery::InstalledAppDisabled,
-            ..delivered_by_alerts()
+            ..application_delivered_by_alerts()
         }
     );
 }
@@ -332,7 +338,7 @@ fn should_not_name_the_device_of_an_unlinked_installed_web_app_once_it_is_disabl
     let phone = phone(&env);
     install_alerts(&env, phone.canister_id, phone.anchor);
     assert_eq!(
-        on_phone(&env, &phone).unlinked_installed_apps,
+        only_application_on_phone(&env, &phone).unlinked_installed_apps,
         vec![chrome_on_a_mac()]
     );
 
@@ -341,7 +347,10 @@ fn should_not_name_the_device_of_an_unlinked_installed_web_app_once_it_is_disabl
         AppDisablePwaWebPushSubscriptionResult::Ok
     );
 
-    assert_eq!(on_phone(&env, &phone), delivered_by_alerts());
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
+    );
 }
 
 #[test]
@@ -351,14 +360,14 @@ fn should_say_icp_alerts_delivers_while_an_account_is_not_the_installed_web_apps
     install_alerts(&env, phone.canister_id, phone.anchor);
     let phone = link(&env, phone);
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::InstalledApp
     );
 
     another_accounts_installed_app_session(&env, &phone);
 
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::NotificationApp
     );
 }
@@ -398,8 +407,12 @@ fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_
     install_alerts(&env, phone.canister_id, phone.anchor);
     let phone = link(&env, phone);
     let other_alerts = install_alerts_on_another_phone(&env, &phone);
-    let on_other_phone = || only_application(&env, phone.canister_id, other_alerts, phone.anchor);
-    assert_eq!(on_other_phone(), delivered_by_alerts());
+    let only_application_on_other_phone =
+        || only_application(&env, phone.canister_id, other_alerts, phone.anchor);
+    assert_eq!(
+        only_application_on_other_phone(),
+        application_delivered_by_alerts()
+    );
 
     disable_notification_app(
         &env,
@@ -412,10 +425,10 @@ fn should_name_an_installed_web_app_linked_elsewhere_only_once_nothing_delivers_
     .expect("disable refused");
 
     assert_eq!(
-        on_other_phone(),
+        only_application_on_other_phone(),
         NotificationAppApplication {
             unlinked_installed_apps: vec![chrome_on_a_mac()],
-            ..delivered_by_alerts()
+            ..application_delivered_by_alerts()
         }
     );
     Ok(())
@@ -431,7 +444,7 @@ fn should_not_name_an_installed_web_app_that_shares_its_entry_with_another_insta
 
     assert_eq!(
         only_application(&env, phone.canister_id, other_alerts, phone.anchor),
-        delivered_by_alerts()
+        application_delivered_by_alerts()
     );
 }
 
@@ -444,7 +457,7 @@ fn should_name_an_installed_web_app_linked_to_an_entry_unused_for_too_long_to_no
     let other_alerts = install_alerts_on_another_phone(&env, &phone);
     assert_eq!(
         only_application(&env, phone.canister_id, other_alerts, phone.anchor),
-        delivered_by_alerts()
+        application_delivered_by_alerts()
     );
 
     env.advance_time(Duration::from_secs(61 * 24 * 60 * 60));
@@ -485,7 +498,7 @@ fn should_say_the_linked_installed_web_app_is_disabled_whatever_the_installs_own
     .expect("subscribe rejected")
     .expect("subscribe refused");
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::InstalledApp
     );
 
@@ -495,7 +508,7 @@ fn should_say_the_linked_installed_web_app_is_disabled_whatever_the_installs_own
     );
 
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::InstalledAppDisabled
     );
 }
@@ -513,14 +526,14 @@ fn should_say_icp_alerts_delivers_while_a_frontend_is_only_installed_on_another_
         session_request(phone.anchor, APP, &BrowserKey::new(OTHER_PHONE_SEED)),
     );
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::InstalledApp
     );
 
     subscribe_suite_frontend(&env, phone.canister_id, session_of(&other_phone_session));
 
     assert_eq!(
-        on_phone(&env, &phone).delivery,
+        only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::NotificationApp
     );
 }

@@ -1337,6 +1337,7 @@ pub struct ListNotificationAppApplicationsRequest {
     pub anchor_number: AnchorNumber,
 }
 
+/// Why the apps that may notify an identity in one ICP Alerts install were not listed.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub enum ListNotificationAppApplicationsError {
     /// The caller signs with no key this identity is signed in from, nor with that of an ICP
