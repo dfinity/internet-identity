@@ -103,3 +103,37 @@ test("Should show error after manually navigating to authorize url", async ({
     page.getByRole("heading", { name: "Unable to connect" }),
   ).toBeVisible({ timeout: 15000 });
 });
+
+test("Should keep showing that the connection closed when the sign-in under way fails after it", async ({
+  testApp,
+  identities,
+  signInWithIdentity,
+  holdCanisterCalls,
+}) => {
+  const signing = await holdCanisterCalls("prepare_account_session");
+  await testApp.open();
+  const authPage = await testApp.closeDuringSignIn(async (authPage) => {
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled({ timeout: 15_000 });
+    await continueButton.click();
+    await signing.waitForCall();
+  });
+  const connectionClosedHeading = authPage.getByRole("heading", {
+    name: "Connection closed",
+  });
+  await expect(connectionClosedHeading).toBeVisible({ timeout: 15_000 });
+
+  const failedAnswer = authPage.waitForEvent("console", {
+    predicate: (message) =>
+      message.text().includes("Post message channel is closed"),
+    timeout: 20_000,
+  });
+  signing.release();
+  await failedAnswer;
+
+  await expect(connectionClosedHeading).toBeVisible();
+});
