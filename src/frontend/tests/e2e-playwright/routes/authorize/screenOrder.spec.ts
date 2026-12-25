@@ -1118,11 +1118,11 @@ test.describe("requests that fail", () => {
       signInWithIdentity,
     )(authPage);
     await expect(skipEmailButton(authPage)).toBeEnabled();
-    const signing = await holdCanisterCalls("prepare_icrc3_attributes");
+    const signingCalls = await holdCanisterCalls("prepare_icrc3_attributes");
     await skipEmailButton(authPage).click();
     await declineNotificationsButton(authPage).click();
-    await signing.waitForCall();
-    signing.refuse();
+    await signingCalls.waitForCall();
+    signingCalls.refuse();
 
     await authorizeScreens.expectShown(authPage, [
       "sign-in methods",

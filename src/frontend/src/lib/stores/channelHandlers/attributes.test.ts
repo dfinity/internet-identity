@@ -951,12 +951,12 @@ describe("handleIcrc3ConsentAttributes", () => {
         return { actor, authorized };
       };
       let finishSigning: () => void = () => {};
-      const signing = new Promise<unknown>((resolve) => {
+      const signingResult = new Promise<unknown>((resolve) => {
         finishSigning = () => resolve(response);
       });
       const earlierSignIn = await signInAs(
         BigInt(10_000),
-        () => signing,
+        () => signingResult,
         false,
       );
       authorizationStore.setFlow(flow);
