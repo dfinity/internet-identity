@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { appUrl, originLabel } from "$lib/utils/urlUtils";
-  import AppLogo from "./AppLogo.svelte";
+  import AppLogo from "$lib/components/ui/AppLogo.svelte";
 
   interface Props {
     origin: string;

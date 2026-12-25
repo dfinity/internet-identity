@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
+  import { TransportError } from "@icp-sdk/core/agent";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -10,6 +10,8 @@
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
   import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
+  import { handleError } from "$lib/components/utils/error";
+  import { toaster } from "$lib/components/utils/toaster";
   import { isStandalone } from "./standalone";
   import {
     decodeLinkToken,
@@ -27,10 +29,14 @@
     insideTheApp,
     launchWillWrite,
     insideTheBrowser,
+    listApps,
     type Screen,
     settleFromSettings,
     settleWithTheApp,
+    switchApp,
   } from "./screen";
+  import { withAppMuted } from "$lib/utils/notifications/alertsApps";
+  import AlertsApps from "./AlertsApps.svelte";
   import { openInSafari } from "./openInSafari";
   import { watchForInstall } from "./watchInstall";
   import { watchProbe } from "$lib/utils/notifications/watchProbe";
@@ -73,6 +79,9 @@
    * draws the wait when one is.
    */
   let waitIsWorthDrawing = $state(false);
+  /** A launch with nothing to send lands on the list of apps, so its wait is shaped like
+   *  that and not like the setup screens. */
+  let isWaitForApps = $state(false);
   let waitBackstop: ReturnType<typeof setTimeout> | undefined;
   /** However fast it was meant to be: a blank page held longer than this says less than
    *  a skeleton does. */
@@ -81,8 +90,10 @@
   /** Asked again by every path that puts the page back into `working`. */
   const beginWaiting = () => {
     waitIsWorthDrawing = false;
+    isWaitForApps = false;
     clearTimeout(waitBackstop);
     void launchWillWrite(window.location.hash).then((willWrite) => {
+      isWaitForApps = !willWrite;
       if (willWrite) {
         waitIsWorthDrawing = true;
       }
@@ -118,8 +129,24 @@
     }
   };
 
-  /** The whole of what a launch does, which is also the whole of what retrying it is. */
-  const launch = async (): Promise<Screen> => {
+  /** Shows `title` where `error` says the canister could not be reached, and any other
+   *  `error` as the general error message. */
+  const showAppsError = (title: string, error: unknown) => {
+    if (!(error instanceof TransportError)) {
+      handleError(error);
+      return;
+    }
+    console.error(error);
+    toaster.error({
+      title,
+      description: $t`Check your connection and try again.`,
+    });
+  };
+
+  /** The whole of what a launch does, which is also the whole of what retrying it is.
+   *  Throws where it fails while the list of apps is on screen. `signal` is aborted once
+   *  something newer took over, and nothing is reported after that. */
+  const launch = async (signal: AbortSignal): Promise<Screen> => {
     if (!isStandalone()) {
       return await insideTheBrowser(window.location.hash).catch(failed);
     }
@@ -139,11 +166,160 @@
             : `${window.location.pathname}?${installSourceParam(source)}`,
         );
       },
-    ).catch(failed);
+    ).catch((error: unknown) => {
+      if (screen.kind === "apps") {
+        throw error;
+      }
+      return failed(error);
+    });
     if (landed.kind === "stale-link" || landed.kind === "unusable-key") {
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
+    if (landed.kind === "ready" && landed.inTheApp && !setupUnderway) {
+      try {
+        return await listApps(landed.identityNumbers);
+      } catch (error) {
+        if (screen.kind === "apps") {
+          throw error;
+        }
+        // The setup is fine, so this is the screen that offers the list again.
+        if (!signal.aborted) {
+          showAppsError($t`Couldn't load your apps`, error);
+        }
+        return landed;
+      }
+    }
     return landed;
+  };
+
+  let isOpeningApps = $state(false);
+  /** What is loading the next screen, while its answer is on its way. */
+  let currentLoad: AbortController | undefined;
+  /** How many switches the canister has yet to answer. */
+  let numPendingSwitches = 0;
+  /** The list has yet to be read again: a switch was refused because it is outdated, or was
+   *  pressed while the list was loading, or the user came back while one was pending. */
+  let isRefreshOwed = false;
+  /** An app on the list, switched for one identity. */
+  type AppSwitch = {
+    identityNumber: bigint;
+    origin: string;
+    isMuted: boolean;
+  };
+  /** The switches the canister stored that a refresh right after them may not show yet, in
+   *  the order it answered them: the list is a query, which can reach a replica that has yet
+   *  to apply them. Emptied when a load finishes or fails, and when the last pending switch
+   *  ends with no refresh owed. */
+  let storedSwitches: AppSwitch[] = [];
+
+  const showSwitch = ({ identityNumber, origin, isMuted }: AppSwitch) => {
+    if (screen.kind === "apps") {
+      screen = {
+        kind: "apps",
+        identities: withAppMuted(
+          screen.identities,
+          identityNumber,
+          origin,
+          isMuted,
+        ),
+      };
+    }
+  };
+
+  /**
+   * Shows what `loadScreen` loads, with `storedSwitches` kept, unless another load or a
+   * switch took over meanwhile: an older answer may have been read before that switch was
+   * stored. Answers whether it is shown. A load that throws leaves what is on screen up,
+   * and so does one that fails while that is the list of apps. Both leave a refresh that is
+   * owed still owed.
+   */
+  const load = async (
+    loadScreen: (signal: AbortSignal) => Promise<Screen>,
+  ): Promise<boolean> => {
+    currentLoad?.abort();
+    const controller = new AbortController();
+    currentLoad = controller;
+    let loaded: Screen;
+    try {
+      loaded = await loadScreen(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        storedSwitches = [];
+        showAppsError($t`Couldn't load your apps`, error);
+      }
+      return false;
+    } finally {
+      if (currentLoad === controller) {
+        currentLoad = undefined;
+      }
+    }
+    if (controller.signal.aborted) {
+      return false;
+    }
+    const switchesToKeep = storedSwitches;
+    storedSwitches = [];
+    if (loaded.kind === "failed" && screen.kind === "apps") {
+      handleError(new Error(loaded.reason));
+      return false;
+    }
+    screen = loaded;
+    switchesToKeep.forEach(showSwitch);
+    isRefreshOwed = false;
+    return true;
+  };
+
+  const openApps = async (identityNumbers: bigint[]) => {
+    isOpeningApps = true;
+    try {
+      if (await load(() => listApps(identityNumbers))) {
+        // The setup ends where its apps are listed.
+        setupUnderway = false;
+      }
+    } finally {
+      isOpeningApps = false;
+    }
+  };
+
+  /** Launches again behind what is on screen. */
+  const refresh = async (): Promise<void> => {
+    if (numPendingSwitches > 0) {
+      isRefreshOwed = true;
+      return;
+    }
+    await load(launch);
+  };
+
+  /** Shown at once and taken back where the canister did not take it. */
+  const handleSwitchApp = async (
+    identityNumber: bigint,
+    origin: string,
+    isMuted: boolean,
+  ) => {
+    if (currentLoad !== undefined) {
+      currentLoad.abort();
+      isRefreshOwed = true;
+    }
+    showSwitch({ identityNumber, origin, isMuted });
+    numPendingSwitches += 1;
+    try {
+      const outcome = await switchApp(identityNumber, origin, isMuted);
+      if (outcome === "list-outdated") {
+        showSwitch({ identityNumber, origin, isMuted: !isMuted });
+        isRefreshOwed = true;
+      } else {
+        storedSwitches.push({ identityNumber, origin, isMuted });
+      }
+    } catch (error) {
+      showSwitch({ identityNumber, origin, isMuted: !isMuted });
+      showAppsError($t`Couldn't switch this app`, error);
+    } finally {
+      numPendingSwitches -= 1;
+    }
+    if (isRefreshOwed) {
+      await refresh();
+    } else if (numPendingSwitches === 0) {
+      storedSwitches = [];
+    }
   };
 
   onMount(() => {
@@ -167,7 +343,7 @@
       ) {
         return;
       }
-      screen = await launch();
+      await load(launch);
       if (screen.kind === "install" && screen.staleKey === true) {
         // The steps are about to be followed on a fragment nothing is waiting for.
         void offerAFreshInstall();
@@ -184,7 +360,7 @@
   const retryLaunch = async () => {
     screen = { kind: "working" };
     beginWaiting();
-    screen = await launch();
+    await load(launch);
   };
 
   /** iOS keeps a Home Screen app's page alive across a close, so coming back to it runs
@@ -201,12 +377,17 @@
       if (document.visibilityState !== "visible" || asking) {
         return;
       }
-      void (async () => {
-        screen = await launch();
-      })();
+      // Coming back to a finished setup is opening the app like any other time.
+      if (screen.kind === "ready" || screen.kind === "apps") {
+        setupUnderway = false;
+      }
+      void refresh();
     };
     document.addEventListener("visibilitychange", settleAgain);
-    return () => document.removeEventListener("visibilitychange", settleAgain);
+    return () => {
+      currentLoad?.abort();
+      document.removeEventListener("visibilitychange", settleAgain);
+    };
   });
 
   /** The press is answered in the button rather than by swapping the screen: the prompt
@@ -239,7 +420,7 @@
         break;
     }
     try {
-      screen = await settleWithTheApp(permission).catch(failed);
+      await load(() => settleWithTheApp(permission).catch(failed));
     } finally {
       asking = false;
     }
@@ -254,7 +435,7 @@
     }
     screen = { kind: "working" };
     beginWaiting();
-    screen = await settleFromSettings().catch(failed);
+    await load(() => settleFromSettings().catch(failed));
   };
 
   // Only while the tab is waiting for an app to register, and only for the identity whose
@@ -541,7 +722,19 @@
         <!-- `elsewhere` is on its way out of the page, so it waits here too.
              Shaped like the screen it is about to become, so settling moves nothing:
              centred around the notification in the app, bottom-aligned steps in a tab. -->
-        {#if inTheApp === true}
+        {#if inTheApp === true && isWaitForApps}
+          <div class="flex min-w-0 flex-1 flex-col items-stretch pt-7">
+            <div class="flex flex-col items-center gap-3 px-8">
+              <div class="skeleton h-8 w-1/2 rounded"></div>
+              <div class="skeleton h-6 w-full rounded"></div>
+            </div>
+            <div class="mt-8 flex flex-col gap-3">
+              {#each [0, 1, 2] as row (row)}
+                <div class="skeleton h-18 w-full rounded-3xl!"></div>
+              {/each}
+            </div>
+          </div>
+        {:else if inTheApp === true}
           <div class="flex min-w-0 flex-1 flex-col items-stretch">
             <div class={centredBlock}>
               <div class="flex h-[396px] w-[330px] items-center justify-center">
@@ -707,7 +900,10 @@
             </button>
           </div>
         </div>
+      {:else if screen.kind === "apps"}
+        <AlertsApps identities={screen.identities} onSwitch={handleSwitchApp} />
       {:else if screen.kind === "ready" && screen.inTheApp}
+        {@const { identityNumbers } = screen}
         <div class="flex min-w-0 flex-1 flex-col items-stretch">
           <div class={centredBlock}>
             <NotificationMock
@@ -726,9 +922,15 @@
             </div>
           </div>
           <div class="{actionBlock} pb-24">
-            <button class="btn btn-primary btn-xl w-full" onclick={openTheHost}>
+            <button
+              class="btn btn-primary btn-xl w-full"
+              onclick={() => void openApps(identityNumbers)}
+              disabled={isOpeningApps}
+            >
+              {#if isOpeningApps}
+                <ProgressRing />
+              {/if}
               {$t`Manage apps`}
-              <ArrowUpRightIcon class="size-5 shrink-0" aria-hidden="true" />
             </button>
           </div>
         </div>

@@ -14,10 +14,13 @@ import {
 } from "../../fixtures/notifications";
 import {
   addToHomeScreen,
+  comeBackTo,
   askToNotify,
   reportShown,
+  expectAppList,
   expectSetUp,
   IPHONE_AGENT,
+  switchTheListedApp,
   type HomeScreenApp,
 } from "../../fixtures/homeScreenApp";
 import type { TestApp } from "../../fixtures/testApp";
@@ -523,6 +526,73 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
+  test("stop for an app switched off in the app's own list, until it is switched on again @slow", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await joinTheRoomAndLeave(page);
+
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+
+    // Opening the app again lands on the list, and the canister still has it off.
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // Coming back to it without a connection leaves the list up.
+    await app.context.setOffline(true);
+    await comeBackTo(app.page);
+    await expect(app.page.getByText("Couldn't load your apps")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // A switch that can't be saved flips back.
+    await app.page.getByRole("switch").click();
+    await expect(app.page.getByText("Couldn't switch this app")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).toBeEnabled();
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+    await app.context.setOffline(false);
+
+    await someoneElseSends("while the app was off");
+
+    // Nothing observable says the pass that drops the message has run, and switching the
+    // app on before it would have that pass deliver the message.
+    await app.page.waitForTimeout(DISPATCH_PASSES_WITHIN_MS);
+
+    await switchTheListedApp(app.page, true);
+    await expectDelivery(
+      app,
+      relay,
+      "the app is on again",
+      "nothing arrived after the app was switched on again",
+    );
+    expect(
+      (await shownByTheWorker(app.context)).map(({ body }) => body),
+      "the message that arrived while the app was off was delivered anyway",
+    ).not.toContain("while the app was off");
+
+    await app.delete();
+    await relay.close();
+  });
+
   test("offer the install from settings once the app has been deleted", async ({
     browser,
     context,
@@ -767,7 +837,7 @@ test.describe("notifications on a Home Screen app", () => {
    * is what you came here for, it is not here.
    *
    * Both halves of carrying on are asserted. The screen is the visible half: a refused
-   * token leaves the app on the ready screen rather than on an error. The half that
+   * token leaves the app on its list of apps rather than on an error. The half that
    * matters is that the launch still calls `registerForAnyAnchor`, so a push endpoint
    * the service has moved reaches the canister and delivery survives it.
    */
@@ -807,9 +877,7 @@ test.describe("notifications on a Home Screen app", () => {
     // app exactly as the launch before it found it.
     const relaunched = await app.context.newPage();
     await relaunched.goto(await withAKeyNothingIsWaitingFor(installUrl));
-    await expect(
-      relaunched.getByRole("heading", { name: "You're all set" }),
-    ).toBeVisible({ timeout: 60_000 });
+    await expectAppList(relaunched);
 
     // The token is dropped from the URL only where the canister took it, so a fragment
     // still there is this launch having spent one that was refused. Read after the

@@ -1,5 +1,6 @@
-import { isCanisterError } from "$lib/utils/utils";
-import { browserAndSystem } from "$lib/utils/describeBrowser";
+import type { SetNotificationAppApplicationMutedError } from "$lib/generated/internet_identity_types";
+import { isCanisterError, throwCanisterError } from "$lib/utils/utils";
+import { browserAndSystem, describeBrowser } from "$lib/utils/describeBrowser";
 import { ensureAppKey } from "$lib/utils/notifications/notificationAppKey";
 import { registerForAnyAnchor } from "$lib/utils/notifications/subscribeDevice";
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
@@ -10,6 +11,10 @@ import {
   type LinkToken,
 } from "$lib/utils/notifications/linkToken";
 import { recordAlreadyInstalled } from "$lib/utils/notifications/alreadyInstalled";
+import {
+  readAlertsApps,
+  type AlertsIdentity,
+} from "$lib/utils/notifications/alertsApps";
 import { appKeyActor } from "./appKeyActor";
 import { linkWithToken, type LinkOutcome } from "./link";
 import {
@@ -39,8 +44,12 @@ export type Screen =
   | { kind: "ask" }
   /** The app, with the permission refused. Only iOS Settings can lift it. */
   | { kind: "blocked" }
-  /** Delivering; `inTheApp` is which document this is. */
-  | { kind: "ready"; inTheApp: boolean }
+  /** Delivering; `inTheApp` is which document this is. The app is the one that knows
+   *  which identities it delivers for. */
+  | { kind: "ready"; inTheApp: false }
+  | { kind: "ready"; inTheApp: true; identityNumbers: bigint[] }
+  /** The app, listing the apps that notify through it. */
+  | { kind: "apps"; identities: AlertsIdentity[] }
   /** The app, with no identity pointing at it. */
   | { kind: "orphaned" }
   /** The app, carrying a link it could not spend: a refused token, or an unreadable fragment. */
@@ -199,8 +208,10 @@ export const insideTheApp = async (
     onTokenSpent();
   }
 
-  // The link that just ran is ahead of what the store held when this launch began.
-  const appId = outcome?.status === "linked" ? outcome.appId : record.appId;
+  // A link is ahead of what the store held when this launch began, also where another
+  // launch of this page ran it: coming back while linking starts one with the same token.
+  const appId =
+    outcome?.status === "linked" ? outcome.appId : (await ensureAppKey()).appId;
   // No record means nothing has ever linked this app, which reads as no anchors.
   const anchors = appId === undefined ? [] : await appAnchors(actor, appId);
   if (anchors.length === 0 && outcome?.status === "token-refused") {
@@ -230,7 +241,53 @@ const settle = async (
     // Every identity pointing at this app has it switched off or is signed out; the app itself is intact.
     return { kind: "unlinked" };
   }
-  return { kind: "ready", inTheApp: true };
+  return { kind: "ready", inTheApp: true, identityNumbers: anchors };
+};
+
+/** The apps that notify each of `identityNumbers` through this app. */
+export const listApps = async (identityNumbers: bigint[]): Promise<Screen> => {
+  const [actor, thisDevice] = await Promise.all([
+    ensureAppKey().then(appKeyActor),
+    describeBrowser(),
+  ]);
+  return {
+    kind: "apps",
+    identities: await readAlertsApps(actor, identityNumbers, thisDevice),
+  };
+};
+
+/** Switches the app at `origin` off, or back on, for one identity on this device.
+ *  `list-outdated` where that is no longer possible since the apps were listed: ICP Alerts
+ *  stopped notifying the identity here, because it signed out or switched ICP Alerts off,
+ *  or the identity withdrew the app's permission. */
+export const switchApp = async (
+  identityNumber: bigint,
+  origin: string,
+  isMuted: boolean,
+): Promise<"switched" | "list-outdated"> => {
+  const actor = await appKeyActor(await ensureAppKey());
+  try {
+    await actor
+      .set_notification_app_application_muted({
+        anchor_number: identityNumber,
+        origin,
+        muted: isMuted,
+      })
+      .then(throwCanisterError);
+    return "switched";
+  } catch (error) {
+    if (isCanisterError<SetNotificationAppApplicationMutedError>(error)) {
+      switch (error.type) {
+        case "NoNotificationApp":
+        case "InvalidBrowserKey":
+        case "NotificationsNotAllowed":
+          return "list-outdated";
+        case "InternalCanisterError":
+          throw error;
+      }
+    }
+    throw error;
+  }
 };
 
 /** Settles against the canister as the app, for a permission the page has just read. */

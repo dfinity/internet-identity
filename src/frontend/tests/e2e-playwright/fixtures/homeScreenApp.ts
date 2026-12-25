@@ -71,6 +71,34 @@ export const expectSetUp = async (app: HomeScreenApp): Promise<void> => {
   ).toBeVisible({ timeout: 30_000 });
 };
 
+/** Waits until the app shows the list of apps that notify through it, which is where
+ *  every launch after the setup lands. */
+export const expectAppList = async (page: Page): Promise<void> => {
+  await expect(page.getByRole("heading", { name: "Your apps" })).toBeVisible({
+    timeout: 60_000,
+  });
+};
+
+/** What the page is told when the user returns to the app: iOS keeps it alive across a
+ *  close, and the document it was left on becomes visible again. */
+export const comeBackTo = async (page: Page): Promise<void> => {
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+};
+
+/** Switches the only app in the list, and waits until the canister has taken it. */
+export const switchTheListedApp = async (
+  page: Page,
+  isOn: boolean,
+): Promise<void> => {
+  const toggle = page.getByRole("switch");
+  await expect(toggle).toBeChecked({ checked: !isOn });
+  await toggle.click();
+  await expect(toggle).toBeEnabled({ timeout: 30_000 });
+  await expect(toggle).toBeChecked({ checked: isOn });
+};
+
 /**
  * Asks the app to request notification consent, and says what happened if the ceremony
  * does not finish.
