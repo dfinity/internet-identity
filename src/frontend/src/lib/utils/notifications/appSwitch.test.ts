@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-vi.mock("./browserActor", () => ({ browserKeyActor: vi.fn() }));
-import type { ActorSubclass } from "@icp-sdk/core/agent";
-import type { _SERVICE } from "$lib/generated/internet_identity_types";
+vi.mock("./browserActor", () => ({
+  browserKeyActor: () =>
+    Promise.resolve({
+      list_notification_app_applications: () =>
+        Promise.resolve({ Err: { NoNotificationApp: null } }),
+    }),
+}));
 import type { AlertsApp } from "./alertsApps";
 import { isAppSwitchedOff, isSwitchedOffIn } from "./appSwitch";
-import { browserKeyActor } from "./browserActor";
 
 const ORIGIN = "https://app.example";
 
@@ -65,11 +68,6 @@ describe("isSwitchedOffIn", () => {
 
 describe("isAppSwitchedOff", () => {
   it("rejects where ICP Alerts is off for the identity", async () => {
-    vi.mocked(browserKeyActor).mockResolvedValue({
-      list_notification_app_applications: () =>
-        Promise.resolve({ Err: { NoNotificationApp: null } }),
-    } as unknown as ActorSubclass<_SERVICE>);
-
     await expect(
       isAppSwitchedOff(BigInt(10_000), ORIGIN),
     ).rejects.toMatchObject({ type: "NoNotificationApp" });

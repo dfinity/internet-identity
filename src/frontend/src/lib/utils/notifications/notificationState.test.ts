@@ -592,7 +592,7 @@ describe("where a Home Screen app delivers", () => {
   const appStatus = vi.mocked(browserAppStatus);
   const donor = vi.mocked(deviceHasDonorIdentity);
   const saidSo = vi.mocked(saidAlreadyInstalled);
-  const switchedOff = vi.mocked(isAppSwitchedOff);
+  const switchedOffStatus = vi.mocked(isAppSwitchedOff);
 
   const actorGranting = (granted: boolean) =>
     ({
@@ -629,7 +629,7 @@ describe("where a Home Screen app delivers", () => {
     } as never);
     donor.mockResolvedValue(false);
     saidSo.mockResolvedValue(false);
-    switchedOff.mockResolvedValue(false);
+    switchedOffStatus.mockResolvedValue(false);
   });
 
   afterEach(() => {
@@ -729,19 +729,19 @@ describe("where a Home Screen app delivers", () => {
 
     it("asks where the user switched this dapp off in the app", async () => {
       appStatus.mockResolvedValue({ kind: "app", app: app() });
-      switchedOff.mockResolvedValue(true);
+      switchedOffStatus.mockResolvedValue(true);
 
       await expect(resolve(true)).resolves.toMatchObject({
         screen: "enable",
         consented: true,
         installFirst: false,
       });
-      expect(switchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+      expect(switchedOffStatus).toHaveBeenCalledWith(IDENTITY, ORIGIN);
     });
 
     it("asks where it can't be read whether this dapp is switched off in the app", async () => {
       appStatus.mockResolvedValue({ kind: "app", app: app() });
-      switchedOff.mockRejectedValue(new Error("offline"));
+      switchedOffStatus.mockRejectedValue(new Error("offline"));
 
       await expect(resolve(true)).resolves.toMatchObject({
         screen: "enable",
@@ -811,7 +811,7 @@ describe("where a Home Screen app delivers", () => {
 
     it("is not granted where the user switched this dapp off in the app", async () => {
       appStatus.mockResolvedValue({ kind: "app", app: app() });
-      switchedOff.mockResolvedValue(true);
+      switchedOffStatus.mockResolvedValue(true);
       await expect(granted(true)).resolves.toBe(false);
     });
 
