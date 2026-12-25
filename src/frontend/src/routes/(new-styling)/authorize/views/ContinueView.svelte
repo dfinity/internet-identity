@@ -606,7 +606,13 @@
         await loadAccountsViaActor(actor, identityNumber, signal);
         return;
       }
-      accounts = [...(accounts ?? []), createdAccount];
+      // The accounts can have been read again meanwhile, with this one.
+      accounts = [
+        ...(accounts ?? []).filter(
+          ({ account_number }) => account_number[0] !== createdAccountNumber,
+        ),
+        createdAccount,
+      ];
       if (account.isDefaultSignIn) {
         defaultAccountNumber = createdAccountNumber;
       }

@@ -185,7 +185,7 @@ interface AccountUpdate {
  *  An identity can have only a few accounts at an app, which bounds it. */
 let accountUpdates: AccountUpdate[] = [];
 
-const accountUpdatesOf = (
+const findAccountUpdates = (
   identityNumber: bigint,
   effectiveOrigin: string,
 ): AccountUpdate[] =>
@@ -198,7 +198,7 @@ const accountUpdatesOf = (
 /** Remembers in this window what the user changed, for `readAccounts` and
  *  `readDefaultAccountNumber`. */
 export const rememberAccountUpdate = (update: AccountUpdate): void => {
-  const earlierUpdate = accountUpdatesOf(
+  const earlierUpdate = findAccountUpdates(
     update.identityNumber,
     update.effectiveOrigin,
   ).find(({ account }) =>
@@ -207,7 +207,9 @@ export const rememberAccountUpdate = (update: AccountUpdate): void => {
     ),
   );
   accountUpdates = [
-    ...accountUpdates.filter((other) => other !== earlierUpdate),
+    ...accountUpdates.filter(
+      (accountUpdate) => accountUpdate !== earlierUpdate,
+    ),
     {
       ...update,
       previousAccountNumber:
@@ -231,9 +233,10 @@ const findPrimaryAccountNumber = async (
   const primaryPrincipal = accountRecords.find(
     ({ accountNumber }) => accountNumber === undefined,
   )?.record.accountPrincipal;
-  const primaryUpdate = accountUpdatesOf(identityNumber, effectiveOrigin).find(
-    ({ previousAccountNumber }) => previousAccountNumber === undefined,
-  );
+  const primaryUpdate = findAccountUpdates(
+    identityNumber,
+    effectiveOrigin,
+  ).find(({ previousAccountNumber }) => previousAccountNumber === undefined);
   return (
     primaryUpdate?.account.account_number[0] ??
     accountRecords.find(
@@ -262,9 +265,10 @@ export const readAccounts = async (
     primaryAccountNumber !== undefined
       ? { ...account, account_number: [primaryAccountNumber] }
       : account;
-  const updatedAccounts = accountUpdatesOf(identityNumber, effectiveOrigin).map(
-    ({ account }) => withCurrentNumber(account),
-  );
+  const updatedAccounts = findAccountUpdates(
+    identityNumber,
+    effectiveOrigin,
+  ).map(({ account }) => withCurrentNumber(account));
   return [
     ...accounts
       .map(withCurrentNumber)
@@ -293,7 +297,7 @@ export const readDefaultAccountNumber = async (
     identityNumber,
     effectiveOrigin,
   );
-  const defaultUpdate = accountUpdatesOf(identityNumber, effectiveOrigin)
+  const defaultUpdate = findAccountUpdates(identityNumber, effectiveOrigin)
     .filter(({ isDefault }) => isDefault)
     .at(-1);
   return (
