@@ -24,12 +24,13 @@ export const authorizeDefault = async (): Promise<void> => {
     if (isStale()) {
       return;
     }
+    // What the user chose for this sign-in still holds after a switch.
+    const previousAuthorized = get(authorizedStore);
     authorizationStore.authorize(
       Promise.resolve(accountNumber),
-      "full-access",
-      undefined,
-      // Who asked to be asked at this sign-in is still asked after a switch.
-      get(authorizedStore)?.shouldShareAsBefore,
+      previousAuthorized?.accessLevel ?? "full-access",
+      previousAuthorized?.maxTimeToLive,
+      previousAuthorized?.shouldShareAsBefore,
     );
   } catch (error) {
     if (isStale()) {
