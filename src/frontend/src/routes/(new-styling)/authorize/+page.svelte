@@ -318,9 +318,9 @@
     timeoutMs = 15_000,
   ): Promise<string | undefined> =>
     new Promise((resolve) => {
-      const originOf = (context: AuthorizationContext | undefined) =>
+      const getSignInOrigin = (context: AuthorizationContext | undefined) =>
         context?.effectiveOrigin ?? context?.silentOneClickOrigin;
-      const currentOrigin = originOf(get(authorizationStore));
+      const currentOrigin = getSignInOrigin(get(authorizationStore));
       if (currentOrigin !== undefined) {
         resolve(currentOrigin);
         return;
@@ -335,7 +335,7 @@
       };
       const timer = setTimeout(() => finish(undefined), timeoutMs);
       const unsubscribe = authorizationStore.subscribe((context) => {
-        const origin = originOf(context);
+        const origin = getSignInOrigin(context);
         if (origin !== undefined) {
           finish(origin);
         }
