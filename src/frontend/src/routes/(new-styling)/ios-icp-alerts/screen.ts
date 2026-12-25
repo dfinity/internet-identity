@@ -170,19 +170,24 @@ export const launchWillWrite = async (hash: string): Promise<boolean> => {
   }
 };
 
-/** `onTokenSpent` runs for a token the canister took, so the page can drop it from the URL. */
+/** `onTokenSpent` runs for a token the canister took, so the page can drop it from the URL.
+ *  Rejects once `signal` is aborted, but never between presenting a token and writing down
+ *  what became of it. */
 export const insideTheApp = async (
   hash: string,
   permission: NotificationPermission,
   onTokenSpent: () => void,
+  signal: AbortSignal,
 ): Promise<Screen> => {
   const record = await ensureAppKey();
+  signal.throwIfAborted();
   // Only this page knows it is the installed app and what it is running on. The worker
   // cannot ask: an iPad in desktop mode is a Mac to anything reading the user agent
   // alone, and `maxTouchPoints`, which tells them apart, is not on a worker's navigator.
   const { os } = browserAndSystem();
   void rememberInstalled("Ios" in os || "Ipados" in os);
   const actor = await appKeyActor(record);
+  signal.throwIfAborted();
 
   // The Home Screen entry replays the URL captured at install, key and all, so every
   // launch after the first presents a key the canister has already spent. Answering it
@@ -213,19 +218,23 @@ export const insideTheApp = async (
   // launch of this page ran it: coming back while linking starts one with the same token.
   const appId =
     outcome?.status === "linked" ? outcome.appId : (await ensureAppKey()).appId;
+  signal.throwIfAborted();
   // No record means nothing has ever linked this app, which reads as no anchors.
   const anchors = appId === undefined ? [] : await appAnchors(actor, appId);
+  signal.throwIfAborted();
   if (anchors.length === 0 && outcome?.status === "token-refused") {
     return { kind: "stale-link" };
   }
-  return await settle(permission, actor, anchors);
+  return await settle(permission, actor, anchors, signal);
 };
 
-/** Where this launch lands, for a permission in whichever state it is in. */
+/** Where this launch lands, for a permission in whichever state it is in. Rejects where
+ *  `signal` is aborted before this app registers for push. */
 const settle = async (
   permission: NotificationPermission,
   actor: Awaited<ReturnType<typeof appKeyActor>>,
   anchors: bigint[],
+  signal: AbortSignal,
 ): Promise<Screen> => {
   if (anchors.length === 0) {
     // Nothing to register for: what is registered is named for an anchor the app serves.
@@ -238,7 +247,7 @@ const settle = async (
     return { kind: "ask" };
   }
   // Registered on every launch and not only the one that linked: the push service hands out a new endpoint whenever it likes.
-  if (!(await registerForAnyAnchor(anchors, actor))) {
+  if (!(await registerForAnyAnchor(anchors, actor, signal))) {
     // Every identity pointing at this app has it switched off or is signed out; the app itself is intact.
     return { kind: "unlinked" };
   }
@@ -303,20 +312,24 @@ export const switchApp = async (
   }
 };
 
-/** Settles against the canister as the app, for a permission the page has just read. */
+/** Settles against the canister as the app, for a permission the page has just read.
+ *  Rejects once `signal` is aborted. */
 export const settleWithTheApp = async (
   permission: NotificationPermission,
+  signal: AbortSignal,
 ): Promise<Screen> => {
   const record = await ensureAppKey();
   const actor = await appKeyActor(record);
+  signal.throwIfAborted();
   const anchors =
     record.appId === undefined ? [] : await appAnchors(actor, record.appId);
-  return await settle(permission, actor, anchors);
+  signal.throwIfAborted();
+  return await settle(permission, actor, anchors, signal);
 };
 
 /** iOS Settings is the only place a refused permission can be lifted. */
-export const settleFromSettings = (): Promise<Screen> =>
-  settleWithTheApp(Notification.permission);
+export const settleFromSettings = (signal: AbortSignal): Promise<Screen> =>
+  settleWithTheApp(Notification.permission, signal);
 
 const checkWhatTheySay = async (identityNumber: bigint): Promise<Screen> => {
   const status = await browserAppStatus(identityNumber);

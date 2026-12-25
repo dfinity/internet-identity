@@ -200,18 +200,23 @@ const anotherAnchorMayAnswer = (error: unknown): boolean => {
 };
 
 /** Taking the first anchor alone would let a single identity whose reference is switched off end every launch.
- * One subscription for the whole walk: minting per anchor would hand out a new endpoint for each one. */
+ * One subscription for the whole walk: minting per anchor would hand out a new endpoint for each one.
+ * Rejects once `signal` is aborted, except where it subscribed already: that dropped the endpoint the canister holds. */
 export const registerForAnyAnchor = async (
   anchors: bigint[],
   caller: ActorSubclass<_SERVICE>,
+  signal: AbortSignal,
 ): Promise<boolean> => {
   // Before anything is fetched, because every launch of the installed app comes through
   // here and the push service usually hands back the address it already gave us. An
   // anchor already registered at it needs no key, no derivation and no write.
   const held = await currentDeviceSubscription();
+  signal.throwIfAborted();
   if (held !== undefined) {
     for (const anchor of anchors) {
-      if (await registeredAt(caller, anchor, held)) {
+      const isRegistered = await registeredAt(caller, anchor, held);
+      signal.throwIfAborted();
+      if (isRegistered) {
         return true;
       }
     }
@@ -224,6 +229,9 @@ export const registerForAnyAnchor = async (
   for (const anchor of anchors) {
     try {
       const keys = await prepareSubscription(anchor, caller);
+      if (live === undefined) {
+        signal.throwIfAborted();
+      }
       // Once for the whole walk. Subscribing again would hand out a new endpoint and
       // drop the one the anchors already refused through.
       live ??= (await usableSubscription(keys)).subscription;

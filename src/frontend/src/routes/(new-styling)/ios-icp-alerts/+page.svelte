@@ -148,8 +148,8 @@
   };
 
   /** The whole of what a launch does, which is also the whole of what retrying it is.
-   *  Throws where it fails while the list of apps is on screen. `signal` is aborted once
-   *  something newer took over, and nothing is reported after that. */
+   *  Throws where it fails while the list of apps is on screen, and once `signal` is
+   *  aborted because something newer took over. Nothing is reported after that. */
   const launch = async (signal: AbortSignal): Promise<Screen> => {
     if (!isStandalone()) {
       return await insideTheBrowser(window.location.hash).catch(failed);
@@ -170,8 +170,9 @@
             : `${window.location.pathname}?${installSourceParam(source)}`,
         );
       },
+      signal,
     ).catch((error: unknown) => {
-      if (screen.kind === "apps") {
+      if (screen.kind === "apps" || signal.aborted) {
         throw error;
       }
       return failed(error);
@@ -448,7 +449,9 @@
         break;
     }
     try {
-      await load(() => settleWithTheApp(permission).catch(failed));
+      await load((signal) =>
+        settleWithTheApp(permission, signal).catch(failed),
+      );
     } finally {
       asking = false;
     }
@@ -463,7 +466,7 @@
     }
     screen = { kind: "working" };
     beginWaiting();
-    await load(() => settleFromSettings().catch(failed));
+    await load((signal) => settleFromSettings(signal).catch(failed));
   };
 
   // Only while the tab is waiting for an app to register, and only for the identity whose
