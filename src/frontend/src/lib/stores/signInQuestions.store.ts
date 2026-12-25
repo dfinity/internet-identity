@@ -26,14 +26,18 @@ import { waitForStore } from "$lib/utils/utils";
  *  takes it in. */
 const MAX_WAITING_REQUESTS = 100;
 
+/** What a question of the app asks the user for: details to share, or permission to
+ *  notify. */
 type QuestionKind = "attributes" | "notifications";
 
+/** A question of the app that waits for the user or for a sign-in. */
 interface QuestionState {
   kind: QuestionKind;
   /** The authorization the user answered as. Another one asks again. */
   answeredAs: Authorized | undefined;
 }
 
+/** A sign-in of the app that has not been sent. */
 interface SignInState {
   /** The questions this sign-in is held for. */
   questions: QuestionState[];
@@ -45,6 +49,7 @@ interface SignInState {
   checkedOrigin: string | undefined;
 }
 
+/** Everything the app asked for in this window and still waits for. */
 interface RequestsState {
   /** Received and not released yet, oldest first. */
   questions: QuestionState[];
@@ -72,6 +77,8 @@ const requestsStore = derived(
     authorized: authorizedIdentity?.authorized,
   }),
 );
+/** The waiting requests, with who the user is authorized as now, `undefined` before that and
+ *  during a switch of identity. */
 type Requests = RequestsState & { authorized: Authorized | undefined };
 
 /** Whether the user can still choose which identity the app is signed in as: until the
@@ -91,7 +98,7 @@ const isAnswered = (
 const hasTurn = (requests: Requests, question: QuestionState): boolean => {
   const [signIn] = requests.signIns;
   const waitingQuestions = (signIn ?? requests).questions.filter(
-    (other) => !isAnswered(requests, other),
+    (heldQuestion) => !isAnswered(requests, heldQuestion),
   );
   if (question.kind === "notifications") {
     if (requests.authorized === undefined) {
@@ -110,6 +117,7 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
   );
 };
 
+/** What the handler of a question uses to ask it in turn and to release its answer. */
 export interface Question {
   /** Resolves once the question may be asked, or rejects once `signal` is aborted. */
   waitForTurn: (signal?: AbortSignal) => Promise<void>;
@@ -206,6 +214,8 @@ const releaseQuestions = (questions: QuestionState[]): void => {
   });
 };
 
+/** What the handler of a sign-in uses to wait for its questions and to release their
+ *  answers. */
 export interface SignIn {
   /** Resolves once every question this sign-in is held for, or every one of `kind`, is
    *  answered as `authorized`, or once the user is no longer authorized as that. */
@@ -272,7 +282,9 @@ export const receiveSignIn = (): SignIn => {
     close: (isSent) => {
       requestsInternal.update((requests) => ({
         ...requests,
-        signIns: requests.signIns.filter((other) => other !== signIn),
+        signIns: requests.signIns.filter(
+          (waitingSignIn) => waitingSignIn !== signIn,
+        ),
         isSignInSent: requests.isSignInSent || isSent,
       }));
     },
