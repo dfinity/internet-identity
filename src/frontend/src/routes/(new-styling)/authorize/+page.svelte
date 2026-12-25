@@ -41,6 +41,10 @@
   } from "$lib/stores/attributeConsent.store";
   import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
   import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
+  import {
+    authorizeOneClick,
+    continueInRegularFlow,
+  } from "$lib/stores/appAccount.store";
 
   // --- OpenID resume imports ---
   import {
@@ -146,12 +150,14 @@
       (openIdResumeProcessing ||
         $authorizationStore?.effectiveOrigin === undefined),
   );
-  // Upgrading signs in as the upgraded identity, so it is offered only until the user has
-  // authorized: a question asked after that is about the identity they authorized as. The
-  // first sign-in with an organization continues as the identity from there.
+  // Upgrading signs in as the upgraded identity, so it is offered only while the user may
+  // choose one, and only until they have authorized: a question asked after that is about
+  // the identity they authorized as. The first sign-in with an organization continues as
+  // the identity from there.
   const isUpgradeOffered = $derived(
     ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
       screen.type === "sign-in" &&
+      screen.isIdentitySwitchable &&
       ssoNormalLogin === undefined,
   );
 
@@ -204,8 +210,7 @@
       if (replay?.type !== "signIn") {
         throw new Error("Gated SSO sign-in did not resolve after normal login");
       }
-      authorizationStore.setFlow({ type: "1-click-sso", domain });
-      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      authorizeOneClick({ type: "1-click-sso", domain });
     } catch (e) {
       ssoNormalLoginBusy = false;
       if (isOpenIdCancelError(e)) {
@@ -372,11 +377,9 @@
     initiateOpenId(syntheticConfig);
   };
 
-  /** Ends a 1-click sign-in that can't go on: the user signs in on the regular
-   *  screens, and requests that wait for the flow are answered for that one. */
   const fallBackToRegularFlow = () => {
     openIdResumeProcessing = false;
-    authorizationStore.setFlow({ type: "regular" });
+    continueInRegularFlow();
   };
 
   /** Process the OpenID callback and authorize. */
@@ -525,13 +528,11 @@
         throw e;
       }
     }
-    authorizationStore.setFlow(
+    authorizeOneClick(
       ssoDomain !== null
         ? { type: "1-click-sso", domain: ssoDomain }
         : { type: "1-click-openid", issuer: config.issuer },
     );
-    // 1-click OpenID flow: no access-level toggle, always full access.
-    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     directOpenIdFunnel.trigger(DirectOpenIdEvents.RedirectToApp);
   };
 
@@ -777,6 +778,7 @@
     displayOrigin={$establishedChannelStore.origin}
     requestedMaxTimeToLive={$requestedMaxTimeToLiveStore}
     isHeld={screen.isHeld}
+    isIdentitySwitchable={screen.isIdentitySwitchable}
     onAuthorize={handleAuthorize}
   />
 {/snippet}

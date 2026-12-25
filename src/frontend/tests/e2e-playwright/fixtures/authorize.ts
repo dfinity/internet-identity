@@ -49,6 +49,43 @@ export class AuthorizePage {
     return this.#page;
   }
 
+  /** On the Continue screen, shows all options, and adds and picks an account named
+   *  `name`, which becomes the default sign-in with `isDefaultSignIn`. */
+  async addAccount(
+    name: string,
+    { isDefaultSignIn = false }: { isDefaultSignIn?: boolean } = {},
+  ): Promise<void> {
+    await this.#page
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await this.#page
+      .getByRole("button", { name: "Add another account" })
+      .click();
+    await this.#page.getByLabel("Account name").fill(name);
+    await this.#page
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .setChecked(isDefaultSignIn);
+    await this.#page.getByRole("button", { name: "Create account" }).click();
+    const account = this.#page.getByRole("radio", { name });
+    await account.click();
+    await expect(account).toBeChecked();
+  }
+
+  /** Checks that the dialog to add or edit an account can't be closed while it saves, which
+   *  the button named `savingLabel` shows. */
+  async expectAccountDialogHeld(savingLabel: string): Promise<void> {
+    const dialog = this.#page.getByRole("dialog");
+    const savingButton = dialog.getByRole("button", { name: savingLabel });
+    await expect(savingButton).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Close" })).toBeHidden();
+    // Chromium closes a dialog on the third Escape in a row, even where the page
+    // prevents it.
+    for (let numPresses = 0; numPresses < 3; numPresses++) {
+      await this.#page.keyboard.press("Escape");
+    }
+    await expect(savingButton).toBeVisible();
+  }
+
   /** On the Continue screen, shows all options and unticks "Share same details as
    *  before", so an attribute request at this sign-in asks for consent. */
   async uncheckShareAsBefore(): Promise<void> {

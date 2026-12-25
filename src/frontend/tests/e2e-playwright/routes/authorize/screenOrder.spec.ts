@@ -724,6 +724,10 @@ test.describe("1-click sign-ins", () => {
           port: SSO_OPENID_PORT,
           claims: { name: "Jane Doe", email: "jane.doe@example.com" },
         },
+        {
+          port: DEFAULT_OPENID_PORT,
+          claims: { name: "Mary Major", email: "mary.major@example.com" },
+        },
       ],
     },
   });
@@ -889,6 +893,70 @@ test.describe("1-click sign-ins", () => {
           continueAs(identities[0].identityNumber, signInWithIdentity),
         ),
       );
+    });
+
+    test(`signs a 1-click ${name} app in with the hinted account`, async ({
+      context,
+      openIdUsers,
+      signInWithOpenId,
+      signUpWithOpenIdPopup,
+      openSsoPopup,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const hint = await scriptedApp.hintFor(async (page) => {
+        await signUpWithOpenIdPopup(
+          page,
+          async () => {
+            if (name === "SSO") {
+              await openSsoPopup(page, SSO_DISCOVERY_DOMAIN, "signin");
+              return;
+            }
+            await page.getByRole("button", { name: user.issuer.name }).click();
+          },
+          user.id,
+        );
+        await new AuthorizePage(page).addAccount("Work account");
+        await page
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+      });
+      const workPublicKey = await scriptedApp.signedInPublicKey();
+      await context.clearCookies();
+
+      const authPage = await scriptedApp.open([signInRequest()], {
+        query: { ...query(user.issuer.url), hint },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      });
+
+      expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+      ]);
+    });
+
+    test(`answers a 1-click ${name} app that only asks for details`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [attributesRequest([ownEmailKey(user.issuer.url)])],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+
+      expect(await scriptedApp.sharedDetails()).toContain(user.claims.email);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+      ]);
     });
 
     test(`asks for details after a canceled 1-click ${name} sign-in`, async ({
@@ -1298,6 +1366,534 @@ test.describe("switching identity", () => {
       "email prompt",
       "attributes loading",
       "email prompt",
+      "redirect",
+    ]);
+  });
+});
+
+test.describe("an app that hints at its user", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Hinted" }, { name: "Last used" }],
+    },
+    openIdConfig: {
+      createUsers: [
+        { claims: { name: "John Doe" } },
+        { claims: { name: "Mary Major" } },
+      ],
+    },
+  });
+
+  let hint: string;
+  let hintedPublicKey: string;
+  let lastUsedPublicKey: string;
+
+  test.beforeEach(async ({ identities, signInWithIdentity, scriptedApp }) => {
+    hint = await scriptedApp.hintFor(
+      continueAs(identities[0].identityNumber, signInWithIdentity),
+    );
+    hintedPublicKey = await scriptedApp.signedInPublicKey();
+    await scriptedApp.hintFor(
+      continueAs(identities[1].identityNumber, signInWithIdentity),
+    );
+    lastUsedPublicKey = await scriptedApp.signedInPublicKey();
+  });
+
+  test("signs in as the identity the user picks instead of the hinted one", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open(
+      [signInRequest(), notificationsRequest()],
+      { query: { hint } },
+    );
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[0].name,
+    );
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await declineNotificationsButton(authPage).click();
+
+    expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
+
+  test.describe("with an account that is not the default one", () => {
+    let workHint: string;
+    let workPublicKey: string;
+
+    test.beforeEach(async ({ identities, signInWithIdentity, scriptedApp }) => {
+      workHint = await scriptedApp.hintFor(async (authPage) => {
+        await signInWithIdentity(authPage, identities[0].identityNumber);
+        await new AuthorizePage(authPage).addAccount("Work account");
+        await authPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+      });
+      workPublicKey = await scriptedApp.signedInPublicKey();
+      expect(workPublicKey).not.toBe(hintedPublicKey);
+    });
+
+    test("signs in with the hinted account without showing the accounts", async ({
+      identities,
+      addAuthenticatorForIdentity,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const authPage = await scriptedApp.open([signInRequest()], {
+        query: { hint: workHint },
+      });
+      await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+      await authPage
+        .getByRole("switch", { name: "Show all options" })
+        .setChecked(false);
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+
+      expect(await scriptedApp.signedInPublicKey()).toBe(workPublicKey);
+      await authorizeScreens.expectShown(authPage, [
+        "account picker",
+        "redirect",
+      ]);
+    });
+
+    for (const { account, isHinted, pickedAccount, isWorkAccount } of [
+      {
+        account: "the hinted account",
+        isHinted: true,
+        pickedAccount: undefined,
+        isWorkAccount: true,
+      },
+      {
+        account: "the account the user picked",
+        isHinted: true,
+        pickedAccount: /^My /,
+        isWorkAccount: false,
+      },
+      {
+        account: "the account the user picked without a hint",
+        isHinted: false,
+        pickedAccount: "Work account",
+        isWorkAccount: true,
+      },
+    ]) {
+      test(`signs in with ${account} after a switch to another identity and back`, async ({
+        identities,
+        signInWithIdentity,
+        scriptedApp,
+        authorizeScreens,
+      }) => {
+        const authPage = await scriptedApp.open(
+          [signInRequest(), notificationsRequest()],
+          { query: isHinted ? { hint: workHint } : {} },
+        );
+        await signInWithIdentity(authPage, identities[0].identityNumber);
+        await authPage
+          .getByRole("switch", { name: "Show all options" })
+          .setChecked(true);
+        await expect(
+          authPage.getByRole("radio", { name: "Work account" }),
+        ).toBeChecked();
+        if (pickedAccount !== undefined) {
+          await authPage.getByRole("radio", { name: pickedAccount }).click();
+        }
+        await authPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+        await expect(declineNotificationsButton(authPage)).toBeEnabled();
+        for (const { identityNumber, name } of [identities[1], identities[0]]) {
+          await signInWithIdentity(authPage, identityNumber);
+          await expect(switchIdentityButton(authPage)).toContainText(name);
+          await expect(declineNotificationsButton(authPage)).toBeEnabled();
+        }
+        await declineNotificationsButton(authPage).click();
+
+        expect(await scriptedApp.signedInPublicKey()).toBe(
+          isWorkAccount ? workPublicKey : hintedPublicKey,
+        );
+        expect((await scriptedApp.response("notifications")).result).toEqual({
+          granted: false,
+        });
+        await authorizeScreens.expectShown(authPage, [
+          "account picker",
+          "notifications",
+          "redirect",
+        ]);
+      });
+    }
+  });
+
+  test("asks only the hinted identity where the app does not ask for a sign-in", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await expect(
+      authPage.getByRole("button", { name: "Upgrade" }),
+    ).toBeHidden();
+    await continueButton.click();
+    const allowButton = authPage.getByRole("button", {
+      name: "Allow",
+      exact: true,
+    });
+    await expect(allowButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await allowButton.click();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+    await authPage.close();
+
+    // Allowed for the hinted identity, so there is nothing left to ask it.
+    const nextAuthPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(
+      nextAuthPage,
+      identities[0].identityNumber,
+    );
+    await nextAuthPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
+    });
+    await authorizeScreens.expectShown(nextAuthPage, [
+      "account picker",
+      "redirect",
+    ]);
+  });
+
+  test("asks the identity the user picks at the provider instead of the hinted one @slow", async ({
+    context,
+    openIdUsers,
+    continueAsNewOpenIdUser,
+    signInWithOpenIdPopup,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const [hintedUser, otherUser] = openIdUsers;
+    const workHint = await scriptedApp.hintFor(
+      continueAsNewOpenIdUser(hintedUser, "Work account"),
+    );
+    await scriptedApp.hintFor(continueAsNewOpenIdUser(otherUser));
+
+    const detailsPage = await scriptedApp.open([attributesRequest(["email"])], {
+      query: { hint: workHint },
+    });
+    await expect(detailsPage.getByText("Stay signed in for")).toBeVisible();
+    await expect(switchIdentityButton(detailsPage)).toBeHidden();
+    await signInWithOpenIdPopup(
+      detailsPage,
+      () =>
+        detailsPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click(),
+      otherUser.id,
+    );
+    await expect(skipEmailButton(detailsPage)).toBeEnabled();
+    await expect(switchIdentityButton(detailsPage)).toBeHidden();
+    await skipEmailButton(detailsPage).click();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(detailsPage, [
+      "account picker",
+      "email prompt",
+      "redirect",
+    ]);
+    await detailsPage.close();
+    await context.clearCookies();
+
+    const authPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint: workHint },
+    });
+    await expect(authPage.getByText("Stay signed in for")).toBeVisible();
+    await expect(authPage.getByRole("radio")).toHaveCount(0);
+    const allOptionsSwitch = authPage.getByRole("switch", {
+      name: "Show all options",
+    });
+    await allOptionsSwitch.setChecked(false);
+    const accountReads = await holdCanisterCalls("get_accounts");
+    accountReads.refuse();
+    // The accounts can't be read with what the browser kept, so the next press signs in.
+    await allOptionsSwitch.click();
+    await expect(allOptionsSwitch).not.toBeChecked({ timeout: 15_000 });
+    accountReads.passLaterCalls();
+    await signInWithOpenIdPopup(
+      authPage,
+      () => allOptionsSwitch.click(),
+      otherUser.id,
+    );
+    await expect(authPage.getByRole("radio", { name: /^My / })).toBeChecked();
+    await expect(authPage.getByRole("radio")).toHaveCount(1);
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await declineNotificationsButton(authPage).click();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
+
+  test("signs in with an account of the identity the user picks at the provider instead of the listed one @slow", async ({
+    openIdUsers,
+    continueAsNewOpenIdUser,
+    signInWithOpenIdPopup,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    test.slow();
+    const [hintedUser, otherUser] = openIdUsers;
+    const workHint = await scriptedApp.hintFor(
+      continueAsNewOpenIdUser(hintedUser, "Work account"),
+    );
+    const otherPublicKey = await scriptedApp.publicKeyFor(
+      continueAsNewOpenIdUser(otherUser),
+    );
+
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { hint: workHint },
+    });
+    await expect(
+      authPage.getByRole("radio", { name: "Work account" }),
+    ).toBeChecked();
+    await signInWithOpenIdPopup(
+      authPage,
+      () =>
+        authPage.getByRole("button", { name: "Continue", exact: true }).click(),
+      otherUser.id,
+    );
+
+    expect(await scriptedApp.signedInPublicKey()).toBe(otherPublicKey);
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+  });
+
+  test("signs in with the account created for the identity the user picks at the provider @slow", async ({
+    context,
+    openIdUsers,
+    addOpenIdIdentity,
+    continueAsNewOpenIdUser,
+    signInWithOpenIdPopup,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    test.slow();
+    const [hintedUser, otherUser] = openIdUsers;
+    // Continuing with all options shown remembers the primary account for this identity.
+    const hint = await scriptedApp.hintFor(async (page) => {
+      await addOpenIdIdentity(page, hintedUser);
+      await page
+        .getByRole("switch", { name: "Show all options" })
+        .setChecked(true);
+      await expect(page.getByRole("radio", { name: /^My / })).toBeChecked();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+    });
+    const otherHint = await scriptedApp.hintFor(
+      continueAsNewOpenIdUser(otherUser),
+    );
+
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { hint },
+    });
+    const addAccountButton = authPage.getByRole("button", {
+      name: "Add another account",
+    });
+    await addAccountButton.click();
+    await authPage.getByLabel("Account name").fill("Travel account");
+    await authPage
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .check();
+    const accountReads = await holdCanisterCalls("get_accounts");
+    await signInWithOpenIdPopup(
+      authPage,
+      () => authPage.getByRole("button", { name: "Create account" }).click(),
+      otherUser.id,
+    );
+    await accountReads.waitForCall();
+    await authPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Close" })
+      .click();
+    const allOptionsSwitch = authPage.getByRole("switch", {
+      name: "Show all options",
+    });
+    await expect(allOptionsSwitch).toBeVisible();
+    await expect(addAccountButton).toBeHidden();
+    accountReads.release();
+
+    const travelAccount = authPage.getByRole("radio", {
+      name: "Travel account",
+    });
+    await expect(travelAccount).toBeChecked({ timeout: 15_000 });
+    await allOptionsSwitch.setChecked(false);
+    await expect(travelAccount).toBeHidden();
+    await allOptionsSwitch.setChecked(true);
+    await expect(travelAccount).toBeChecked({ timeout: 15_000 });
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+
+    const travelPrincipal = await scriptedApp.signedInPrincipal();
+    expect(travelPrincipal).not.toBe(otherHint);
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+    await authPage.close();
+    await context.clearCookies();
+
+    const laterPage = await scriptedApp.open([signInRequest()], {
+      query: { hint: otherHint },
+    });
+    await laterPage
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await laterPage.getByRole("radio", { name: "Travel account" }).click();
+    await signInWithOpenIdPopup(
+      laterPage,
+      () =>
+        laterPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click(),
+      otherUser.id,
+    );
+    expect(await scriptedApp.signedInPrincipal()).toBe(travelPrincipal);
+  });
+
+  test("offers other identities once a sign-in follows the question", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([notificationsRequest()], {
+      query: { hint },
+    });
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+
+    await scriptedApp.send([signInRequest()]);
+    await expect(switchIdentityButton(authPage)).toBeEnabled();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(switchIdentityButton(authPage)).toContainText(
+      identities[1].name,
+    );
+    await declineNotificationsButton(authPage).click();
+
+    expect(await scriptedApp.signedInPublicKey()).toBe(lastUsedPublicKey);
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
+});
+
+test.describe("a question asked over a redirect after the sign-in", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Test 1" }, { name: "Test 2" }],
+    },
+  });
+
+  test("asks the identity that signed in, not the one used last", async ({
+    identities,
+    addAuthenticatorForIdentity,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.visit([signInRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await scriptedApp.returnFromVisit();
+    const publicKey = await scriptedApp.signedInPublicKey();
+    // Another window makes the other identity the one used last.
+    expect(
+      await scriptedApp.publicKeyFor(
+        continueAs(identities[1].identityNumber, signInWithIdentity),
+      ),
+    ).not.toBe(publicKey);
+
+    await scriptedApp.visit([notificationsRequest()]);
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    const continueButton = authPage.getByRole("button", {
+      name: "Continue",
+      exact: true,
+    });
+    await expect(continueButton).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await continueButton.click();
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+    await expect(switchIdentityButton(authPage)).toBeHidden();
+    await declineNotificationsButton(authPage).click();
+
+    await scriptedApp.returnFromVisit();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "account picker",
+      "notifications",
       "redirect",
     ]);
   });

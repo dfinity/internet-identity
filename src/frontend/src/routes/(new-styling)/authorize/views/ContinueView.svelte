@@ -14,6 +14,16 @@
     AuthenticationV2Events,
     authenticationV2Funnel,
   } from "$lib/utils/analytics/authenticationV2Funnel";
+  import {
+    appAccountStore,
+    pickAppAccount,
+    readAccounts,
+    readDefaultAccountNumber,
+    refreshAppAccount,
+    rememberAccountUpdate,
+    updateAppAccount,
+  } from "$lib/stores/appAccount.store";
+  import { rememberPrimaryAccountNumber } from "$lib/stores/app-session.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -21,6 +31,7 @@
   import Checkbox from "$lib/components/ui/Checkbox.svelte";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
   import {
+    type Authenticated,
     authenticationStore,
     isAuthenticatedStore,
   } from "$lib/stores/authentication.store";
@@ -88,6 +99,8 @@
     /** The user is signed in and this view only stays up until the next screen is known,
      *  so it shows that it is working and takes no input. */
     isHeld?: boolean;
+    /** Whether the user can still choose which identity and account to use. */
+    isIdentitySwitchable: boolean;
   }
 
   const {
@@ -98,6 +111,7 @@
     header,
     continueLabel,
     isHeld = false,
+    isIdentitySwitchable,
   }: Props = $props();
 
   const id = $props.id();
@@ -142,6 +156,16 @@
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
   let accounts = $state<AccountInfo[]>();
+  /** The identity `accounts` were read for. */
+  let accountsIdentityNumber = $state<bigint>();
+  const selectedIdentityNumber = $derived(
+    $lastUsedIdentitiesStore.selected!.identityNumber,
+  );
+  /** The identity whose accounts and options are shown: the provider's account picker can
+   *  sign in another one than the selected identity. */
+  const shownIdentityNumber = $derived(
+    accountsIdentityNumber ?? selectedIdentityNumber,
+  );
   let isAuthenticatingDefault = $state(false);
   const isBusy = $derived(isAuthenticatingDefault || isHeld);
   // The access-level selector (shown only when READ_ONLY_MODE is on) starts on
@@ -194,7 +218,8 @@
   // The account and duration last chosen for this app with all options shown,
   // on this browser.
   const rememberedOptions = $derived(
-    $lastUsedIdentitiesStore.selected?.authorizeOptions?.[effectiveOrigin],
+    $lastUsedIdentitiesStore.identities[`${shownIdentityNumber}`]
+      ?.authorizeOptions?.[effectiveOrigin],
   );
   const rememberedTtlSeconds = (): number => {
     const remembered = rememberedOptions?.sessionDurationSeconds;
@@ -206,15 +231,35 @@
       : ceilingSeconds;
   };
 
+  // The account the app is using, if it is one of the identity shown.
+  const appAccount = $derived(
+    $appAccountStore?.identityNumber === shownIdentityNumber
+      ? $appAccountStore
+      : undefined,
+  );
+  // Without a sign-in to choose an account for, only the app's account can answer.
+  const fixedAccount = $derived(isIdentitySwitchable ? undefined : appAccount);
+
   // The account picked in the list, or `null` until the user picks one, in
-  // which case Continue signs in with the remembered account if it still
-  // exists, or else the default account.
+  // which case Continue signs in with the app's or else the remembered account
+  // if it still exists, or else the default account.
   let selectedAccountNumber = $state<
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
   const chosenAccountNumber = $derived.by(() => {
+    if (fixedAccount !== undefined) {
+      return fixedAccount.accountNumber;
+    }
     if (selectedAccountNumber !== null) {
       return selectedAccountNumber;
+    }
+    if (
+      appAccount !== undefined &&
+      accounts?.some(
+        (account) => account.account_number[0] === appAccount.accountNumber,
+      ) === true
+    ) {
+      return appAccount.accountNumber;
     }
     if (
       rememberedOptions !== undefined &&
@@ -229,6 +274,7 @@
   });
 
   let isCreateAccountDialogVisible = $state(false);
+  let isSavingAccount = $state(false);
   let isEditAccountDialogVisibleForNumber = $state<
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
@@ -278,9 +324,6 @@
     accounts?.map((account) => account.name[0] ?? primaryAccountName) ?? [],
   );
   const authLastUsedFlow = new AuthLastUsedFlow();
-  const selectedIdentityNumber = $derived(
-    $lastUsedIdentitiesStore.selected!.identityNumber,
-  );
   // Read from IndexedDB when the identity is selected (`undefined` until then,
   // `null` when there is none), so a press knows whether it needs a sign-in
   // without awaiting: Safari blocks a pop-up opened after an `await`.
@@ -303,6 +346,7 @@
     selectedAccountNumber = null;
     shouldShareAsBefore = true;
     accounts = undefined;
+    accountsIdentityNumber = undefined;
     storedSessionActor = undefined;
     const controller = new AbortController();
     identityController = controller;
@@ -317,6 +361,23 @@
     writeToggle(selectedIdentityNumber, isMultipleAccountsEnabled);
   });
 
+  /** The account of the identity signed in to continue with where the user picked none. */
+  const readAccountNumber = async (
+    authenticated: Authenticated,
+  ): Promise<AccountNumber | PRIMARY_ACCOUNT_NUMBER> => {
+    const loadedAccountNumber =
+      authenticated.identityNumber === accountsIdentityNumber
+        ? defaultAccountNumber
+        : null;
+    const account = await refreshAppAccount(authenticated, effectiveOrigin);
+    if (account !== undefined) {
+      return account.accountNumber;
+    }
+    return loadedAccountNumber !== null
+      ? loadedAccountNumber
+      : readDefaultAccountNumber(authenticated, effectiveOrigin);
+  };
+
   const handleContinueDefault = async () => {
     rememberAccessLevel();
     isAuthenticatingDefault = true;
@@ -328,16 +389,8 @@
           effectiveOrigin,
         );
       }
-      const { identityNumber, actor } = $authenticationStore!;
-      const accountNumberPromise =
-        defaultAccountNumber === null
-          ? actor
-              .get_default_account(identityNumber, effectiveOrigin)
-              .then(throwCanisterError)
-              .then((account) => account.account_number[0])
-          : Promise.resolve(defaultAccountNumber);
       onAuthorize(
-        accountNumberPromise,
+        readAccountNumber($authenticationStore!),
         effectiveAccessLevel,
         sessionDurationToNanos(ceilingSeconds),
         true,
@@ -362,13 +415,23 @@
           effectiveOrigin,
         );
       }
-      lastUsedIdentitiesStore.setAuthorizeOptions(
-        selectedIdentityNumber,
-        effectiveOrigin,
-        { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
-      );
+      const authenticated = $authenticationStore!;
+      const { identityNumber } = authenticated;
+      // The provider's account picker can sign in another identity than the one whose
+      // accounts are listed, and the picked account is then not one of its own.
+      const isOwnAccount = identityNumber === accountsIdentityNumber;
+      if (fixedAccount === undefined && isOwnAccount) {
+        lastUsedIdentitiesStore.setAuthorizeOptions(
+          identityNumber,
+          effectiveOrigin,
+          { accountNumber, sessionDurationSeconds: selectedTtlSeconds },
+        );
+        pickAppAccount({ identityNumber, accountNumber });
+      }
       onAuthorize(
-        Promise.resolve(accountNumber),
+        isOwnAccount
+          ? Promise.resolve(accountNumber)
+          : readAccountNumber(authenticated),
         effectiveAccessLevel,
         selectedMaxTimeToLive,
         shouldShareAsBefore,
@@ -384,23 +447,26 @@
     identityNumber: bigint,
     signal: AbortSignal,
   ) => {
-    const values = await Promise.all([
-      actor
-        .get_accounts(identityNumber, effectiveOrigin)
-        .then(throwCanisterError),
-      actor
-        .get_default_account(identityNumber, effectiveOrigin)
-        .then(throwCanisterError),
+    const [loadedAccounts, loadedDefaultAccountNumber] = await Promise.all([
+      readAccounts({ identityNumber, actor }, effectiveOrigin),
+      readDefaultAccountNumber({ identityNumber, actor }, effectiveOrigin),
     ]);
+    await updateAppAccount({
+      identityNumber,
+      accounts: loadedAccounts,
+      effectiveOrigin,
+      signal,
+    });
     if (signal.aborted) {
       return;
     }
-    accounts = values[0].sort((a, b) => {
+    accountsIdentityNumber = identityNumber;
+    accounts = loadedAccounts.sort((a, b) => {
       const aVal = a.last_used[0] ?? BigInt(-1);
       const bVal = b.last_used[0] ?? BigInt(-1);
       return bVal > aVal ? 1 : bVal < aVal ? -1 : 0;
     });
-    defaultAccountNumber = values[1].account_number[0];
+    defaultAccountNumber = loadedDefaultAccountNumber;
   };
 
   // Restores all options left on from an earlier visit when the stored session
@@ -450,7 +516,11 @@
     isMultipleAccountsEnabled = true;
     selectedTtlSeconds = rememberedTtlSeconds();
     try {
-      if (storedSessionActor !== null && storedSessionActor !== undefined) {
+      if (
+        !$isAuthenticatedStore &&
+        storedSessionActor !== null &&
+        storedSessionActor !== undefined
+      ) {
         await loadAccountsViaActor(storedSessionActor, identityNumber, signal);
         return;
       }
@@ -490,6 +560,8 @@
     name: string;
     isDefaultSignIn: boolean;
   }) => {
+    const signal = identityController.signal;
+    isSavingAccount = true;
     try {
       // create_account is not in the session-delegation scope, so it needs a
       // full-auth identity even when the screen was loaded ceremony-free.
@@ -507,21 +579,49 @@
       const createdAccount = await actor
         .create_account(identityNumber, effectiveOrigin, account.name)
         .then(throwCanisterError);
+      const [createdAccountNumber] = createdAccount.account_number;
+      const rememberCreatedAccount = (isDefault: boolean) =>
+        rememberAccountUpdate({
+          identityNumber,
+          effectiveOrigin,
+          previousAccountNumber: createdAccountNumber,
+          account: createdAccount,
+          isDefault,
+        });
+      rememberCreatedAccount(false);
       if (account.isDefaultSignIn) {
-        defaultAccountNumber = (
-          await actor
-            .set_default_account(
-              identityNumber,
-              effectiveOrigin,
-              createdAccount.account_number,
-            )
-            .then(throwCanisterError)
-        ).account_number[0];
+        await actor
+          .set_default_account(
+            identityNumber,
+            effectiveOrigin,
+            createdAccount.account_number,
+          )
+          .then(throwCanisterError);
+        rememberCreatedAccount(true);
+      }
+      if (identityNumber !== accountsIdentityNumber) {
+        if (signal.aborted) {
+          return;
+        }
+        accounts = undefined;
+        selectedAccountNumber = null;
+        await loadAccountsViaActor(actor, identityNumber, signal);
+        return;
       }
       accounts = [...(accounts ?? []), createdAccount];
+      if (account.isDefaultSignIn) {
+        defaultAccountNumber = createdAccountNumber;
+      }
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
+      if (accounts === undefined) {
+        isMultipleAccountsEnabled = false;
+      }
       handleError(error);
     } finally {
+      isSavingAccount = false;
       isCreateAccountDialogVisible = false;
     }
   };
@@ -538,6 +638,7 @@
     if (accounts === undefined) {
       return;
     }
+    isSavingAccount = true;
     try {
       const index = accounts.findIndex(
         (acc) => acc.account_number[0] === isEditAccountDialogVisibleForNumber,
@@ -572,6 +673,11 @@
       }
 
       if (nameChanged) {
+        const isAppAccount =
+          appAccount !== undefined &&
+          isEditAccountDialogVisibleForNumber === appAccount.accountNumber;
+        const [previousAccountNumber] = accounts[index].account_number;
+        const isChosenAccount = chosenAccountNumber === previousAccountNumber;
         accounts[index] = await authenticated.actor
           .update_account(
             authenticated.identityNumber,
@@ -584,6 +690,34 @@
         if (isEditAccountDialogVisibleForNumber === defaultAccountNumber) {
           defaultAccountNumber = accounts[index].account_number[0];
         }
+        // The primary account gets a number with its first name.
+        const [accountNumber] = accounts[index].account_number;
+        rememberAccountUpdate({
+          identityNumber: authenticated.identityNumber,
+          effectiveOrigin,
+          previousAccountNumber,
+          account: $state.snapshot(accounts[index]),
+          isDefault: accountNumber === defaultAccountNumber,
+        });
+        if (isChosenAccount && accountNumber !== previousAccountNumber) {
+          selectedAccountNumber = accountNumber;
+        }
+        if (isAppAccount) {
+          pickAppAccount({
+            identityNumber: authenticated.identityNumber,
+            accountNumber,
+          });
+        }
+        if (
+          previousAccountNumber === undefined &&
+          accountNumber !== undefined
+        ) {
+          await rememberPrimaryAccountNumber({
+            identityNumber: authenticated.identityNumber,
+            accountNumber,
+            origin: effectiveOrigin,
+          });
+        }
       }
 
       if (defaultChanged) {
@@ -595,10 +729,18 @@
           )
           .then(throwCanisterError);
         defaultAccountNumber = accounts[index].account_number[0];
+        rememberAccountUpdate({
+          identityNumber: authenticated.identityNumber,
+          effectiveOrigin,
+          previousAccountNumber: defaultAccountNumber,
+          account: $state.snapshot(accounts[index]),
+          isDefault: true,
+        });
       }
     } catch (error) {
       handleError(error);
     } finally {
+      isSavingAccount = false;
       isEditAccountDialogVisibleForNumber = null;
     }
   };
@@ -608,7 +750,7 @@
       return;
     }
     lastUsedIdentitiesStore.syncLastUsedAccounts(
-      selectedIdentityNumber,
+      shownIdentityNumber,
       effectiveOrigin,
       accounts,
     );
@@ -673,52 +815,54 @@
       in:fade={{ duration: 300 }}
       out:fade={{ duration: 100 }}
     >
-      <span
-        id="{id}-account-label"
-        class="text-text-tertiary mb-2 text-sm font-medium"
-      >
-        {$t`Account`}
-      </span>
-      <div
-        class={[
-          "border-border-secondary bg-bg-primary mb-5 flex flex-col overflow-hidden rounded-xl border",
-          "has-[input:focus-visible]:outline-focus-ring has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2",
-        ]}
-      >
-        <!-- Native radios: arrow keys, a single tab stop and the radio
+      {#if fixedAccount === undefined}
+        <span
+          id="{id}-account-label"
+          class="text-text-tertiary mb-2 text-sm font-medium"
+        >
+          {$t`Account`}
+        </span>
+        <div
+          class={[
+            "border-border-secondary bg-bg-primary mb-5 flex flex-col overflow-hidden rounded-xl border",
+            "has-[input:focus-visible]:outline-focus-ring has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2",
+          ]}
+        >
+          <!-- Native radios: arrow keys, a single tab stop and the radio
                announcement come from the browser. -->
-        <fieldset
-          class="flex min-w-0 flex-col"
-          aria-labelledby="{id}-account-label"
-          disabled={isBusy}
-        >
-          {#each accounts as account (account.account_number[0])}
-            {@render accountRow(account)}
-          {/each}
-        </fieldset>
-        <Tooltip
-          label={$t`Limit reached`}
-          description={$plural(MAX_ACCOUNTS, {
-            one: `You have reached the maximum of # account for a single app.`,
-            other: `You have reached the maximum of # accounts for a single app.`,
-          })}
-          direction="up"
-          align="center"
-          hidden={!isAccountLimitReached}
-        >
-          <button
-            class={[
-              "text-fg-primary hover:not-disabled:bg-bg-tertiary disabled:text-fg-disabled flex h-13 w-full cursor-pointer flex-row items-center gap-3 px-4 text-start text-sm font-semibold disabled:cursor-default",
-              "focus-visible:outline-focus-ring rounded-b-[calc(var(--radius-xl)-1px)] focus-visible:outline-2 focus-visible:-outline-offset-2",
-            ]}
-            onclick={() => (isCreateAccountDialogVisible = true)}
-            disabled={isAccountLimitReached || isBusy}
+          <fieldset
+            class="flex min-w-0 flex-col"
+            aria-labelledby="{id}-account-label"
+            disabled={isBusy}
           >
-            <PlusIcon class="size-4.5 shrink-0" />
-            {$t`Add another account`}
-          </button>
-        </Tooltip>
-      </div>
+            {#each accounts as account (account.account_number[0])}
+              {@render accountRow(account)}
+            {/each}
+          </fieldset>
+          <Tooltip
+            label={$t`Limit reached`}
+            description={$plural(MAX_ACCOUNTS, {
+              one: `You have reached the maximum of # account for a single app.`,
+              other: `You have reached the maximum of # accounts for a single app.`,
+            })}
+            direction="up"
+            align="center"
+            hidden={!isAccountLimitReached}
+          >
+            <button
+              class={[
+                "text-fg-primary hover:not-disabled:bg-bg-tertiary disabled:text-fg-disabled flex h-13 w-full cursor-pointer flex-row items-center gap-3 px-4 text-start text-sm font-semibold disabled:cursor-default",
+                "focus-visible:outline-focus-ring rounded-b-[calc(var(--radius-xl)-1px)] focus-visible:outline-2 focus-visible:-outline-offset-2",
+              ]}
+              onclick={() => (isCreateAccountDialogVisible = true)}
+              disabled={isAccountLimitReached || isBusy}
+            >
+              <PlusIcon class="size-4.5 shrink-0" />
+              {$t`Add another account`}
+            </button>
+          </Tooltip>
+        </div>
+      {/if}
       <span class="text-text-tertiary mb-2 text-sm font-medium">
         {$t`Options`}
       </span>
@@ -838,7 +982,11 @@
 {/if}
 
 {#if isCreateAccountDialogVisible}
-  <Dialog onClose={() => (isCreateAccountDialogVisible = false)}>
+  <Dialog
+    onClose={isSavingAccount
+      ? undefined
+      : () => (isCreateAccountDialogVisible = false)}
+  >
     <EditAccount {existingNames} save={handleCreateAccount} />
   </Dialog>
 {/if}
@@ -852,7 +1000,11 @@
     isDefaultSignIn:
       defaultAccountNumber === isEditAccountDialogVisibleForNumber,
   }}
-  <Dialog onClose={() => (isEditAccountDialogVisibleForNumber = null)}>
+  <Dialog
+    onClose={isSavingAccount
+      ? undefined
+      : () => (isEditAccountDialogVisibleForNumber = null)}
+  >
     <EditAccount
       {account}
       existingNames={existingNames.filter((name) => name !== account.name)}

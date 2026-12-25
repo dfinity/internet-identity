@@ -4,12 +4,14 @@ import {
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
 import type { RepairOutcome } from "$lib/stores/channelHandlers/notificationRepair";
+import type { AppAccount } from "$lib/stores/appAccount.store";
 import type { SignIn } from "$lib/stores/signInQuestions.store";
 import { waitForStore } from "$lib/utils/utils";
 
 /**
- * Resolves with the credentials to send for `signIn`, minted for the identity the user
- * ends on, once every question it is held for is answered as that identity.
+ * Resolves with the credentials to send for `signIn`, and the account they are for, minted
+ * for the identity the user ends on, once every question it is held for is answered as
+ * that identity.
  *
  * Attributes are asked first, so nothing is minted for an identity left on that screen.
  * Then `mint` mints the credentials, `checkNotifications` runs II's own notification check
@@ -34,7 +36,7 @@ export const completeSignIn = async <Credentials>({
     credentials: Credentials,
   ) => Promise<RepairOutcome>;
   isStale: (credentials: Credentials, isAsked: boolean) => Promise<boolean>;
-}): Promise<Credentials> => {
+}): Promise<{ credentials: Credentials; account: AppAccount }> => {
   for (;;) {
     const authorizedIdentity = await waitForStore(authorizedIdentityStore);
     const { authorized } = authorizedIdentity;
@@ -79,10 +81,18 @@ export const completeSignIn = async <Credentials>({
       const credentials = (await isStale(mintedCredentials, isAsked))
         ? await mint(authorizedIdentity)
         : mintedCredentials;
+      const accountNumber = await authorized.accountNumberPromise;
       if (isSwitched()) {
         continue;
       }
-      return credentials;
+
+      return {
+        credentials,
+        account: {
+          identityNumber: authorizedIdentity.authenticated.identityNumber,
+          accountNumber,
+        },
+      };
     } catch (error) {
       // A failure for an identity the user has left is not this sign-in's.
       if (!isSwitched()) {

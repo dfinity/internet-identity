@@ -4,6 +4,7 @@ import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
 import { get, type Writable } from "svelte/store";
+import type { PrepareIcrc3AttributeRequest } from "$lib/generated/internet_identity_types";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
 import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
 import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
@@ -31,9 +32,15 @@ vi.mock("$lib/stores/authentication.store", async () => {
 });
 
 const APP_ORIGIN = "https://app.example.com";
+/** Another origin of the app, which lists `APP_ORIGIN` as one that may use it. */
+const DERIVATION_ORIGIN = "https://rwlgt-iiaaa-aaaaa-aaaaa-cai.icp0.io";
+/** A third origin of the app, which lists `APP_ORIGIN` too. */
+const QUESTION_ORIGIN = "https://rrkah-fqaaa-aaaaa-aaaaq-cai.icp0.io";
 const ISSUER = "https://accounts.example.com";
 const SSO_DOMAIN = "example.org";
 const IDENTITY_NUMBER = BigInt(10_000);
+/** The principal the app knows the user by. */
+const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
 const NONCE = btoa("n".repeat(32));
 
 const REGULAR: AuthorizationFlow = { type: "regular" };
@@ -192,7 +199,13 @@ const createActor = async () => {
       verified_emails: [],
       openid_credentials: [],
     }),
-    prepare_icrc3_attributes: respondWith({ message: new Uint8Array(1) }),
+    // Without a value it asks for the user's earlier choice, and there is none.
+    prepare_icrc3_attributes: ({ attributes }: PrepareIcrc3AttributeRequest) =>
+      Promise.resolve(
+        attributes.some(({ value }) => value.length === 0)
+          ? { Err: { ConsentRequired: null } }
+          : { Ok: { message: new Uint8Array(1) } },
+      ),
     get_icrc3_attributes: respondWith({ signature: new Uint8Array(1) }),
   };
 };
@@ -204,8 +217,14 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   await loadFirst?.();
   const { channelErrorStore, channelStore } =
     await import("$lib/stores/channelStore");
-  const { authorizationStore } =
+  const { authorizationPromptStore, authorizationStore } =
     await import("$lib/stores/authorization.store");
+  const { appAccountStore, authorizeOneClick } =
+    await import("$lib/stores/appAccount.store");
+  const { rememberAppAccount } = await import("$lib/stores/app-session.store");
+  const { lastUsedIdentitiesStore } =
+    await import("$lib/stores/last-used-identities.store");
+  const { remapToLegacyDomain } = await import("$lib/utils/urlUtils");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
   const { attributeConsentStore } =
@@ -254,9 +273,33 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   return {
     responses,
     errors,
+    /** Opens the window with a 1-click sign-in in its URL. */
+    askOneClick: () => authorizationPromptStore.set({ isOneClick: true }),
     /** The canister calls and the answers to the app, in the order they were made. */
     steps,
     send,
+    /** Opens the window with `prompt=none` and a 1-click sign-in in its URL. */
+    askSilentOneClick: () =>
+      authorizationPromptStore.set({ prompt: "none", isOneClick: true }),
+    /** Opens the window with `hint`, in a browser that knows it as the user's first
+     *  account at `origin`. */
+    openWithHint: async (hint: string, origin: string) => {
+      lastUsedIdentitiesStore.addLastUsedIdentity({
+        identityNumber: IDENTITY_NUMBER,
+        authMethod: { passkey: { credentialId: new Uint8Array() } },
+      });
+      await rememberAppAccount(
+        {
+          identityNumber: IDENTITY_NUMBER,
+          origin: remapToLegacyDomain(origin),
+        },
+        { accountPrincipal: hint },
+      );
+      authorizationPromptStore.set({ hint });
+    },
+    appAccount: () => get(appAccountStore),
+    /** The origin the sign-in screens are open for. */
+    requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
@@ -275,16 +318,20 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
         actor: Object.fromEntries(
           Object.entries(await createActor()).map(([method, call]) => [
             method,
-            () => {
+            (request: PrepareIcrc3AttributeRequest) => {
               steps.push(method);
               return method === failingMethod
                 ? Promise.reject(new Error("refused"))
-                : call();
+                : call(request);
             },
           ]),
         ),
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
+      if (flow.type !== "regular") {
+        authorizeOneClick(flow);
+        return;
+      }
       authorizationStore.authorize(
         Promise.resolve(undefined),
         "full-access",
@@ -618,6 +665,167 @@ describe("the order of an app's requests", () => {
     await vi.waitFor(() => expect(page.responses).toHaveLength(2));
     expect(page.steps.filter((step) => mint.includes(step))).toEqual(mint);
     expect(page.errors).toEqual([]);
+  });
+
+  const oneClickDetails = [
+    { flow: ONE_CLICK_OPENID, name: "oneClickOpenIdAttributes" },
+    { flow: ONE_CLICK_SSO, name: "oneClickSsoAttributes" },
+    { flow: ONE_CLICK_OPENID, name: "consentAttributes" },
+    { flow: ONE_CLICK_SSO, name: "consentAttributes" },
+  ] as const;
+  it.each(oneClickDetails)(
+    "answers $name asked for alone after a $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askOneClick();
+      page.answerQuestions();
+      page.connect();
+      await page.continueToApp(flow);
+
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(requestOf(orderCase));
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each(oneClickDetails)(
+    "answers $name asked for alone after a silent $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      page.answerQuestions();
+      page.connect();
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(requestOf(orderCase));
+      await page.continueToApp(flow);
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it("opens no sign-in screens for details where a silent 1-click sign-in failed", async () => {
+    const page = await openPage();
+    page.askSilentOneClick();
+    page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(page.requestOrigin()).toBeUndefined();
+  });
+
+  it.each(oneClickDetails)(
+    "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
+    async ({ flow, name }) => {
+      let allowOrigin = () => {};
+      const fetchOrigins = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            allowOrigin = () =>
+              resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] }));
+          }),
+      );
+      vi.stubGlobal("fetch", fetchOrigins);
+      const page = await openPage();
+      page.askOneClick();
+      page.answerQuestions();
+      page.connect();
+      const orderCase = { name, ...ORDER_CASES[name] };
+      page.send(
+        requestOf({
+          ...orderCase,
+          params: {
+            ...orderCase.params,
+            icrc95DerivationOrigin: DERIVATION_ORIGIN,
+          },
+        }),
+      );
+      await vi.waitFor(() => expect(fetchOrigins).toHaveBeenCalled());
+
+      await page.continueToApp(flow);
+      fetchOrigins.mockImplementation(() =>
+        Promise.resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+      );
+      allowOrigin();
+
+      await expectOneResultEach(page.responses, [orderCase]);
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each(["notificationConsent", "consentAttributes"] as const)(
+    "opens a sign-in on the hinted account where the origin of a %s request is checked first",
+    async (name) => {
+      const allowOrigins: (() => void)[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise((resolve) => {
+              allowOrigins.push(() =>
+                resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+              );
+            }),
+        ),
+      );
+      const page = await openPage();
+      await page.openWithHint(HINT, DERIVATION_ORIGIN);
+      page.connect();
+
+      const orderCases = [
+        { name, icrc95DerivationOrigin: QUESTION_ORIGIN },
+        { name: "delegation", icrc95DerivationOrigin: DERIVATION_ORIGIN },
+      ] as const;
+      for (const [index, { name: caseName, icrc95DerivationOrigin }] of [
+        ...orderCases.entries(),
+      ]) {
+        const { params, ...orderCase } = ORDER_CASES[caseName];
+        page.send(
+          requestOf({
+            name: caseName,
+            ...orderCase,
+            params: { ...params, icrc95DerivationOrigin },
+          }),
+        );
+        await vi.waitFor(() => expect(allowOrigins).toHaveLength(index + 1));
+      }
+      for (const allowOrigin of allowOrigins) {
+        allowOrigin();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      await vi.waitFor(() =>
+        expect(page.appAccount()).toEqual({
+          identityNumber: IDENTITY_NUMBER,
+          accountNumber: undefined,
+        }),
+      );
+    },
+  );
+
+  it("asks for details asked for alone after a canceled 1-click sign-in", async () => {
+    const page = await openPage();
+    page.askOneClick();
+    const questions = page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await vi.waitFor(() => expect(page.requestOrigin()).toBe(APP_ORIGIN));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(questions).toEqual(["attributes"]);
   });
 
   it("answers every request where a request handler is loaded before the channel", async () => {
