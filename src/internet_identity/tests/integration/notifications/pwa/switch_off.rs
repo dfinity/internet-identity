@@ -26,18 +26,19 @@ const ALERTS_SEED: u8 = 100;
 const OTHER_DEVICE_SEED: u8 = 60;
 
 /// The key calls from the entry [`install_signed_in`] signs in from are signed with.
-fn safari() -> Principal {
+fn safari_key() -> Principal {
     BrowserKey::new(1).successor().principal()
 }
 
-fn alerts() -> Principal {
+/// The key the ICP Alerts install from [`install_alerts`] signs with.
+fn alerts_key() -> Principal {
     BrowserKey::new(ALERTS_SEED).principal()
 }
 
 /// Installs ICP Alerts from `anchor`'s Safari and subscribes it at [`ALERTS_ENDPOINT`].
 fn install_alerts(env: &PocketIc, canister_id: CanisterId, anchor: AnchorNumber) {
     link_app(env, canister_id, anchor, 1, ALERTS_SEED);
-    subscribe_browser(env, canister_id, anchor, alerts(), ALERTS_ENDPOINT);
+    subscribe_browser(env, canister_id, anchor, alerts_key(), ALERTS_ENDPOINT);
 }
 
 /// Subscribes at `endpoint` with `key`, a browser's or an ICP Alerts install's.
@@ -72,7 +73,9 @@ fn install_with_alerts(env: &PocketIc) -> (CanisterId, AnchorNumber, Principal) 
     (canister_id, anchor, account_session.account_principal)
 }
 
-fn try_switch(
+/// Switches [`APP`] off, or with `muted` false back on, for `anchor` with `key`, a browser's
+/// or an ICP Alerts install's. Answers what the canister does.
+fn try_switch_application(
     env: &PocketIc,
     canister_id: CanisterId,
     key: Principal,
@@ -93,9 +96,9 @@ fn try_switch(
 }
 
 /// Switches [`APP`] off for `phone`'s identity in the ICP Alerts install on the phone.
-fn switch_off(env: &PocketIc, phone: &Phone) {
+fn switch_application_off(env: &PocketIc, phone: &Phone) {
     assert_eq!(
-        try_switch(env, phone.canister_id, safari(), phone.anchor, true),
+        try_switch_application(env, phone.canister_id, safari_key(), phone.anchor, true),
         Ok(())
     );
 }
@@ -112,14 +115,20 @@ fn should_switch_an_app_off_and_on_with_the_browsers_key_and_with_the_installs()
     );
 
     let mut notification_id = 2;
-    for key in [safari(), alerts()] {
-        assert_eq!(try_switch(&env, canister_id, key, anchor, true), Ok(()));
+    for key in [safari_key(), alerts_key()] {
+        assert_eq!(
+            try_switch_application(&env, canister_id, key, anchor, true),
+            Ok(())
+        );
         assert_eq!(
             send_refusal(&env, canister_id, recipient, notification_id),
             Some(NotAcceptedReason::NoChannel)
         );
 
-        assert_eq!(try_switch(&env, canister_id, key, anchor, false), Ok(()));
+        assert_eq!(
+            try_switch_application(&env, canister_id, key, anchor, false),
+            Ok(())
+        );
         assert_eq!(
             deliver(&env, canister_id, recipient, notification_id + 1, 201),
             vec![ALERTS_ENDPOINT]
@@ -141,13 +150,13 @@ fn should_refuse_to_switch_for_a_key_of_no_browser_or_install_of_the_identity() 
         BrowserKey::new(2).successor().principal(),
     ] {
         assert_eq!(
-            try_switch(&env, canister_id, stranger, anchor, true),
+            try_switch_application(&env, canister_id, stranger, anchor, true),
             Err(SetNotificationAppApplicationMutedError::InvalidBrowserKey)
         );
     }
     // No identity has this number.
     assert_eq!(
-        try_switch(&env, canister_id, alerts(), anchor + 100, true),
+        try_switch_application(&env, canister_id, alerts_key(), anchor + 100, true),
         Err(SetNotificationAppApplicationMutedError::InvalidBrowserKey)
     );
     assert_eq!(
@@ -164,7 +173,7 @@ fn should_refuse_to_switch_while_notifications_are_disabled() {
     let anchor = flows::register_anchor(&env, canister_id);
 
     assert!(matches!(
-        try_switch(&env, canister_id, safari(), anchor, true),
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
         Err(SetNotificationAppApplicationMutedError::InternalCanisterError(_))
     ));
 }
@@ -175,7 +184,7 @@ fn should_refuse_to_switch_where_icp_alerts_does_not_deliver() -> Result<(), Rej
     let (canister_id, anchor, _) = install_signed_in(&env, None, None);
     let no_notification_app = Err(SetNotificationAppApplicationMutedError::NoNotificationApp);
     assert_eq!(
-        try_switch(&env, canister_id, safari(), anchor, true),
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
         no_notification_app
     );
 
@@ -183,15 +192,15 @@ fn should_refuse_to_switch_where_icp_alerts_does_not_deliver() -> Result<(), Rej
     disable_notification_app(
         &env,
         canister_id,
-        safari(),
+        safari_key(),
         DisableNotificationAppRequest {
             anchor_number: anchor,
         },
     )?
     .expect("disable refused");
-    for key in [safari(), alerts()] {
+    for key in [safari_key(), alerts_key()] {
         assert_eq!(
-            try_switch(&env, canister_id, key, anchor, true),
+            try_switch_application(&env, canister_id, key, anchor, true),
             no_notification_app
         );
     }
@@ -204,8 +213,11 @@ fn should_refuse_to_switch_where_the_identity_is_signed_out() -> Result<(), Reje
     let env = env();
     let (canister_id, anchor, account_session) = install_signed_in(&env, None, None);
     install_alerts(&env, canister_id, anchor);
-    for key in [safari(), alerts()] {
-        assert_eq!(try_switch(&env, canister_id, key, anchor, false), Ok(()));
+    for key in [safari_key(), alerts_key()] {
+        assert_eq!(
+            try_switch_application(&env, canister_id, key, anchor, false),
+            Ok(())
+        );
     }
 
     revoke_browser_sessions(
@@ -219,9 +231,9 @@ fn should_refuse_to_switch_where_the_identity_is_signed_out() -> Result<(), Reje
     )?
     .expect("sign-out refused");
 
-    for key in [safari(), alerts()] {
+    for key in [safari_key(), alerts_key()] {
         assert_eq!(
-            try_switch(&env, canister_id, key, anchor, true),
+            try_switch_application(&env, canister_id, key, anchor, true),
             Err(SetNotificationAppApplicationMutedError::NoNotificationApp)
         );
     }
@@ -236,11 +248,11 @@ fn should_refuse_to_switch_off_only_an_app_the_identity_does_not_allow(
     revoke_consent(&env, canister_id, principal_1(), anchor, APP.into())?.expect("revoke refused");
 
     assert_eq!(
-        try_switch(&env, canister_id, alerts(), anchor, true),
+        try_switch_application(&env, canister_id, alerts_key(), anchor, true),
         Err(SetNotificationAppApplicationMutedError::NotificationsNotAllowed)
     );
     assert_eq!(
-        try_switch(&env, canister_id, alerts(), anchor, false),
+        try_switch_application(&env, canister_id, alerts_key(), anchor, false),
         Ok(())
     );
     Ok(())
@@ -259,7 +271,7 @@ fn should_refuse_to_switch_off_an_app_that_is_not_allowed_and_disabled_its_insta
     );
 
     assert_eq!(
-        try_switch(&env, canister_id, alerts(), anchor, true),
+        try_switch_application(&env, canister_id, alerts_key(), anchor, true),
         Err(SetNotificationAppApplicationMutedError::NotificationsNotAllowed)
     );
     Ok(())
@@ -268,10 +280,43 @@ fn should_refuse_to_switch_off_an_app_that_is_not_allowed_and_disabled_its_insta
 // ---- What it stops ----
 
 #[test]
-fn should_keep_delivering_other_apps_and_to_other_devices_and_identities(
-) -> Result<(), RejectResponse> {
+fn should_keep_delivering_other_apps() -> Result<(), RejectResponse> {
     let env = env();
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
+    let other_app = sign_in(
+        &env,
+        canister_id,
+        principal_1(),
+        session_request(anchor, OTHER_APP, &BrowserKey::new(1).successor()),
+    );
+    grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
+        .expect("grant refused");
+
+    assert_eq!(
+        try_switch_application(&env, canister_id, alerts_key(), anchor, true),
+        Ok(())
+    );
+
+    assert_eq!(
+        send_refusal(&env, canister_id, recipient, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+    send_accepted_from(
+        &env,
+        canister_id,
+        OTHER_APP,
+        other_app.account_principal,
+        2,
+        201,
+    );
+    assert_eq!(answer_outcalls(&env, 201), vec![ALERTS_ENDPOINT]);
+    Ok(())
+}
+
+#[test]
+fn should_keep_delivering_to_another_identity_in_its_own_browser() {
+    let env = env();
+    let (canister_id, anchor, _) = install_with_alerts(&env);
     let other_identity = second_identity_at(&env, canister_id, APP);
     // Identity numbers are handed out in sequence.
     let other_anchor = anchor + 1;
@@ -284,34 +329,22 @@ fn should_keep_delivering_other_apps_and_to_other_devices_and_identities(
         other_identity_browser,
         other_identity_endpoint,
     );
+
     assert_eq!(
-        try_switch(&env, canister_id, safari(), anchor, true),
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
         Ok(())
     );
 
-    let other_app = sign_in(
-        &env,
-        canister_id,
-        principal_1(),
-        session_request(anchor, OTHER_APP, &BrowserKey::new(1).successor()),
-    );
-    grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
-        .expect("grant refused");
-    send_accepted_from(
-        &env,
-        canister_id,
-        OTHER_APP,
-        other_app.account_principal,
-        1,
-        201,
-    );
-    assert_eq!(answer_outcalls(&env, 201), vec![ALERTS_ENDPOINT]);
-
     assert_eq!(
-        deliver(&env, canister_id, other_identity.account_principal, 2, 201),
+        deliver(&env, canister_id, other_identity.account_principal, 1, 201),
         vec![other_identity_endpoint]
     );
+}
 
+#[test]
+fn should_keep_delivering_to_another_device_of_the_identity() {
+    let env = env();
+    let (canister_id, anchor, recipient) = install_with_alerts(&env);
     let other_device = BrowserKey::new(OTHER_DEVICE_SEED);
     sign_in(
         &env,
@@ -326,11 +359,16 @@ fn should_keep_delivering_other_apps_and_to_other_devices_and_identities(
         other_device.successor().principal(),
         BROWSER_ENDPOINT,
     );
+
     assert_eq!(
-        deliver(&env, canister_id, recipient, 3, 201),
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
+        Ok(())
+    );
+
+    assert_eq!(
+        deliver(&env, canister_id, recipient, 1, 201),
         vec![BROWSER_ENDPOINT]
     );
-    Ok(())
 }
 
 #[test]
@@ -349,10 +387,10 @@ fn should_keep_delivering_to_another_identity_on_the_same_install() {
         ALERTS_SEED,
         Some(app_id),
     );
-    subscribe_browser(&env, canister_id, anchor, alerts(), ALERTS_ENDPOINT);
+    subscribe_browser(&env, canister_id, anchor, alerts_key(), ALERTS_ENDPOINT);
 
     assert_eq!(
-        try_switch(&env, canister_id, alerts(), anchor, true),
+        try_switch_application(&env, canister_id, alerts_key(), anchor, true),
         Ok(())
     );
 
@@ -375,7 +413,7 @@ fn should_leave_the_installed_web_app_as_the_only_one_notifying_a_phone() {
     pushed_urls.sort();
     assert_eq!(pushed_urls, vec![ALERTS_ENDPOINT, PWA_ENDPOINT]);
 
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     assert_eq!(
         deliver(&env, phone.canister_id, phone.account_principal, 2, 201),
@@ -393,7 +431,7 @@ fn should_not_offer_an_installed_web_app_to_link_to_an_install_that_has_it_switc
         SameDeviceLinkStatus::OtherPathMayDeliver
     );
 
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     assert_eq!(link_status(&env, &phone), SameDeviceLinkStatus::NoOtherPath);
 }
@@ -406,7 +444,7 @@ fn should_not_keep_an_app_switched_off_once_its_permission_was_withdrawn(
     let env = env();
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
     assert_eq!(
-        try_switch(&env, canister_id, safari(), anchor, true),
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
         Ok(())
     );
 
@@ -463,7 +501,7 @@ fn should_switch_an_app_back_on_once_its_installed_web_app_is_linked_to_the_phon
     let env = env();
     let phone = phone(&env);
     install_alerts(&env, phone.canister_id, phone.anchor);
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     let phone = link(&env, phone);
 
@@ -476,7 +514,7 @@ fn should_not_keep_an_app_switched_off_that_its_linked_installed_web_app_already
     let phone = linked_phone(&env);
     install_alerts(&env, phone.canister_id, phone.anchor);
 
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     assert_alerts_takes_over(&env, &phone);
 }
@@ -487,7 +525,7 @@ fn should_keep_an_app_switched_off_until_its_linked_installed_web_app_finishes_s
     let phone = phone_with(&env, |_, _, _| {});
     install_alerts(&env, phone.canister_id, phone.anchor);
     let phone = link(&env, phone);
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     prepare(&env, phone.canister_id, phone.pwa);
     assert_eq!(
@@ -505,7 +543,7 @@ fn should_keep_an_app_switched_off_while_its_installed_web_app_leaves_an_account
     let phone = phone(&env);
     another_accounts_installed_app_session(&env, &phone);
     install_alerts(&env, phone.canister_id, phone.anchor);
-    switch_off(&env, &phone);
+    switch_application_off(&env, &phone);
 
     let phone = link(&env, phone);
 
@@ -538,11 +576,11 @@ fn should_switch_an_app_back_on_once_the_install_moves_to_the_entry_its_web_app_
         &env,
         phone.canister_id,
         phone.anchor,
-        alerts(),
+        alerts_key(),
         ALERTS_ENDPOINT,
     );
     assert_eq!(
-        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        try_switch_application(&env, phone.canister_id, alerts_key(), phone.anchor, true),
         Ok(())
     );
 
@@ -566,7 +604,7 @@ fn should_keep_an_app_switched_off_whose_installed_web_app_is_no_longer_signed_i
     install_alerts(&env, phone.canister_id, phone.anchor);
     end_the_installed_apps_session(&env, &phone);
     assert_eq!(
-        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        try_switch_application(&env, phone.canister_id, alerts_key(), phone.anchor, true),
         Ok(())
     );
 
@@ -614,7 +652,7 @@ fn should_keep_an_app_switched_off_whose_installed_web_app_is_no_longer_signed_i
         session_request(phone.anchor, APP, &other_device.successor()),
     );
     assert_eq!(
-        try_switch(&env, phone.canister_id, alerts(), phone.anchor, true),
+        try_switch_application(&env, phone.canister_id, alerts_key(), phone.anchor, true),
         Ok(())
     );
 
