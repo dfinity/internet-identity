@@ -25,6 +25,7 @@ import {
   authorizationStore,
 } from "$lib/stores/authorization.store";
 import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
+import { sessionStore } from "$lib/stores/session.store";
 import { throwCanisterError, waitForStore } from "$lib/utils/utils";
 
 /** An account of an identity at an app. */
@@ -393,7 +394,7 @@ export const authorizeOneClick = (flow: AuthorizationFlow): void => {
 
 /** Selects the identity of the app's account for the regular sign-in screens, or forgets
  *  that account where this browser does not know the identity. */
-export const selectAppIdentity = (): void => {
+const selectAppIdentity = (): void => {
   const appAccount = get(appAccountInternal);
   if (appAccount === undefined) {
     return;
@@ -403,6 +404,17 @@ export const selectAppIdentity = (): void => {
     return;
   }
   lastUsedIdentitiesStore.selectIdentity(appAccount.identityNumber);
+};
+
+/** Ends a 1-click sign-in that can't go on: the user signs in on the regular screens,
+ *  which open on the account the app is using, and requests that wait for the flow are
+ *  answered for that one. A partial sign-in is dropped, so Continue signs in as the
+ *  identity shown. */
+export const continueInRegularFlow = (): void => {
+  authenticationStore.reset();
+  sessionStore.reset();
+  selectAppIdentity();
+  authorizationStore.setFlow({ type: "regular" });
 };
 
 let accountSelection: Promise<void> | undefined;
@@ -416,7 +428,7 @@ let accountSelection: Promise<void> | undefined;
  * Call it before the request makes the sign-in screens render, so they open on that
  * identity. Only the window's first call selects anything: whoever the user picks
  * afterwards stays selected. A 1-click sign-in is for the identity its provider names, so
- * there it only finds the account, and `selectAppIdentity` selects the identity once that
+ * there it only finds the account, and `continueInRegularFlow` selects the identity once that
  * sign-in was canceled or failed.
  */
 export const selectAppAccount = (
