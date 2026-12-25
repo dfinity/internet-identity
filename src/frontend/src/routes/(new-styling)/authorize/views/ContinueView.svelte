@@ -17,7 +17,10 @@
   import {
     appAccountStore,
     pickAppAccount,
+    readAccounts,
+    readDefaultAccountNumber,
     refreshAppAccount,
+    rememberAccountUpdate,
     updateAppAccount,
   } from "$lib/stores/appAccount.store";
   import { rememberPrimaryAccountNumber } from "$lib/stores/app-session.store";
@@ -358,23 +361,20 @@
   });
 
   /** The account of the identity signed in to continue with where the user picked none. */
-  const readDefaultAccountNumber = async (
+  const readAccountNumber = async (
     authenticated: Authenticated,
   ): Promise<AccountNumber | PRIMARY_ACCOUNT_NUMBER> => {
-    const { identityNumber, actor } = authenticated;
     const loadedAccountNumber =
-      identityNumber === accountsIdentityNumber ? defaultAccountNumber : null;
+      authenticated.identityNumber === accountsIdentityNumber
+        ? defaultAccountNumber
+        : null;
     const account = await refreshAppAccount(authenticated, effectiveOrigin);
     if (account !== undefined) {
       return account.accountNumber;
     }
-    if (loadedAccountNumber !== null) {
-      return loadedAccountNumber;
-    }
-    const defaultAccount = await actor
-      .get_default_account(identityNumber, effectiveOrigin)
-      .then(throwCanisterError);
-    return defaultAccount.account_number[0];
+    return loadedAccountNumber !== null
+      ? loadedAccountNumber
+      : readDefaultAccountNumber(authenticated, effectiveOrigin);
   };
 
   const handleContinueDefault = async () => {
@@ -389,7 +389,7 @@
         );
       }
       onAuthorize(
-        readDefaultAccountNumber($authenticationStore!),
+        readAccountNumber($authenticationStore!),
         effectiveAccessLevel,
         sessionDurationToNanos(ceilingSeconds),
         true,
@@ -430,7 +430,7 @@
       onAuthorize(
         isOwnAccount
           ? Promise.resolve(accountNumber)
-          : readDefaultAccountNumber(authenticated),
+          : readAccountNumber(authenticated),
         effectiveAccessLevel,
         selectedMaxTimeToLive,
         shouldShareAsBefore,
@@ -446,29 +446,26 @@
     identityNumber: bigint,
     signal: AbortSignal,
   ) => {
-    const values = await Promise.all([
-      actor
-        .get_accounts(identityNumber, effectiveOrigin)
-        .then(throwCanisterError),
-      actor
-        .get_default_account(identityNumber, effectiveOrigin)
-        .then(throwCanisterError),
+    const [loadedAccounts, loadedDefaultAccountNumber] = await Promise.all([
+      readAccounts({ identityNumber, actor }, effectiveOrigin),
+      readDefaultAccountNumber({ identityNumber, actor }, effectiveOrigin),
     ]);
     await updateAppAccount({
       identityNumber,
-      accounts: values[0],
+      accounts: loadedAccounts,
       effectiveOrigin,
+      signal,
     });
     if (signal.aborted) {
       return;
     }
     accountsIdentityNumber = identityNumber;
-    accounts = values[0].sort((a, b) => {
+    accounts = loadedAccounts.sort((a, b) => {
       const aVal = a.last_used[0] ?? BigInt(-1);
       const bVal = b.last_used[0] ?? BigInt(-1);
       return bVal > aVal ? 1 : bVal < aVal ? -1 : 0;
     });
-    defaultAccountNumber = values[1].account_number[0];
+    defaultAccountNumber = loadedDefaultAccountNumber;
   };
 
   // Restores all options left on from an earlier visit when the stored session
@@ -580,15 +577,26 @@
       const createdAccount = await actor
         .create_account(identityNumber, effectiveOrigin, account.name)
         .then(throwCanisterError);
-      const defaultAccount = account.isDefaultSignIn
-        ? await actor
-            .set_default_account(
-              identityNumber,
-              effectiveOrigin,
-              createdAccount.account_number,
-            )
-            .then(throwCanisterError)
-        : undefined;
+      const [createdAccountNumber] = createdAccount.account_number;
+      const rememberCreatedAccount = (isDefault: boolean) =>
+        rememberAccountUpdate({
+          identityNumber,
+          effectiveOrigin,
+          previousAccountNumber: createdAccountNumber,
+          account: createdAccount,
+          isDefault,
+        });
+      rememberCreatedAccount(false);
+      if (account.isDefaultSignIn) {
+        await actor
+          .set_default_account(
+            identityNumber,
+            effectiveOrigin,
+            createdAccount.account_number,
+          )
+          .then(throwCanisterError);
+        rememberCreatedAccount(true);
+      }
       if (identityNumber !== accountsIdentityNumber) {
         if (signal.aborted) {
           return;
@@ -596,20 +604,11 @@
         accounts = undefined;
         selectedAccountNumber = null;
         await loadAccountsViaActor(actor, identityNumber, signal);
-        if (signal.aborted) {
-          return;
-        }
+        return;
       }
-      // The accounts just read can be from before this one was created and made the default.
-      accounts = [
-        ...(accounts ?? []).filter(
-          ({ account_number }) =>
-            account_number[0] !== createdAccount.account_number[0],
-        ),
-        createdAccount,
-      ];
-      if (defaultAccount !== undefined) {
-        defaultAccountNumber = defaultAccount.account_number[0];
+      accounts = [...(accounts ?? []), createdAccount];
+      if (account.isDefaultSignIn) {
+        defaultAccountNumber = createdAccountNumber;
       }
     } catch (error) {
       if (signal.aborted) {
@@ -688,6 +687,13 @@
         }
         // The primary account gets a number with its first name.
         const [accountNumber] = accounts[index].account_number;
+        rememberAccountUpdate({
+          identityNumber: authenticated.identityNumber,
+          effectiveOrigin,
+          previousAccountNumber,
+          account: $state.snapshot(accounts[index]),
+          isDefault: accountNumber === defaultAccountNumber,
+        });
         if (selectedAccountNumber === previousAccountNumber) {
           selectedAccountNumber = accountNumber;
         }
@@ -718,6 +724,13 @@
           )
           .then(throwCanisterError);
         defaultAccountNumber = accounts[index].account_number[0];
+        rememberAccountUpdate({
+          identityNumber: authenticated.identityNumber,
+          effectiveOrigin,
+          previousAccountNumber: defaultAccountNumber,
+          account: $state.snapshot(accounts[index]),
+          isDefault: true,
+        });
       }
     } catch (error) {
       handleError(error);

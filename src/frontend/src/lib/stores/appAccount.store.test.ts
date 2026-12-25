@@ -239,6 +239,31 @@ describe("selectAppAccount", () => {
     },
   );
 
+  it("keeps the app's account where the read is aborted", async () => {
+    const account = {
+      identityNumber: KNOWN_IDENTITY,
+      accountNumber: BigInt(7),
+    };
+    await app.rememberAppAccount(
+      { ...account, origin: ORIGIN },
+      { accountPrincipal: HINT },
+    );
+    app.setHint(HINT);
+    await app.selectAppAccount(ORIGIN, false);
+    const controller = new AbortController();
+
+    const updatePromise = app.updateAppAccount({
+      identityNumber: KNOWN_IDENTITY,
+      accounts: [accountInfo(undefined)],
+      effectiveOrigin: ORIGIN,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await updatePromise;
+
+    expect(get(app.appAccountStore)).toEqual(account);
+  });
+
   it("keeps the number a primary account just got where the canister still lists it without one", async () => {
     const primaryAccount = { identityNumber: KNOWN_IDENTITY, origin: ORIGIN };
     const accountNumber = BigInt(7);
@@ -457,6 +482,124 @@ describe("selectAppAccount", () => {
         expect(get(app.isIdentitySwitchableStore)).toBe(false);
       },
     );
+  });
+});
+
+describe("a read from before a change the user made to their accounts", () => {
+  /** Signs in where the canister still answers with `accountNumbers` and
+   *  `defaultAccountNumber`. */
+  const signInBefore = (
+    accountNumbers: (number | undefined)[],
+    defaultAccountNumber: number | undefined,
+  ) => ({
+    identityNumber: KNOWN_IDENTITY,
+    actor: {
+      get_accounts: () =>
+        Promise.resolve({ Ok: accountNumbers.map(accountInfo) }),
+      get_default_account: () =>
+        Promise.resolve({ Ok: accountInfo(defaultAccountNumber) }),
+    } as unknown as ActorSubclass<_SERVICE>,
+  });
+  const readAccountNumbers = async (
+    authenticated: ReturnType<typeof signInBefore>,
+  ) =>
+    (await app.readAccounts(authenticated, ORIGIN)).map(
+      ({ account_number }) => account_number[0],
+    );
+  const rememberUpdate = (
+    previousAccountNumber: number | undefined,
+    accountNumber: number | undefined,
+    isDefault: boolean,
+  ) =>
+    app.rememberAccountUpdate({
+      identityNumber: KNOWN_IDENTITY,
+      effectiveOrigin: ORIGIN,
+      previousAccountNumber:
+        previousAccountNumber !== undefined
+          ? BigInt(previousAccountNumber)
+          : undefined,
+      account: accountInfo(accountNumber),
+      isDefault,
+    });
+
+  it.each([
+    { name: "misses", accountNumbers: [undefined] },
+    { name: "already has", accountNumbers: [8, undefined] },
+  ])(
+    "lists a created account once where it $name it, and keeps it picked",
+    async ({ accountNumbers }) => {
+      const authenticated = signInBefore(accountNumbers, undefined);
+      rememberUpdate(8, 8, false);
+      const account = {
+        identityNumber: KNOWN_IDENTITY,
+        accountNumber: BigInt(8),
+      };
+      app.pickAppAccount(account);
+
+      expect(await readAccountNumbers(authenticated)).toEqual([
+        undefined,
+        BigInt(8),
+      ]);
+      expect(await app.refreshAppAccount(authenticated, ORIGIN)).toEqual(
+        account,
+      );
+      expect(
+        await app.readDefaultAccountNumber(authenticated, ORIGIN),
+      ).toBeUndefined();
+    },
+  );
+
+  it("uses the account the user last made the default", async () => {
+    const authenticated = signInBefore([undefined, 7], undefined);
+    rememberUpdate(8, 8, true);
+    rememberUpdate(7, 7, true);
+    rememberUpdate(8, 8, false);
+
+    expect(await app.readDefaultAccountNumber(authenticated, ORIGIN)).toBe(
+      BigInt(7),
+    );
+  });
+
+  it("uses the number the primary account got with its name", async () => {
+    const authenticated = signInBefore([undefined], undefined);
+    rememberUpdate(undefined, undefined, true);
+    rememberUpdate(undefined, 7, false);
+    rememberUpdate(7, 7, false);
+
+    expect(await readAccountNumbers(authenticated)).toEqual([BigInt(7)]);
+    expect(await app.readDefaultAccountNumber(authenticated, ORIGIN)).toBe(
+      BigInt(7),
+    );
+  });
+
+  it("uses the number of the hinted primary account after a page load", async () => {
+    const primaryAccount = { identityNumber: KNOWN_IDENTITY, origin: ORIGIN };
+    await app.rememberAppAccount(primaryAccount, { accountPrincipal: HINT });
+    await app.rememberPrimaryAccountNumber({
+      ...primaryAccount,
+      accountNumber: BigInt(7),
+    });
+    const authenticated = signInBefore([undefined], undefined);
+
+    expect(await readAccountNumbers(authenticated)).toEqual([BigInt(7)]);
+    expect(await app.readDefaultAccountNumber(authenticated, ORIGIN)).toBe(
+      BigInt(7),
+    );
+  });
+
+  it("changes nothing for another identity or app", async () => {
+    const authenticated = signInBefore([undefined], undefined);
+    rememberUpdate(8, 8, true);
+
+    expect(await app.readAccounts(authenticated, OTHER_ORIGIN)).toEqual([
+      accountInfo(undefined),
+    ]);
+    expect(
+      await app.readAccounts(
+        { ...authenticated, identityNumber: LAST_USED_IDENTITY },
+        ORIGIN,
+      ),
+    ).toEqual([accountInfo(undefined)]);
   });
 });
 
