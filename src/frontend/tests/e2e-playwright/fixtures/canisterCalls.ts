@@ -6,8 +6,9 @@ import {
 
 /** The calls to one canister method, which a test stops before they leave the browser. */
 export interface HeldCalls {
-  /** Resolves once a call has been stopped, so the page is known to be waiting on it. */
-  waitForCall: () => Promise<void>;
+  /** Resolves with the first stopped call once there is one, so the page is known to be
+   *  waiting on it. */
+  waitForCall: () => Promise<Request>;
   /** Lets every later call go, while the stopped ones stay stopped. */
   passLaterCalls: () => void;
   /** Resolves once the browser has the answer to the first stopped call. */
@@ -61,9 +62,7 @@ const holdRequests = async (
     }
   });
   return {
-    waitForCall: async () => {
-      await called;
-    },
+    waitForCall: () => called,
     passLaterCalls: () => {
       isPassing = true;
     },
