@@ -274,6 +274,7 @@
   });
 
   let isCreateAccountDialogVisible = $state(false);
+  let isSavingAccount = $state(false);
   let isEditAccountDialogVisibleForNumber = $state<
     AccountNumber | PRIMARY_ACCOUNT_NUMBER | null
   >(null);
@@ -560,6 +561,7 @@
     isDefaultSignIn: boolean;
   }) => {
     const signal = identityController.signal;
+    isSavingAccount = true;
     try {
       // create_account is not in the session-delegation scope, so it needs a
       // full-auth identity even when the screen was loaded ceremony-free.
@@ -606,13 +608,7 @@
         await loadAccountsViaActor(actor, identityNumber, signal);
         return;
       }
-      // The accounts can have been read again meanwhile, with this one.
-      accounts = [
-        ...(accounts ?? []).filter(
-          ({ account_number }) => account_number[0] !== createdAccountNumber,
-        ),
-        createdAccount,
-      ];
+      accounts = [...(accounts ?? []), createdAccount];
       if (account.isDefaultSignIn) {
         defaultAccountNumber = createdAccountNumber;
       }
@@ -625,6 +621,7 @@
       }
       handleError(error);
     } finally {
+      isSavingAccount = false;
       isCreateAccountDialogVisible = false;
     }
   };
@@ -641,6 +638,7 @@
     if (accounts === undefined) {
       return;
     }
+    isSavingAccount = true;
     try {
       const index = accounts.findIndex(
         (acc) => acc.account_number[0] === isEditAccountDialogVisibleForNumber,
@@ -742,6 +740,7 @@
     } catch (error) {
       handleError(error);
     } finally {
+      isSavingAccount = false;
       isEditAccountDialogVisibleForNumber = null;
     }
   };
@@ -983,7 +982,11 @@
 {/if}
 
 {#if isCreateAccountDialogVisible}
-  <Dialog onClose={() => (isCreateAccountDialogVisible = false)}>
+  <Dialog
+    onClose={isSavingAccount
+      ? undefined
+      : () => (isCreateAccountDialogVisible = false)}
+  >
     <EditAccount {existingNames} save={handleCreateAccount} />
   </Dialog>
 {/if}
@@ -997,7 +1000,11 @@
     isDefaultSignIn:
       defaultAccountNumber === isEditAccountDialogVisibleForNumber,
   }}
-  <Dialog onClose={() => (isEditAccountDialogVisibleForNumber = null)}>
+  <Dialog
+    onClose={isSavingAccount
+      ? undefined
+      : () => (isEditAccountDialogVisibleForNumber = null)}
+  >
     <EditAccount
       {account}
       existingNames={existingNames.filter((name) => name !== account.name)}

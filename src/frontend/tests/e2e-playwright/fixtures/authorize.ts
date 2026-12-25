@@ -71,6 +71,21 @@ export class AuthorizePage {
     await expect(account).toBeChecked();
   }
 
+  /** Checks that the dialog to add or edit an account can't be closed while it saves, which
+   *  the button named `savingLabel` shows. */
+  async expectAccountDialogHeld(savingLabel: string): Promise<void> {
+    const dialog = this.#page.getByRole("dialog");
+    const savingButton = dialog.getByRole("button", { name: savingLabel });
+    await expect(savingButton).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Close" })).toBeHidden();
+    // Chromium closes a dialog on the third Escape in a row, even where the page
+    // prevents it.
+    for (let numPresses = 0; numPresses < 3; numPresses++) {
+      await this.#page.keyboard.press("Escape");
+    }
+    await expect(savingButton).toBeVisible();
+  }
+
   /** On the Continue screen, shows all options and unticks "Share same details as
    *  before", so an attribute request at this sign-in asks for consent. */
   async uncheckShareAsBefore(): Promise<void> {

@@ -85,19 +85,9 @@ test("Create another account, make it default and authorize with it", async ({
     const defaultAccountCalls = await holdCanisterCalls("set_default_account");
     await authPage.getByRole("button", { name: "Create account" }).click();
     await defaultAccountCalls.waitForCall();
-    await authPage
-      .getByRole("dialog")
-      .getByRole("button", { name: "Close" })
-      .click();
-    // The accounts are read again while the new one is made the default.
-    const allOptionsSwitch = authPage.getByRole("switch", {
-      name: "Show all options",
-    });
-    await allOptionsSwitch.setChecked(false);
-    await allOptionsSwitch.setChecked(true);
-    await expect(
-      authPage.getByRole("radio", { name: "Test account" }),
-    ).toBeVisible();
+    await new AuthorizePage(authPage).expectAccountDialogHeld(
+      "Creating account...",
+    );
     defaultAccountCalls.release();
     await expect(
       authPage.getByRole("radio", { name: "Test account Default" }),
@@ -207,6 +197,54 @@ test("Rename secondary account and authorize with it", async ({
   });
   expect(principal).toEqual(primaryPrincipal);
   expect(secondaryPrincipal).not.toEqual(primaryPrincipal);
+});
+
+test("The account dialog closes where creating or renaming an account fails, and opens again", async ({
+  page,
+  identities,
+  signInWithIdentity,
+  holdCanisterCalls,
+}) => {
+  await authorize(page, async (authPage) => {
+    const dialog = authPage.getByRole("dialog");
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+
+    const createCalls = await holdCanisterCalls("create_account");
+    await authPage.getByRole("button", { name: "Add another account" }).click();
+    await dialog.getByLabel("Account name").fill("Work account");
+    await dialog.getByRole("button", { name: "Create account" }).click();
+    await createCalls.waitForCall();
+    createCalls.refuse();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    await expect(authPage.getByRole("radio")).toHaveCount(1);
+    await authPage.getByRole("button", { name: "Add another account" }).click();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+
+    const renameCalls = await holdCanisterCalls("update_account");
+    const editButton = authPage.getByRole("button", {
+      name: "Edit My Test Dapp account",
+    });
+    await editButton.click();
+    await dialog.getByLabel("Account name").fill("Renamed account");
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await renameCalls.waitForCall();
+    await new AuthorizePage(authPage).expectAccountDialogHeld(
+      "Saving changes...",
+    );
+    renameCalls.refuse();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    await editButton.click();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+  });
 });
 
 test("Can't create more than 5 accounts", async ({
