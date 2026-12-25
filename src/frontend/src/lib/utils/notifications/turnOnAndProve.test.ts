@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  DisableNotificationAppError,
   NotificationAppInfo,
   NotificationAppStatus,
 } from "$lib/generated/internet_identity_types";
@@ -22,9 +23,15 @@ const canister = vi.hoisted(
     app: NotificationAppInfo;
     /** Answers the next status query in place of `app`, once. */
     nextStatus: NotificationAppStatus | undefined;
+    /** What the status reads once this browser no longer points at `app`. */
+    statusWithoutApp: NotificationAppStatus | undefined;
+    /** What switching off is refused with while this browser points at `app`. */
+    disableError: DisableNotificationAppError | undefined;
   } => ({
     app: { subscribed: true, enabled: false, last_seen_ns: BigInt(0) },
     nextStatus: undefined,
+    statusWithoutApp: undefined,
+    disableError: undefined,
   }),
 );
 
@@ -33,7 +40,8 @@ vi.mock("$lib/utils/notifications/browserActor", () => ({
   browserKeyActor: () =>
     Promise.resolve({
       get_notification_app_status: () => {
-        const status = canister.nextStatus ?? { Linked: { ...canister.app } };
+        const status = canister.nextStatus ??
+          canister.statusWithoutApp ?? { Linked: { ...canister.app } };
         canister.nextStatus = undefined;
         return Promise.resolve(status);
       },
@@ -42,6 +50,12 @@ vi.mock("$lib/utils/notifications/browserActor", () => ({
         return Promise.resolve({ Ok: BigInt(1) });
       },
       disable_notification_app: () => {
+        if (canister.statusWithoutApp !== undefined) {
+          return Promise.resolve({ Err: { NoNotificationApp: null } });
+        }
+        if (canister.disableError !== undefined) {
+          return Promise.resolve({ Err: canister.disableError });
+        }
         canister.app.enabled = false;
         return Promise.resolve({ Ok: null });
       },
@@ -57,6 +71,8 @@ describe("turnOnAndProve", () => {
       last_seen_ns: LAST_SEEN_BEFORE_PROBE_NS,
     };
     canister.nextStatus = undefined;
+    canister.statusWithoutApp = undefined;
+    canister.disableError = undefined;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -97,4 +113,39 @@ describe("turnOnAndProve", () => {
     await expect(proof).resolves.toBe(false);
     expect(canister.app.enabled).toBe(false);
   });
+
+  it.each<[string, NotificationAppStatus]>([
+    ["the app is removed", { NoApp: null }],
+    ["a new install is started", { AwaitingInstall: BigInt(1) }],
+  ])(
+    "answers that the app did not take it when %s during the wait",
+    async (_change, statusWithoutApp) => {
+      const proof = expect(turnOnAndProve(IDENTITY_NUMBER)).resolves.toBe(
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(canister.app.enabled).toBe(true);
+
+      canister.statusWithoutApp = statusWithoutApp;
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      await proof;
+    },
+  );
+
+  it.each<[string, DisableNotificationAppError]>([
+    ["InvalidBrowserKey", { InvalidBrowserKey: null }],
+    ["InternalCanisterError", { InternalCanisterError: "storage is full" }],
+  ])(
+    "reports %s when it refuses to switch notifications off again",
+    async (type, disableError) => {
+      canister.disableError = disableError;
+      const proof = expect(
+        turnOnAndProve(IDENTITY_NUMBER),
+      ).rejects.toMatchObject({ type });
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      await proof;
+    },
+  );
 });
