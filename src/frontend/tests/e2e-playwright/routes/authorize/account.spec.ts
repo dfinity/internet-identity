@@ -64,6 +64,7 @@ test("Create another account, make it default and authorize with it", async ({
   identities,
   addAuthenticatorForIdentity,
   signInWithIdentity,
+  holdCanisterCalls,
 }) => {
   const primaryPrincipal = await authorize(page, async (authPage) => {
     await signInWithIdentity(authPage, identities[0].identityNumber);
@@ -81,7 +82,27 @@ test("Create another account, make it default and authorize with it", async ({
     await authPage
       .getByRole("checkbox", { name: "Set as default sign-in" })
       .setChecked(true);
+    const defaultAccountCalls = await holdCanisterCalls("set_default_account");
     await authPage.getByRole("button", { name: "Create account" }).click();
+    await defaultAccountCalls.waitForCall();
+    await authPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Close" })
+      .click();
+    // The accounts are read again while the new one is made the default.
+    const allOptionsSwitch = authPage.getByRole("switch", {
+      name: "Show all options",
+    });
+    await allOptionsSwitch.setChecked(false);
+    await allOptionsSwitch.setChecked(true);
+    await expect(
+      authPage.getByRole("radio", { name: "Test account" }),
+    ).toBeVisible();
+    defaultAccountCalls.release();
+    await expect(
+      authPage.getByRole("radio", { name: "Test account Default" }),
+    ).toHaveCount(1, { timeout: 15_000 });
+    await expect(authPage.getByRole("radio")).toHaveCount(2);
     await authPage.getByRole("radio", { name: "My Test Dapp account" }).click();
     await authPage
       .getByRole("button", { name: "Continue", exact: true })
