@@ -320,9 +320,9 @@
     new Promise((resolve) => {
       const originOf = (context: AuthorizationContext | undefined) =>
         context?.effectiveOrigin ?? context?.silentOneClickOrigin;
-      const current = originOf(get(authorizationStore));
-      if (current !== undefined) {
-        resolve(current);
+      const currentOrigin = originOf(get(authorizationStore));
+      if (currentOrigin !== undefined) {
+        resolve(currentOrigin);
         return;
       }
       let settled = false;

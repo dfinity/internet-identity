@@ -777,6 +777,56 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it.each([
+    {
+      name: "oneClickSsoAttributes",
+      outcome: "shows an error",
+      responses: [],
+      errors: ["unverified-origin"],
+    },
+    {
+      name: "consentAttributes",
+      outcome: "refuses the request",
+      responses: [
+        expect.objectContaining({
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ],
+      errors: [],
+    },
+  ] as const)(
+    "$outcome where $name is asked for an origin the app may not use in a silent 1-click window",
+    async ({ name, responses, errors }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES[name];
+      page.send(
+        requestOf({
+          name,
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin: DERIVATION_ORIGIN },
+        }),
+      );
+      await page.continueToApp(ONE_CLICK_SSO);
+
+      await vi.waitFor(() =>
+        expect([...page.responses, ...page.errors]).toHaveLength(1),
+      );
+      expect(page.responses).toEqual(responses);
+      expect(page.errors).toEqual(errors);
+      expect(questions).toEqual([]);
+      expect(page.silentOneClickOrigin()).toBeUndefined();
+    },
+  );
+
   it.each([ONE_CLICK_OPENID, ONE_CLICK_SSO])(
     "refuses details a silent $type sign-in doesn't approve, and still sends the sign-in the app asks for",
     async (flow) => {

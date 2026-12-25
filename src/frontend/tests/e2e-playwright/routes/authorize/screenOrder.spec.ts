@@ -1086,6 +1086,28 @@ test.describe("1-click sign-ins", () => {
     });
   }
 
+  test("answers a silent 1-click SSO app that only asks for details", async ({
+    openIdUsers,
+    signInWithOpenId,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const user = openIdUsers[1];
+    const authPage = await scriptedApp.open(
+      [attributesRequest([`sso:${SSO_DISCOVERY_DOMAIN}:email`])],
+      {
+        query: { sso: SSO_DISCOVERY_DOMAIN, prompt: "none" },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      },
+    );
+
+    expect(await scriptedApp.sharedDetails()).toContain(user.claims.email);
+    await authorizeScreens.expectShown(authPage, [
+      "SSO connecting",
+      "redirect",
+    ]);
+  });
+
   test("offers other identities after a canceled 1-click sign-in", async ({
     openIdUsers,
     cancelOpenIdSignIn,
@@ -1880,6 +1902,7 @@ test.describe("an app that hints at its user", () => {
     ]);
 
     await authorizeScreens.expectShown(authPage, ["error"]);
+    await scriptedApp.expectUnanswered("attributes");
   });
 });
 
