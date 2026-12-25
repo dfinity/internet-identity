@@ -234,8 +234,9 @@ const isSwitchListed = (
 /** What ICP Alerts lists on this phone, for the identities it serves.
  *
  *  Read again until it shows `storedSwitches`, the switches the canister stored since the
- *  list was last read. Where it still doesn't after the last attempt, something else
- *  switched the app since, so the list is right. Rejects once `signal` is aborted. */
+ *  list was last read. Where the last read still doesn't, something else switched the app
+ *  since, so the list is right. Rejects where the last read failed, and as soon as `signal`
+ *  is aborted. */
 export const readAlertsApps = async (
   actor: AppsReader,
   identityNumbers: bigint[],
@@ -247,23 +248,27 @@ export const readAlertsApps = async (
   const numAttempts =
     storedSwitches.length > 0 ? READ_ATTEMPTS_AFTER_SWITCH : 1;
   try {
-    return await retryFor(numAttempts, async () => {
-      signal.throwIfAborted();
-      const identities = await readIdentities(
-        actor,
-        identityNumbers,
-        thisDevice,
-      );
-      lastReadList.identities = identities;
-      if (
-        !storedSwitches.every((appSwitch) =>
-          isSwitchListed(identities, appSwitch),
-        )
-      ) {
-        throw new Error("The list does not show every stored switch yet");
-      }
-      return identities;
-    });
+    return await retryFor(
+      numAttempts,
+      async () => {
+        lastReadList.identities = undefined;
+        const identities = await readIdentities(
+          actor,
+          identityNumbers,
+          thisDevice,
+        );
+        lastReadList.identities = identities;
+        if (
+          !storedSwitches.every((appSwitch) =>
+            isSwitchListed(identities, appSwitch),
+          )
+        ) {
+          throw new Error("The list does not show every stored switch yet");
+        }
+        return identities;
+      },
+      signal,
+    );
   } catch (error) {
     signal.throwIfAborted();
     if (lastReadList.identities === undefined) {

@@ -303,6 +303,59 @@ describe("readAlertsApps", () => {
     expect(ownAppList.numReads).toBe(1);
   });
 
+  /** Reads the list as long as `answerRead`, which is given how many reads came before,
+   *  answers one that does not show the app switched off. */
+  const readUnswitched = (
+    signal: AbortSignal,
+    answerRead: (numEarlierReads: number) => Promise<void>,
+  ) => {
+    const listApplications = vi.fn(async () => {
+      await answerRead(listApplications.mock.calls.length - 1);
+      return { Ok: listedApplications(application(ORIGIN)) };
+    });
+    const reading = readAlertsApps(
+      { list_notification_app_applications: listApplications },
+      [IDENTITY],
+      IPHONE,
+      [SWITCHED_OFF],
+      signal,
+    );
+    return { reading, listApplications };
+  };
+
+  it("stops waiting to read again as soon as it is aborted", async () => {
+    const controller = new AbortController();
+    const { reading, listApplications } = readUnswitched(
+      controller.signal,
+      () => Promise.resolve(),
+    );
+    const refusal = expect(reading).rejects.toThrow(/abort/);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listApplications).toHaveBeenCalledOnce();
+
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(vi.getTimerCount()).toBe(0);
+    await refusal;
+    expect(listApplications).toHaveBeenCalledOnce();
+  });
+
+  it("answers no list without the stored switch where the last read failed", async () => {
+    const { reading, listApplications } = readUnswitched(
+      new AbortController().signal,
+      (numEarlierReads) =>
+        numEarlierReads === 0
+          ? Promise.resolve()
+          : Promise.reject(new Error("offline")),
+    );
+    const refusal = expect(reading).rejects.toThrow("offline");
+    await vi.runAllTimersAsync();
+
+    await refusal;
+    expect(listApplications).toHaveBeenCalledTimes(4);
+  });
+
   it("goes by the list where it still shows something else after four reads", async () => {
     const { apps, numReads } = await readFrom(
       [[application(ORIGIN)]],
