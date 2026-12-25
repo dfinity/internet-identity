@@ -251,7 +251,7 @@ const askUntilReleased = async ({
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
     // no screen between the sign-in and the app.
-    const resolution = await resolveUnlessSwitched(authorizedIdentity, () =>
+    const resolution = await readUnlessSwitched(authorizedIdentity, () =>
       resolveOptIn({
         identityNumber,
         origin: effectiveOrigin,
@@ -312,7 +312,7 @@ const askUntilReleased = async ({
     const granted =
       resolution.screen === "skip"
         ? resolution.granted
-        : await resolveUnlessSwitched(authorizedIdentity, (signal) =>
+        : await readUnlessSwitched(authorizedIdentity, (signal) =>
             outcome === "enabled" || outcome === undefined
               ? readUntilGranted(readGrantedState, signal)
               : readGrantedState(),
@@ -337,8 +337,10 @@ const askUntilReleased = async ({
 
 /** Resolves as what `read` resolves with, or with `"switched"` as soon as the user is no
  *  longer authorized as `authorizedIdentity`, which also aborts the signal `read` is given.
- *  A failure from then on is dropped. */
-const resolveUnlessSwitched = async <T>(
+ *  Unlike `resolveUnlessSwitched` it doesn't wait for who the user is authorized as next, so
+ *  the screen is held again before the redirect can leave. A failure from then on is
+ *  dropped. */
+const readUnlessSwitched = async <T>(
   authorizedIdentity: AuthorizedIdentity,
   read: (signal: AbortSignal) => Promise<T>,
 ): Promise<T | "switched"> => {
@@ -382,7 +384,7 @@ const getAnswer = async (
   identityQuestion: IdentityQuestion,
 ): Promise<NotificationConsentOutcome | "lost-turn" | undefined> => {
   const { authorizedIdentity, origin, checkAnswer } = identityQuestion;
-  const earlierOutcome = await resolveUnlessSwitched(authorizedIdentity, () =>
+  const earlierOutcome = await readUnlessSwitched(authorizedIdentity, () =>
     applyEarlierAnswer(identityQuestion),
   );
   if (earlierOutcome === "switched") {

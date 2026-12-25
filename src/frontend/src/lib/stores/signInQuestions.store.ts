@@ -23,7 +23,11 @@ import {
   type Authorized,
   authorizedStore,
 } from "$lib/stores/authorization.store";
-import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
+import {
+  type AuthorizedIdentity,
+  authorizedIdentityStore,
+  isSuperseded,
+} from "$lib/stores/authorizedIdentity.store";
 import { waitForStore } from "$lib/utils/utils";
 
 /** How many sign-ins and questions of the app may wait in this window at once. A sign-in
@@ -179,18 +183,46 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
 const waitUnlessSwitched = (
   authorized: Authorized,
   isDone: (requests: Requests) => boolean,
+  signal?: AbortSignal,
 ): Promise<"done" | "switched"> =>
-  waitForStore(requestsStore, (requests) => {
-    // Managing another identity signs in as that one for a moment, and then puts this
-    // authorization back.
-    if (requests.authorized === undefined) {
-      return undefined;
-    }
-    if (requests.authorized !== authorized) {
-      return "switched";
-    }
-    return isDone(requests) ? "done" : undefined;
-  });
+  waitForStore(
+    requestsStore,
+    (requests) => {
+      // Managing another identity signs in as that one for a moment, and then puts this
+      // authorization back.
+      if (requests.authorized === undefined) {
+        return undefined;
+      }
+      if (requests.authorized !== authorized) {
+        return "switched";
+      }
+      return isDone(requests) ? "done" : undefined;
+    },
+    signal,
+  );
+
+/** Resolves as `resultPromise`, which reads or makes something for `authorizedIdentity`,
+ *  or with `"switched"` as soon as the user is authorized as another identity. A failure
+ *  for an identity the user has left resolves with `"switched"` too. */
+export const resolveUnlessSwitched = <T>(
+  authorizedIdentity: AuthorizedIdentity,
+  resultPromise: Promise<T>,
+): Promise<T | "switched"> => {
+  const raceController = new AbortController();
+  return Promise.race([
+    resultPromise.catch((error: unknown) => {
+      if (isSuperseded(authorizedIdentity)) {
+        return "switched" as const;
+      }
+      throw error;
+    }),
+    waitUnlessSwitched(
+      authorizedIdentity.authorized,
+      () => false,
+      raceController.signal,
+    ).then(() => "switched" as const),
+  ]).finally(() => raceController.abort());
+};
 
 /** What the handler of a question uses to ask it in turn and to release its answer. */
 export interface Question {
