@@ -535,7 +535,7 @@ const turnOnWithoutScreen = async ({
 const GRANTED_READ_ATTEMPTS = 4;
 
 /** `read` for notifications that were just turned on, repeated while it answers no: the
- *  query can reach a replica that has yet to apply what turned them on. Reads no more once
+ *  query can reach a replica that has yet to apply what turned them on. Rejects once
  *  `signal` is aborted. */
 const readUntilGranted = async (
   read: () => Promise<boolean>,
@@ -543,19 +543,18 @@ const readUntilGranted = async (
 ): Promise<boolean> => {
   let isGranted = false;
   const readOnce = async () => {
-    if (signal.aborted) {
-      return;
-    }
     isGranted = await read();
     if (!isGranted) {
       throw new NotGrantedYetError();
     }
   };
-  await retryFor(GRANTED_READ_ATTEMPTS, readOnce).catch((error: unknown) => {
-    if (!(error instanceof NotGrantedYetError)) {
-      throw error;
-    }
-  });
+  await retryFor(GRANTED_READ_ATTEMPTS, readOnce, signal).catch(
+    (error: unknown) => {
+      if (!(error instanceof NotGrantedYetError)) {
+        throw error;
+      }
+    },
+  );
   return isGranted;
 };
 
