@@ -3481,6 +3481,17 @@ mod sender_list_origin {
     };
     use pretty_assertions::assert_eq;
 
+    /// The most rounds II gets to read a sender list, well above the few it needs.
+    const MAX_SENDER_LIST_TICKS: u32 = 30;
+
+    /// How a send ended once II had read the app's sender list.
+    struct SendOutcome {
+        /// What II answered to the send.
+        answer: Result<SendNotificationResponse, SendNotificationError>,
+        /// Every URL II fetched before that answer, in order.
+        fetched_urls: Vec<String>,
+    }
+
     /// The canister the served list names.
     fn listed_sender() -> Principal {
         Principal::from_slice(&[0xab, 0x01])
@@ -3508,9 +3519,6 @@ mod sender_list_origin {
         )
     }
 
-    /// The most rounds II gets to read a sender list, well above the few it needs.
-    const MAX_SENDER_LIST_TICKS: u32 = 30;
-
     fn is_deferred(response: &SendNotificationResponse) -> bool {
         response
             .not_accepted
@@ -3519,26 +3527,22 @@ mod sender_list_origin {
     }
 
     /// Answers every outcall, with the sender list at `serving_origin` and a page anywhere
-    /// else, until a send for `origin` is no longer deferred for want of the list. Returns
-    /// the answer to that send and the URLs that were fetched.
+    /// else, until a send for `origin` is no longer deferred for want of the list.
     fn send_notification_once_list_is_read(
         env: &PocketIc,
         canister_id: CanisterId,
         origin: &str,
         serving_origin: &str,
-    ) -> Result<
-        (
-            Result<SendNotificationResponse, SendNotificationError>,
-            Vec<String>,
-        ),
-        RejectResponse,
-    > {
+    ) -> Result<SendOutcome, RejectResponse> {
         let list_url = format!("{serving_origin}/.well-known/ii-notification-senders");
         let mut fetched_urls = vec![];
         for _ in 0..MAX_SENDER_LIST_TICKS {
             let answer = send_notification(env, canister_id, origin)?;
             if !answer.as_ref().is_ok_and(is_deferred) {
-                return Ok((answer, fetched_urls));
+                return Ok(SendOutcome {
+                    answer,
+                    fetched_urls,
+                });
             }
 
             env.tick();
@@ -3572,8 +3576,10 @@ mod sender_list_origin {
         let canister_id =
             install_ii_canister_with_arg(&env, II_WASM.clone(), arg_with_notifications_enabled());
 
-        let (answer, mut fetched_urls) =
-            send_notification_once_list_is_read(&env, canister_id, origin, serving_origin)?;
+        let SendOutcome {
+            answer,
+            mut fetched_urls,
+        } = send_notification_once_list_is_read(&env, canister_id, origin, serving_origin)?;
         fetched_urls.dedup();
 
         assert_eq!(
