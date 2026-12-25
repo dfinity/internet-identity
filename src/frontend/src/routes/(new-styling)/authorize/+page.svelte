@@ -4,10 +4,8 @@
   import type { OpenIdConfig } from "$lib/globals";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
   import { isAuthenticatedStore } from "$lib/stores/authentication.store";
-  import {
-    channelStore,
-    establishedChannelStore,
-  } from "$lib/stores/channelStore";
+  import { channelStore } from "$lib/stores/channelStore";
+  import { establishedChannelStore } from "$lib/stores/establishedChannel.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { handleError } from "$lib/components/utils/error";
   import { toaster } from "$lib/components/utils/toaster";

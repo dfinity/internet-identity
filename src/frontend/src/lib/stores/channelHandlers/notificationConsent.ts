@@ -45,6 +45,7 @@ import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
+import { countNotificationsOptIn } from "$lib/utils/analytics/notificationsOptIn";
 
 export const NOTIFICATION_CONSENT_METHOD = "ii_notification_consent";
 
@@ -497,10 +498,6 @@ const turnOnWithoutScreen = async ({
     return false;
   }
   try {
-    // Loaded here: the funnels import the channel store, which imports this module, so
-    // they can't be created yet when it is evaluated.
-    const { countNotificationsOptIn } =
-      await import("$lib/utils/analytics/notificationsOptIn");
     const { status } = await countNotificationsOptIn(resolution, () =>
       turnOnNotifications({
         identityNumber,

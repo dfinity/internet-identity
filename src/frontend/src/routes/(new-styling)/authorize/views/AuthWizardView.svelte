@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { establishedChannelStore } from "$lib/stores/channelStore";
+  import { establishedChannelStore } from "$lib/stores/establishedChannel.store";
   import { authorizationStore } from "$lib/stores/authorization.store";
   import AuthorizeHeader from "$lib/components/ui/AuthorizeHeader.svelte";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";

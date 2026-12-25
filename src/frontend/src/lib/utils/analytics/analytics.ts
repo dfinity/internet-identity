@@ -1,5 +1,5 @@
 import type { AnalyticsConfig } from "$lib/generated/internet_identity_types";
-import { establishedChannelStore } from "$lib/stores/channelStore";
+import { establishedChannelStore } from "$lib/stores/establishedChannel.store";
 import Plausible from "plausible-tracker";
 import { PlausibleInitOptions } from "plausible-tracker/build/main/lib/tracker";
 import { get } from "svelte/store";

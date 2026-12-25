@@ -28,6 +28,7 @@ import {
   browserKeyActor,
   UnregisteredBrowserError,
 } from "$lib/utils/notifications/browserActor";
+import { showRepairFailure } from "$lib/utils/notifications/repairFailure";
 import type { Principal } from "@icp-sdk/core/principal";
 
 /** How the check ended for the sign-in waiting on it: `done` whatever it found, `asked`
@@ -158,13 +159,7 @@ export const repairNotificationPath = async ({
   }
   if (failure !== undefined && !(failure instanceof CheckTimedOutError)) {
     console.error(failure);
-    // Loaded only when there is a failure to show: its translations read the feature
-    // flags, and this module is evaluated before them, in the import cycle every channel
-    // handler sits in through the channel store. Not awaited, so the sign-in never waits
-    // on the toast.
-    void import("$lib/utils/notifications/repairFailure")
-      .then(({ showRepairFailure }) => showRepairFailure(failure))
-      .catch(console.error);
+    showRepairFailure(failure);
   }
   return isAsked ? "asked" : "done";
 };
