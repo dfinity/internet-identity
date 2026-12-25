@@ -122,10 +122,10 @@ test("Should keep showing that the connection closed when the sign-in under way 
     await continueButton.click();
     await signing.waitForCall();
   });
-  const connectionClosed = authPage.getByRole("heading", {
+  const connectionClosedHeading = authPage.getByRole("heading", {
     name: "Connection closed",
   });
-  await expect(connectionClosed).toBeVisible({ timeout: 15_000 });
+  await expect(connectionClosedHeading).toBeVisible({ timeout: 15_000 });
 
   const failedAnswer = authPage.waitForEvent("console", {
     predicate: (message) =>
@@ -135,5 +135,5 @@ test("Should keep showing that the connection closed when the sign-in under way 
   signing.release();
   await failedAnswer;
 
-  await expect(connectionClosed).toBeVisible();
+  await expect(connectionClosedHeading).toBeVisible();
 });
