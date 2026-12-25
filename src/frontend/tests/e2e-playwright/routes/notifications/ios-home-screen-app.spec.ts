@@ -28,6 +28,8 @@ import type { TestApp } from "../../fixtures/testApp";
 import {
   APP_URL,
   counted,
+  countRefusedNotifications,
+  expectOneMoreRefused,
   expectOneMoreShown,
   someoneElseSends,
 } from "../../fixtures/chatRoom";
@@ -572,11 +574,10 @@ test.describe("notifications on a Home Screen app", () => {
     await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
     await app.context.setOffline(false);
 
+    const numRefusedBefore = await countRefusedNotifications();
     await someoneElseSends("while the app was off");
-
-    // Nothing observable says the pass that drops the message has run, and switching the
-    // app on before it would have that pass deliver the message.
-    await app.page.waitForTimeout(DISPATCH_PASSES_WITHIN_MS);
+    // Switched on before Internet Identity refused the message, the app would show it.
+    await expectOneMoreRefused(numRefusedBefore);
 
     await switchTheListedApp(app.page, true);
     await expectDelivery(
