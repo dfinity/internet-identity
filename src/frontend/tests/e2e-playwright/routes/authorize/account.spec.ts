@@ -137,8 +137,20 @@ test("Rename primary account and authorize with it", async ({
   });
   const principal = await authorize(page, async (authPage) => {
     await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
-    await new AuthorizePage(authPage).addAccount("Work account");
+    await new AuthorizePage(authPage).addAccount("Work account", {
+      isDefaultSignIn: true,
+    });
     await authPage.getByRole("radio", { name: "My Test Dapp account" }).click();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+  });
+  const renamedPrincipal = await authorize(page, async (authPage) => {
+    await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
+    // Chosen before in this browser, and not picked again here.
+    await expect(
+      authPage.getByRole("radio", { name: "My Test Dapp account" }),
+    ).toBeChecked();
     await authPage
       .getByRole("button", { name: "Edit My Test Dapp account" })
       .click();
@@ -152,6 +164,7 @@ test("Rename primary account and authorize with it", async ({
       .click();
   });
   expect(principal).toEqual(primaryPrincipal);
+  expect(renamedPrincipal).toEqual(primaryPrincipal);
 });
 
 test("Rename secondary account and authorize with it", async ({

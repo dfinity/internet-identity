@@ -679,6 +679,7 @@
           appAccount !== undefined &&
           isEditAccountDialogVisibleForNumber === appAccount.accountNumber;
         const [previousAccountNumber] = accounts[index].account_number;
+        const isChosenAccount = chosenAccountNumber === previousAccountNumber;
         accounts[index] = await authenticated.actor
           .update_account(
             authenticated.identityNumber,
@@ -700,7 +701,7 @@
           account: $state.snapshot(accounts[index]),
           isDefault: accountNumber === defaultAccountNumber,
         });
-        if (selectedAccountNumber === previousAccountNumber) {
+        if (isChosenAccount && accountNumber !== previousAccountNumber) {
           selectedAccountNumber = accountNumber;
         }
         if (isAppAccount) {
