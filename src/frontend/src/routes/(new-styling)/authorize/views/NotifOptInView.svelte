@@ -110,6 +110,7 @@
   });
 
   const skip = async () => {
+    isSkipped = true;
     funnel?.trigger(BrowserNotificationsEvents.Skipped);
     if (isRepair && disabledInstalledApps === undefined) {
       busy = true;
@@ -142,6 +143,9 @@
 
   /** True while a press is still doing what it started. */
   let busy = $state(false);
+
+  /** Whether the user pressed "Not now", which lifting a block afterwards doesn't undo. */
+  let isSkipped = $state(false);
 
   /** The steps are walked in a tab of their own and this one settles sign-in behind
    *  them, so the press leaves nothing else on screen.
@@ -328,7 +332,7 @@
   // guidance after a refusal installs a watcher again rather than stranding the user
   // there with nothing but "Not now".
   $effect(() => {
-    if (variant !== "blocked" || isHeld) {
+    if (variant !== "blocked" || isHeld || isSkipped) {
       return;
     }
     return watchNotificationPermission(() => void resumeAfterUnblock());
