@@ -189,8 +189,9 @@ export const handleNotificationConsentRequest =
  * Asks each identity the user settles on, until the answer of one is released. Resolves
  * with what the canister recorded rather than with what was pressed, which keeps the
  * answer to the app from drifting from the stored state and covers an app that was
- * already allowed. Nothing that was read, or failed to be, for an identity the user left
- * is answered, remembered or reported.
+ * already allowed. Declining on the notification check still counts where this question
+ * has nothing left to ask. Nothing that was read, or failed to be, for an identity the user
+ * left is answered, remembered or reported.
  */
 const askUntilReleased = async ({
   question,
@@ -303,7 +304,7 @@ const askUntilReleased = async ({
       });
     const granted =
       resolution.screen === "skip"
-        ? resolution.granted
+        ? resolution.granted && checkAnswer?.isDeclined !== true
         : await resolveUnlessSwitched(authorizedIdentity, (signal) =>
             outcome === "enabled" || outcome === undefined
               ? readUntilGranted(readGrantedState, signal)
