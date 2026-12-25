@@ -197,15 +197,41 @@
   let currentLoad: AbortController | undefined;
   /** How many switches the canister has yet to answer. */
   let numPendingSwitches = 0;
-  /** The list has yet to be read again: a switch was refused because it is outdated, or the
-   *  user came back while one was pending. */
+  /** The list has yet to be read again: a switch was refused because it is outdated, or was
+   *  pressed while the list was loading, or the user came back while one was pending. */
   let isRefreshOwed = false;
+  /** An app on the list, switched for one identity. */
+  type AppSwitch = {
+    identityNumber: bigint;
+    origin: string;
+    isMuted: boolean;
+  };
+  /** The switches the canister stored that a refresh right after them may not show yet, in
+   *  the order it answered them: the list is a query, which can reach a replica that has yet
+   *  to apply them. Emptied when a load finishes or fails, and when the last pending switch
+   *  ends with no refresh owed. */
+  let storedSwitches: AppSwitch[] = [];
+
+  const showSwitch = ({ identityNumber, origin, isMuted }: AppSwitch) => {
+    if (screen.kind === "apps") {
+      screen = {
+        kind: "apps",
+        identities: withAppMuted(
+          screen.identities,
+          identityNumber,
+          origin,
+          isMuted,
+        ),
+      };
+    }
+  };
 
   /**
-   * Shows what `loadScreen` loads, unless another load or a switch took over meanwhile: an
-   * older answer may have been read before that switch was stored. Answers whether it is
-   * shown. A load that throws leaves what is on screen up, and so does one that fails
-   * while that is the list of apps. Both leave a refresh that is owed still owed.
+   * Shows what `loadScreen` loads, with `storedSwitches` kept, unless another load or a
+   * switch took over meanwhile: an older answer may have been read before that switch was
+   * stored. Answers whether it is shown. A load that throws leaves what is on screen up,
+   * and so does one that fails while that is the list of apps. Both leave a refresh that is
+   * owed still owed.
    */
   const load = async (
     loadScreen: (signal: AbortSignal) => Promise<Screen>,
@@ -218,18 +244,26 @@
       loaded = await loadScreen(controller.signal);
     } catch (error) {
       if (!controller.signal.aborted) {
+        storedSwitches = [];
         showAppsError($t`Couldn't load your apps`, error);
       }
       return false;
+    } finally {
+      if (currentLoad === controller) {
+        currentLoad = undefined;
+      }
     }
     if (controller.signal.aborted) {
       return false;
     }
+    const switchesToKeep = storedSwitches;
+    storedSwitches = [];
     if (loaded.kind === "failed" && screen.kind === "apps") {
       handleError(new Error(loaded.reason));
       return false;
     }
     screen = loaded;
+    switchesToKeep.forEach(showSwitch);
     isRefreshOwed = false;
     return true;
   };
@@ -261,36 +295,30 @@
     origin: string,
     isMuted: boolean,
   ) => {
-    const show = (isShownMuted: boolean) => {
-      if (screen.kind === "apps") {
-        screen = {
-          kind: "apps",
-          identities: withAppMuted(
-            screen.identities,
-            identityNumber,
-            origin,
-            isShownMuted,
-          ),
-        };
-      }
-    };
-    currentLoad?.abort();
-    show(isMuted);
+    if (currentLoad !== undefined) {
+      currentLoad.abort();
+      isRefreshOwed = true;
+    }
+    showSwitch({ identityNumber, origin, isMuted });
     numPendingSwitches += 1;
     try {
       const outcome = await switchApp(identityNumber, origin, isMuted);
       if (outcome === "list-outdated") {
-        show(!isMuted);
+        showSwitch({ identityNumber, origin, isMuted: !isMuted });
         isRefreshOwed = true;
+      } else {
+        storedSwitches.push({ identityNumber, origin, isMuted });
       }
     } catch (error) {
-      show(!isMuted);
+      showSwitch({ identityNumber, origin, isMuted: !isMuted });
       showAppsError($t`Couldn't switch this app`, error);
     } finally {
       numPendingSwitches -= 1;
     }
     if (isRefreshOwed) {
       await refresh();
+    } else if (numPendingSwitches === 0) {
+      storedSwitches = [];
     }
   };
 
