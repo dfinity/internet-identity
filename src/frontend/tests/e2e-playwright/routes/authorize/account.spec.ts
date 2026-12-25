@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../../fixtures";
+import { AuthorizePage } from "../../fixtures/authorize";
 import { authorize } from "../../utils";
 
 test("Create another account and authorize with primary", async ({
@@ -115,15 +116,16 @@ test("Rename primary account and authorize with it", async ({
   });
   const principal = await authorize(page, async (authPage) => {
     await addAuthenticatorForIdentity(authPage, identities[0].identityNumber);
-    await authPage
-      .getByRole("switch", { name: "Show all options" })
-      .setChecked(true);
+    await new AuthorizePage(authPage).addAccount("Work account");
+    await authPage.getByRole("radio", { name: "My Test Dapp account" }).click();
     await authPage
       .getByRole("button", { name: "Edit My Test Dapp account" })
       .click();
     await authPage.getByLabel("Account name").fill("Renamed account");
     await authPage.getByRole("button", { name: "Save changes" }).click();
-    await authPage.getByRole("radio", { name: "Renamed account" }).click();
+    await expect(
+      authPage.getByRole("radio", { name: "Renamed account" }),
+    ).toBeChecked();
     await authPage
       .getByRole("button", { name: "Continue", exact: true })
       .click();
