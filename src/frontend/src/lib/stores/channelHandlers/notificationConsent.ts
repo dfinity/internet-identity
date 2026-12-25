@@ -420,10 +420,14 @@ const askOnScreen = async ({
     disabledInstalledApps: undefined,
     isTurnedOn: false,
   });
+  const raceController = new AbortController();
+  const { signal } = raceController;
   const outcome = await Promise.race([
-    waitForStore(notificationConsentSettledStore),
-    question.waitForLostTurn(authorized).then(() => "lost-turn" as const),
-  ]);
+    waitForStore(notificationConsentSettledStore, undefined, signal),
+    question
+      .waitForLostTurn(authorized, signal)
+      .then(() => "lost-turn" as const),
+  ]).finally(() => raceController.abort());
   // Until it is asked again the screen takes no answer.
   notificationConsentStore.clear();
   if (outcome === "lost-turn" || !question.hasTurn(authorized)) {

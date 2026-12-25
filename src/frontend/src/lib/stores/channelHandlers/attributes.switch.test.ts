@@ -14,7 +14,7 @@ import {
   type Channel,
 } from "$lib/utils/transport/utils";
 import { waitForStore } from "$lib/utils/utils";
-import { derived, get, type Writable } from "svelte/store";
+import { derived, get, type Readable, type Writable } from "svelte/store";
 
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
@@ -22,6 +22,24 @@ vi.mock("$lib/stores/authentication.store", async () => {
 });
 
 const ISSUER = "https://accounts.google.com";
+
+/** Returns a function that tells how many of the subscriptions to `store` made since are
+ *  still there. */
+const countSubscriptions = (store: Readable<unknown>): (() => number) => {
+  const subscribe = store.subscribe;
+  let numSubscriptions = 0;
+  vi.spyOn(store, "subscribe").mockImplementation((run, invalidate) => {
+    const unsubscribe = subscribe(run, invalidate);
+    let isSubscribed = true;
+    numSubscriptions += 1;
+    return () => {
+      numSubscriptions -= isSubscribed ? 1 : 0;
+      isSubscribed = false;
+      unsubscribe();
+    };
+  });
+  return () => numSubscriptions;
+};
 
 const encoder = new TextEncoder();
 const bytes = (text: string): Uint8Array => encoder.encode(text);
@@ -113,6 +131,35 @@ describe("an attributes request around a switch of identity", () => {
     authorizationStore.setFlow({ type: "regular" });
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("stops watching for a switch once the question is answered", async () => {
+    signInAs(BigInt(10_000), "email");
+    authorize();
+    const numSubscriptions = countSubscriptions(authenticationStore);
+    const { channel, handled } = requestEmail();
+    await askedEmail();
+    share();
+    await handled;
+
+    expect(channel.send).toHaveBeenCalledOnce();
+    expect(numSubscriptions()).toBe(0);
+  });
+
+  it("stops watching for a switch once a 1-click sign-in shares its details", async () => {
+    signInAs(BigInt(10_000), "email");
+    authorize();
+    authorizationStore.setFlow({ type: "1-click-openid", issuer: ISSUER });
+    const numSubscriptions = countSubscriptions(authorizationStore);
+    const { channel, handled } = requestEmail();
+    await handled;
+
+    expect(channel.send).toHaveBeenCalledOnce();
+    expect(numSubscriptions()).toBe(0);
+  });
+
   it("asks the identity switched to last where an earlier one's details are read later", async () => {
     const earlier = signInAs(BigInt(10_000), "earlier");
     let finishReading: () => void = () => {};
@@ -188,24 +235,24 @@ describe("an attributes request around a switch of identity", () => {
     signInAs(BigInt(10_000), "earlier");
     authorize();
     authorizationStore.setFlow({ type: "1-click-openid", issuer: ISSUER });
-    const asked = requestEmail("email");
-    const waiting = requestEmail(EMAIL_KEY, 2);
+    const askedRequest = requestEmail("email");
+    const waitingRequest = requestEmail(EMAIL_KEY, 2);
     expect(await askedEmail()).toBe("earlier");
 
     signInAs(BigInt(10_001), "latest");
     authorize();
     await vi.waitFor(async () => expect(await askedEmail()).toBe("latest"));
     share();
-    await asked.handled;
-    expect(waiting.channel.send).not.toHaveBeenCalled();
+    await askedRequest.handled;
+    expect(waitingRequest.channel.send).not.toHaveBeenCalled();
     expect(await askedEmail()).toBe("latest");
     share();
-    await waiting.handled;
+    await waitingRequest.handled;
 
-    expect(asked.channel.send).toHaveBeenCalledExactlyOnceWith(
+    expect(askedRequest.channel.send).toHaveBeenCalledExactlyOnceWith(
       answerSignedBy("latest"),
     );
-    expect(waiting.channel.send).toHaveBeenCalledExactlyOnceWith(
+    expect(waitingRequest.channel.send).toHaveBeenCalledExactlyOnceWith(
       answerSignedBy("latest", 2),
     );
   });
