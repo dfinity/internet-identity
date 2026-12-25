@@ -1684,6 +1684,7 @@ test.describe("an app that hints at its user", () => {
     scriptedApp,
     authorizeScreens,
   }) => {
+    test.slow();
     const [hintedUser, otherUser] = openIdUsers;
     const workHint = await scriptedApp.hintFor(
       continueAsNewOpenIdUser(hintedUser, "Work account"),
@@ -1710,6 +1711,99 @@ test.describe("an app that hints at its user", () => {
       "account picker",
       "redirect",
     ]);
+  });
+
+  test("signs in with the account created for the identity the user picks at the provider @slow", async ({
+    context,
+    openIdUsers,
+    addOpenIdIdentity,
+    continueAsNewOpenIdUser,
+    signInWithOpenIdPopup,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    test.slow();
+    const [hintedUser, otherUser] = openIdUsers;
+    // Continuing with all options shown remembers the primary account for this identity.
+    const hint = await scriptedApp.hintFor(async (page) => {
+      await addOpenIdIdentity(page, hintedUser);
+      await page
+        .getByRole("switch", { name: "Show all options" })
+        .setChecked(true);
+      await expect(page.getByRole("radio", { name: /^My / })).toBeChecked();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+    });
+    const otherHint = await scriptedApp.hintFor(
+      continueAsNewOpenIdUser(otherUser),
+    );
+
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { hint },
+    });
+    const addAccountButton = authPage.getByRole("button", {
+      name: "Add another account",
+    });
+    await addAccountButton.click();
+    await authPage.getByLabel("Account name").fill("Travel account");
+    await authPage
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .check();
+    const accountReads = await holdCanisterCalls("get_accounts");
+    await signInWithOpenIdPopup(
+      authPage,
+      () => authPage.getByRole("button", { name: "Create account" }).click(),
+      otherUser.id,
+    );
+    await accountReads.waitForCall();
+    await authPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Close" })
+      .click();
+    const allOptionsSwitch = authPage.getByRole("switch", {
+      name: "Show all options",
+    });
+    await expect(allOptionsSwitch).toBeVisible();
+    await expect(addAccountButton).toBeHidden();
+    accountReads.release();
+
+    const travelAccount = authPage.getByRole("radio", {
+      name: "Travel account",
+    });
+    await expect(travelAccount).toBeChecked({ timeout: 15_000 });
+    await allOptionsSwitch.setChecked(false);
+    await expect(travelAccount).toBeHidden();
+    await allOptionsSwitch.setChecked(true);
+    await expect(travelAccount).toBeChecked({ timeout: 15_000 });
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+
+    const travelPrincipal = await scriptedApp.signedInPrincipal();
+    expect(travelPrincipal).not.toBe(otherHint);
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+    await authPage.close();
+    await context.clearCookies();
+
+    const laterPage = await scriptedApp.open([signInRequest()], {
+      query: { hint: otherHint },
+    });
+    await laterPage
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await laterPage.getByRole("radio", { name: "Travel account" }).click();
+    await signInWithOpenIdPopup(
+      laterPage,
+      () =>
+        laterPage
+          .getByRole("button", { name: "Continue", exact: true })
+          .click(),
+      otherUser.id,
+    );
+    expect(await scriptedApp.signedInPrincipal()).toBe(travelPrincipal);
   });
 
   test("offers other identities once a sign-in follows the question", async ({

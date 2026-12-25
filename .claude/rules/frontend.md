@@ -57,7 +57,7 @@ paths:
 - `fe/route-async-errors` Route every async failure to the user-visible path (`handleError` / the flow's `onError`), the way the delegation handler does. `console.error` alone is not handling.
 - `fe/no-silent-catch` `void promise.catch(...)` that drops an error needs a comment saying why; otherwise let it propagate. When the error is unused, write bare `catch { ... }`.
 - `fe/retry-transient-only` Retry only transient failures (network, 408, 429, 5xx), and a query that reads what an update just changed (`fe/retry-read-after-update`).
-- `fe/retry-read-after-update` A query that reads state an update call just changed goes through `retryFor`, such as a `get_*_delegation` after its `prepare_*`: the query can reach a replica that has not applied the update yet, and answers as if it never happened.
+- `fe/retry-read-after-update` A query that reads state an update call just changed goes through `retryFor`, such as a `get_*_delegation` after its `prepare_*`: the query can reach a replica that has not applied the update yet, and answers as if it never happened. Where the update's own answer already holds the change, take it from there and merge it into what the query returned instead.
 - `fe/disable-known-failures` Disable an action the UI already knows will fail rather than erroring after the click.
 
 ## TypeScript

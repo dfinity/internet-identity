@@ -155,6 +155,14 @@
   let accounts = $state<AccountInfo[]>();
   /** The identity `accounts` were read for. */
   let accountsIdentityNumber = $state<bigint>();
+  const selectedIdentityNumber = $derived(
+    $lastUsedIdentitiesStore.selected!.identityNumber,
+  );
+  /** The identity whose accounts and options are shown: the provider's account picker can
+   *  sign in another one than the selected identity. */
+  const shownIdentityNumber = $derived(
+    accountsIdentityNumber ?? selectedIdentityNumber,
+  );
   let isAuthenticatingDefault = $state(false);
   const isBusy = $derived(isAuthenticatingDefault || isHeld);
   // The access-level selector (shown only when READ_ONLY_MODE is on) starts on
@@ -207,7 +215,8 @@
   // The account and duration last chosen for this app with all options shown,
   // on this browser.
   const rememberedOptions = $derived(
-    $lastUsedIdentitiesStore.selected?.authorizeOptions?.[effectiveOrigin],
+    $lastUsedIdentitiesStore.identities[`${shownIdentityNumber}`]
+      ?.authorizeOptions?.[effectiveOrigin],
   );
   const rememberedTtlSeconds = (): number => {
     const remembered = rememberedOptions?.sessionDurationSeconds;
@@ -219,12 +228,9 @@
       : ceilingSeconds;
   };
 
-  // The account the app is using, if it is one of the identity whose accounts are listed,
-  // or else of the selected identity.
+  // The account the app is using, if it is one of the identity shown.
   const appAccount = $derived(
-    $appAccountStore?.identityNumber ===
-      (accountsIdentityNumber ??
-        $lastUsedIdentitiesStore.selected?.identityNumber)
+    $appAccountStore?.identityNumber === shownIdentityNumber
       ? $appAccountStore
       : undefined,
   );
@@ -314,9 +320,6 @@
     accounts?.map((account) => account.name[0] ?? primaryAccountName) ?? [],
   );
   const authLastUsedFlow = new AuthLastUsedFlow();
-  const selectedIdentityNumber = $derived(
-    $lastUsedIdentitiesStore.selected!.identityNumber,
-  );
   // Read from IndexedDB when the identity is selected (`undefined` until then,
   // `null` when there is none), so a press knows whether it needs a sign-in
   // without awaiting: Safari blocks a pop-up opened after an `await`.
@@ -515,7 +518,11 @@
     isMultipleAccountsEnabled = true;
     selectedTtlSeconds = rememberedTtlSeconds();
     try {
-      if (storedSessionActor !== null && storedSessionActor !== undefined) {
+      if (
+        !$isAuthenticatedStore &&
+        storedSessionActor !== null &&
+        storedSessionActor !== undefined
+      ) {
         await loadAccountsViaActor(storedSessionActor, identityNumber, signal);
         return;
       }
@@ -555,6 +562,7 @@
     name: string;
     isDefaultSignIn: boolean;
   }) => {
+    const signal = identityController.signal;
     try {
       // create_account is not in the session-delegation scope, so it needs a
       // full-auth identity even when the screen was loaded ceremony-free.
@@ -572,19 +580,44 @@
       const createdAccount = await actor
         .create_account(identityNumber, effectiveOrigin, account.name)
         .then(throwCanisterError);
-      if (account.isDefaultSignIn) {
-        defaultAccountNumber = (
-          await actor
+      const defaultAccount = account.isDefaultSignIn
+        ? await actor
             .set_default_account(
               identityNumber,
               effectiveOrigin,
               createdAccount.account_number,
             )
             .then(throwCanisterError)
-        ).account_number[0];
+        : undefined;
+      if (identityNumber !== accountsIdentityNumber) {
+        if (signal.aborted) {
+          return;
+        }
+        accounts = undefined;
+        selectedAccountNumber = null;
+        await loadAccountsViaActor(actor, identityNumber, signal);
+        if (signal.aborted) {
+          return;
+        }
       }
-      accounts = [...(accounts ?? []), createdAccount];
+      // The accounts just read can be from before this one was created and made the default.
+      accounts = [
+        ...(accounts ?? []).filter(
+          ({ account_number }) =>
+            account_number[0] !== createdAccount.account_number[0],
+        ),
+        createdAccount,
+      ];
+      if (defaultAccount !== undefined) {
+        defaultAccountNumber = defaultAccount.account_number[0];
+      }
     } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
+      if (accounts === undefined) {
+        isMultipleAccountsEnabled = false;
+      }
       handleError(error);
     } finally {
       isCreateAccountDialogVisible = false;
@@ -698,7 +731,7 @@
       return;
     }
     lastUsedIdentitiesStore.syncLastUsedAccounts(
-      selectedIdentityNumber,
+      shownIdentityNumber,
       effectiveOrigin,
       accounts,
     );
