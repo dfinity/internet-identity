@@ -95,6 +95,7 @@ const signIn = async () => {
   });
   (authenticationStore as unknown as Writable<unknown>).set({
     identityNumber: BigInt(10_000),
+    identity: {},
     actor: { notification_consent_granted: consentStatus },
   });
 };
@@ -239,6 +240,7 @@ describe("handleNotificationConsentRequest", () => {
 
     (authenticationStore as unknown as Writable<unknown>).set({
       identityNumber: BigInt(20_000),
+      identity: {},
       actor: { notification_consent_granted: switchedStatus },
     });
 
@@ -273,7 +275,7 @@ describe("handleNotificationConsentRequest", () => {
       }),
     );
     vi.mocked(readGranted).mockResolvedValue(false);
-    const answered = run();
+    const answered = run({ outcome: "declined" });
     await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
 
     const { authenticationStore } =
@@ -854,6 +856,7 @@ describe("handleNotificationConsentRequest", () => {
       arrange(() =>
         (authenticationStore as unknown as Writable<unknown>).set({
           identityNumber: BigInt(20_000),
+          identity: {},
           actor: {},
         }),
       );
@@ -902,6 +905,7 @@ describe("handleNotificationConsentRequest", () => {
         vi.mocked(readGranted).mockImplementationOnce(() => {
           (authenticationStore as unknown as Writable<unknown>).set({
             identityNumber: BigInt(20_000),
+            identity: {},
             actor: {},
           });
           return Promise.resolve(true);
@@ -988,6 +992,7 @@ describe("handleNotificationConsentRequest", () => {
           });
           (authenticationStore as unknown as Writable<unknown>).set({
             identityNumber: BigInt(20_000),
+            identity: {},
             actor: {},
           });
         });
@@ -1013,6 +1018,7 @@ describe("handleNotificationConsentRequest", () => {
       vi.mocked(resolveOptIn).mockImplementationOnce(() => {
         (authenticationStore as unknown as Writable<unknown>).set({
           identityNumber: BigInt(20_000),
+          identity: {},
           actor: {},
         });
         return Promise.resolve({
@@ -1035,6 +1041,7 @@ describe("handleNotificationConsentRequest", () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       (authenticationStore as unknown as Writable<unknown>).set({
         identityNumber: BigInt(20_000),
+        identity: {},
         actor: {},
       });
 
