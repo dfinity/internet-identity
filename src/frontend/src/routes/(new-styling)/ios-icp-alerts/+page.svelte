@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { TransportError } from "@icp-sdk/core/agent";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -10,8 +9,6 @@
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
   import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
   import AuthPanel from "$lib/components/layout/AuthPanel.svelte";
-  import { handleError } from "$lib/components/utils/error";
-  import { toaster } from "$lib/components/utils/toaster";
   import { isStandalone } from "./standalone";
   import {
     decodeLinkToken,
@@ -29,19 +26,12 @@
     insideTheApp,
     launchWillWrite,
     insideTheBrowser,
-    listApps,
-    type AppsScreen,
     type Screen,
     settleFromSettings,
     settleWithTheApp,
-    switchApp,
   } from "./screen";
-  import {
-    withAppMuted,
-    withShownOrder,
-    type AppSwitch,
-  } from "$lib/utils/notifications/alertsApps";
   import AlertsApps from "./AlertsApps.svelte";
+  import { AlertsAppsFlow } from "./alertsAppsFlow.svelte";
   import { openInSafari } from "./openInSafari";
   import { watchForInstall } from "./watchInstall";
   import { watchProbe } from "$lib/utils/notifications/watchProbe";
@@ -134,21 +124,7 @@
     }
   };
 
-  /** Shows `title` where `error` says the canister could not be reached, and any other
-   *  `error` as the general error message. */
-  const showAppsError = (title: string, error: unknown) => {
-    if (!(error instanceof TransportError)) {
-      handleError(error);
-      return;
-    }
-    console.error(error);
-    toaster.error({
-      title,
-      description: $t`Check your connection and try again.`,
-    });
-  };
-
-  /** The whole of what a launch does, which is also the whole of what retrying it is.
+  /** What a launch settles before the apps are listed, which retrying it does again.
    *  Throws where it fails while the list of apps is on screen, and once `signal` is
    *  aborted because something newer took over. Nothing is reported after that. */
   const launch = async (signal: AbortSignal): Promise<Screen> => {
@@ -181,205 +157,24 @@
     if (landed.kind === "stale-link" || landed.kind === "unusable-key") {
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
-    if (landed.kind === "ready" && landed.inTheApp && !setupUnderway) {
-      try {
-        return await listApps(landed.identityNumbers, storedSwitches, signal);
-      } catch (error) {
-        if (screen.kind === "apps") {
-          throw error;
-        }
-        // The setup is fine, so this is the screen that offers the list again.
-        if (!signal.aborted) {
-          showAppsError($t`Couldn't load your apps`, error);
-        }
-        return landed;
-      }
-    }
     return landed;
   };
 
-  /** Answers the screen to show next, and stops once `signal` is aborted. */
-  type LoadScreen = (signal: AbortSignal) => Promise<Screen>;
-
-  /** `appsScreen` with its apps in the order they are on screen in, so a row stays where
-   *  it was pressed. */
-  const keepShownOrder = (appsScreen: AppsScreen): AppsScreen =>
-    screen.kind === "apps"
-      ? {
-          ...appsScreen,
-          identities: withShownOrder(appsScreen.identities, screen.identities),
-        }
-      : appsScreen;
-
-  let isOpeningApps = $state(false);
-  /** What is loading the next screen, while its answer is on its way. */
-  let currentLoad:
-    { loadScreen: LoadScreen; controller: AbortController } | undefined;
-  /** How many switches the canister has yet to answer. */
-  let numPendingSwitches = 0;
-  /** A launch has yet to run again: a switch was refused because the list is outdated,
-   *  something else stopped a launch, or the user came back while a switch was pending. */
-  let isRefreshOwed = false;
-  /** The last switch the canister stored for each app since the list was last read. */
-  let storedSwitches: AppSwitch[] = [];
-
-  const keepStoredSwitch = (appSwitch: AppSwitch) => {
-    storedSwitches = [
-      ...storedSwitches.filter(
-        ({ identityNumber, origin }) =>
-          identityNumber !== appSwitch.identityNumber ||
-          origin !== appSwitch.origin,
-      ),
-      appSwitch,
-    ];
-  };
-
-  const showSwitch = (appSwitch: AppSwitch) => {
-    if (screen.kind === "apps") {
-      screen = {
-        kind: "apps",
-        identities: withAppMuted(screen.identities, appSwitch),
-      };
-    }
-  };
-
-  /** Launches again behind the list of apps, with the apps where they are shown. */
-  const launchInShownOrder: LoadScreen = async (signal) => {
-    const landed = await launch(signal);
-    return landed.kind === "apps" ? keepShownOrder(landed) : landed;
-  };
-
-  const isLaunch = (loadScreen: LoadScreen): boolean =>
-    loadScreen === launch || loadScreen === launchInShownOrder;
-
-  /** Stops what is loading. A launch also registers this app for notifications, so one that
-   *  is stopped has yet to run again. */
-  const stopCurrentLoad = () => {
-    if (currentLoad === undefined) {
-      return;
-    }
-    currentLoad.controller.abort();
-    isRefreshOwed ||= isLaunch(currentLoad.loadScreen);
-  };
-
-  /**
-   * Shows what `loadScreen` loads, unless another load or a switch took over meanwhile: an
-   * older answer may have been read before that switch was stored. Answers whether it is
-   * shown. A load that throws leaves what is on screen up, and so does one that fails while
-   * that is the list of apps. Only a launch that is shown settles a refresh that is owed.
-   */
-  const load = async (loadScreen: LoadScreen): Promise<boolean> => {
-    stopCurrentLoad();
-    const controller = new AbortController();
-    currentLoad = { loadScreen, controller };
-    let loadedScreen: Screen;
-    try {
-      loadedScreen = await loadScreen(controller.signal);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        showAppsError($t`Couldn't load your apps`, error);
-      }
-      return false;
-    } finally {
-      if (currentLoad?.controller === controller) {
-        currentLoad = undefined;
-      }
-    }
-    if (controller.signal.aborted) {
-      return false;
-    }
-    if (loadedScreen.kind === "failed" && screen.kind === "apps") {
-      handleError(new Error(loadedScreen.reason));
-      return false;
-    }
-    if (loadedScreen.kind === "apps") {
-      storedSwitches = [];
-    }
-    screen = loadedScreen;
-    if (isLaunch(loadScreen)) {
-      isRefreshOwed = false;
-    }
-    return true;
-  };
-
-  const openApps = async (identityNumbers: bigint[]) => {
-    isOpeningApps = true;
-    try {
-      const isLoaded = await load((signal) =>
-        listApps(identityNumbers, storedSwitches, signal),
-      );
-      if (!isLoaded) {
-        return;
-      }
-      // The setup ends where its apps are listed.
-      setupUnderway = false;
-    } finally {
-      isOpeningApps = false;
-    }
-    if (isRefreshOwed) {
-      void load(launchInShownOrder);
-    }
-  };
-
-  /** Launches again behind what is on screen. */
-  const refresh = async (): Promise<void> => {
-    if (numPendingSwitches > 0) {
-      isRefreshOwed = true;
-      return;
-    }
-    await load(launch);
-  };
-
-  /** Lists the apps again after a switch: what the canister stored can differ from it, and
-   *  an app may no longer notify the identity. */
-  const reloadApps = async (): Promise<void> => {
-    if (screen.kind !== "apps") {
-      return;
-    }
-    const { identities } = screen;
-    await load(async (signal) => {
-      const appsScreen = await listApps(
-        identities.map(({ identityNumber }) => identityNumber),
-        storedSwitches,
-        signal,
-      );
-      return keepShownOrder(appsScreen);
-    });
-  };
-
-  /** Shown at once and taken back where the canister did not take it. The list is read
-   *  again behind it once the last pending switch is answered. */
-  const handleSwitchApp = async (
-    identityNumber: bigint,
-    origin: string,
-    isMuted: boolean,
-  ) => {
-    stopCurrentLoad();
-    showSwitch({ identityNumber, origin, isMuted });
-    numPendingSwitches += 1;
-    try {
-      const outcome = await switchApp(identityNumber, origin, isMuted);
-      if (outcome === "list-outdated") {
-        showSwitch({ identityNumber, origin, isMuted: !isMuted });
-        isRefreshOwed = true;
-      } else {
-        keepStoredSwitch({ identityNumber, origin, isMuted });
-      }
-    } catch (error) {
-      showSwitch({ identityNumber, origin, isMuted: !isMuted });
-      showAppsError($t`Couldn't switch this app`, error);
-    } finally {
-      numPendingSwitches -= 1;
-    }
-    if (numPendingSwitches > 0) {
-      return;
-    }
-    if (isRefreshOwed) {
-      void load(launchInShownOrder);
-    } else if (storedSwitches.length > 0) {
-      void reloadApps();
-    }
-  };
+  const appsFlow = new AlertsAppsFlow({
+    launch,
+    get screen() {
+      return screen;
+    },
+    set screen(nextScreen) {
+      screen = nextScreen;
+    },
+    get isSetupUnderway() {
+      return setupUnderway;
+    },
+    set isSetupUnderway(isUnderway) {
+      setupUnderway = isUnderway;
+    },
+  });
 
   onMount(() => {
     void (async () => {
@@ -402,7 +197,7 @@
       ) {
         return;
       }
-      await load(launch);
+      await appsFlow.launch();
       if (screen.kind === "install" && screen.staleKey === true) {
         // The steps are about to be followed on a fragment nothing is waiting for.
         void offerAFreshInstall();
@@ -419,7 +214,7 @@
   const retryLaunch = async () => {
     screen = { kind: "working" };
     beginWaiting();
-    await load(launch);
+    await appsFlow.launch();
   };
 
   /** iOS keeps a Home Screen app's page alive across a close, so coming back to it runs
@@ -440,11 +235,11 @@
       if (screen.kind === "ready" || screen.kind === "apps") {
         setupUnderway = false;
       }
-      void refresh();
+      void appsFlow.refresh();
     };
     document.addEventListener("visibilitychange", settleAgain);
     return () => {
-      currentLoad?.controller.abort();
+      appsFlow.abortCurrentLoad();
       document.removeEventListener("visibilitychange", settleAgain);
     };
   });
@@ -479,7 +274,7 @@
         break;
     }
     try {
-      await load((signal) =>
+      await appsFlow.load((signal) =>
         settleWithTheApp(permission, signal).catch(failed),
       );
     } finally {
@@ -496,7 +291,7 @@
     }
     screen = { kind: "working" };
     beginWaiting();
-    await load((signal) => settleFromSettings(signal).catch(failed));
+    await appsFlow.load((signal) => settleFromSettings(signal).catch(failed));
   };
 
   // Only while the tab is waiting for an app to register, and only for the identity whose
@@ -962,7 +757,10 @@
           </div>
         </div>
       {:else if screen.kind === "apps"}
-        <AlertsApps identities={screen.identities} onSwitch={handleSwitchApp} />
+        <AlertsApps
+          identities={screen.identities}
+          onSwitch={appsFlow.switchApp}
+        />
       {:else if screen.kind === "ready" && screen.inTheApp}
         {@const { identityNumbers } = screen}
         <div class="flex min-w-0 flex-1 flex-col items-stretch">
@@ -985,10 +783,10 @@
           <div class="{actionBlock} pb-24">
             <button
               class="btn btn-primary btn-xl w-full"
-              onclick={() => void openApps(identityNumbers)}
-              disabled={isOpeningApps}
+              onclick={() => void appsFlow.openApps(identityNumbers)}
+              disabled={appsFlow.isOpeningApps}
             >
-              {#if isOpeningApps}
+              {#if appsFlow.isOpeningApps}
                 <ProgressRing />
               {/if}
               {$t`Manage apps`}
