@@ -258,13 +258,24 @@ const QUERIES_TO_OUTLAST = 5;
  *  certainly run by the time this is up. */
 const DISPATCH_PASSES_WITHIN_MS = 5_000;
 
-/** From the first look for the app's answer, 3 seconds after the probe, to past the end of
- *  the wait for it, 6 seconds after the probe. */
-const REST_OF_PROBE_WAIT_MS = 3_000;
+/** How long a held canister call may take to be made. */
+const HELD_CALL_TIMEOUT_MS = 30_000;
 
 /** How far ahead to pause a page's clock that is still running, since it can't be paused in
  *  its past. */
 const PAUSE_MARGIN_MS = 500;
+
+/** How far a paused clock moves at a time until the page looks for the app's answer, which
+ *  it does 3 seconds after the probe: small enough to stay within the 6 seconds it waits. */
+const FIRST_LOOK_STEP_MS = 1_000;
+
+/** How long the first look takes to be answered. The page looks again 3 seconds after that,
+ *  which is then later than the 6 seconds it waits for the app. */
+const FIRST_LOOK_DURATION_MS = 500;
+
+/** From the answer to the first look, 3.5 seconds after the probe, to the end of the 6
+ *  seconds the page waits for the app. */
+const REST_OF_PROBE_WAIT_MS = 2_500;
 
 test.describe("notifications on a Home Screen app", () => {
   // Two contexts, a service worker, and outcalls between them.
@@ -547,50 +558,85 @@ test.describe("notifications on a Home Screen app", () => {
       signInWithIdentity,
     });
 
-    const settings = await context.newPage();
-    await settings.clock.install({ time: new Date() });
-    await settings.goto(`${II_URL}/manage/settings`);
-    await signInWithIdentity(settings, identities[0].identityNumber);
-    const notifications = settings.getByRole("switch", {
-      name: "Allow notifications",
-    });
-    await expect(notifications).toBeVisible({ timeout: 30_000 });
-    await notifications.click();
-    await expect(notifications).toBeEnabled({ timeout: 30_000 });
-    await expect(notifications).not.toBeChecked({ timeout: 30_000 });
+    try {
+      const settings = await context.newPage();
+      await settings.clock.install({ time: new Date() });
+      await settings.goto(`${II_URL}/manage/settings`);
+      await signInWithIdentity(settings, identities[0].identityNumber);
+      const notifications = settings.getByRole("switch", {
+        name: "Allow notifications",
+      });
+      await expect(notifications).toBeVisible({ timeout: 30_000 });
+      await notifications.click();
+      await expect(notifications).toBeEnabled({ timeout: 30_000 });
+      await expect(notifications).not.toBeChecked({ timeout: 30_000 });
 
-    // The probe reaches the push service, and the app stays asleep past the first look.
-    const sentBeforeProbe = relay.received();
-    await notifications.click();
-    await relay.waitForWakeUps(sentBeforeProbe + 1);
-    const firstLook = await holdCanisterCalls("get_notification_app_status");
-    await firstLook.waitForCall();
-    await settings.clock.pauseAt(Date.now() + PAUSE_MARGIN_MS);
-    firstLook.release();
-    await firstLook.waitForAnswer();
+      // The clock stands still from before the probe, so the page can't look for an answer
+      // until the test moves it.
+      const sentBeforeProbe = relay.received();
+      const probe = await holdCanisterCalls("enable_notification_app");
+      await notifications.click();
+      await test.step("wait for the probe", probe.waitForCall, {
+        timeout: HELD_CALL_TIMEOUT_MS,
+      });
+      await settings.clock.pauseAt(Date.now() + PAUSE_MARGIN_MS);
+      const firstLook = await holdCanisterCalls("get_notification_app_status");
+      let isFirstLookHeld = false;
+      void firstLook.waitForCall().then(() => {
+        isFirstLookHeld = true;
+      });
+      probe.release();
+      await relay.waitForWakeUps(sentBeforeProbe + 1);
 
-    // The app wakes up and answers before the wait is over, with the one update it sends.
-    let hasAppAnswered = false;
-    app.context.on("response", (response) => {
-      hasAppAnswered ||= response.url().endsWith("/call");
-    });
-    await expect
-      .poll(
-        async () => {
-          await deliverNewPushes(app.page, II_URL, relay);
-          return hasAppAnswered;
+      // The app stays asleep past the first look.
+      await expect
+        .poll(
+          async () => {
+            if (!isFirstLookHeld) {
+              await settings.clock.fastForward(FIRST_LOOK_STEP_MS);
+            }
+            return isFirstLookHeld;
+          },
+          {
+            message: "the page never looked for the app's answer",
+            timeout: HELD_CALL_TIMEOUT_MS,
+            intervals: [1_000],
+          },
+        )
+        .toBe(true);
+      await settings.clock.fastForward(FIRST_LOOK_DURATION_MS);
+      firstLook.release();
+      await test.step(
+        "wait for the answer to the first look",
+        firstLook.waitForAnswer,
+        {
+          timeout: HELD_CALL_TIMEOUT_MS,
         },
-        { message: "the app never answered the probe", timeout: 30_000 },
-      )
-      .toBe(true);
-    await settings.clock.fastForward(REST_OF_PROBE_WAIT_MS);
-    await settings.clock.resume();
+      );
 
-    await expect(notifications).toBeEnabled({ timeout: 30_000 });
-    await expect(notifications).toBeChecked();
+      // The app wakes up and answers before the wait is over, with the one update it sends.
+      let hasAppAnswered = false;
+      app.context.on("response", (response) => {
+        hasAppAnswered ||= response.url().endsWith("/call");
+      });
+      await expect
+        .poll(
+          async () => {
+            await deliverNewPushes(app.page, II_URL, relay);
+            return hasAppAnswered;
+          },
+          { message: "the app never answered the probe", timeout: 30_000 },
+        )
+        .toBe(true);
+      await settings.clock.fastForward(REST_OF_PROBE_WAIT_MS);
+      await settings.clock.resume();
 
-    await app.delete();
-    await relay.close();
+      await expect(notifications).toBeEnabled({ timeout: 30_000 });
+      await expect(notifications).toBeChecked();
+    } finally {
+      await app.delete();
+      await relay.close();
+    }
   });
 
   test("offer the install from settings once the app has been deleted", async ({
