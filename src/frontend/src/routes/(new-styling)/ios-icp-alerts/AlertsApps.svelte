@@ -89,7 +89,10 @@
     <div class="px-5 text-center">
       <h1 class={heading}>{$t`No apps yet`}</h1>
       <p class={body}>
-        <Trans>Apps you allow to notify you will show up here.</Trans>
+        <!-- prettier-ignore -->
+        <Trans>
+          Apps you allow to notify you will show up here.
+        </Trans>
       </p>
     </div>
   </div>
@@ -99,7 +102,10 @@
       <h1 class={heading}>{$t`Your apps`}</h1>
       <p class={body}>
         {#if hasPossibleDuplicate}
-          <Trans>Getting a notification twice? Turn that app off here.</Trans>
+          <!-- prettier-ignore -->
+          <Trans>
+            Getting a notification twice? Turn that app off here.
+          </Trans>
         {:else}
           <Trans>
             Choose which ones notify you through {NOTIFICATION_APP_NAME}.
@@ -155,7 +161,10 @@
         class="me-1 inline size-4 align-[-0.1875rem]"
         aria-hidden="true"
       />
-      <Trans>Changes apply to this device only.</Trans>
+      <!-- prettier-ignore -->
+      <Trans>
+        Changes apply to this device only.
+      </Trans>
     </p>
   </div>
 {/if}
