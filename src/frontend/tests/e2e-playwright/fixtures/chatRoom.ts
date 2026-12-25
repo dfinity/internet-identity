@@ -22,7 +22,7 @@ export const APP_URL = `http://${TEST_APP_CANISTER}.localhost:8000`;
 
 /// The replica as this process reaches it. The browser resolves every host to the dev
 /// server through a launch flag, which is no help out here.
-const REPLICA_URL = process.env.REPLICA_URL ?? "http://localhost:8000";
+export const REPLICA_URL = process.env.REPLICA_URL ?? "http://localhost:8000";
 
 const Counts = IDL.Record({
   queued: IDL.Nat64,

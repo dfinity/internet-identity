@@ -12,6 +12,10 @@ import { watchProbe } from "$lib/utils/notifications/watchProbe";
  *  answers inside the window ends the wait there, so this is a ceiling, not a delay. */
 export const PROBE_WAIT_MS = 2 * POLL_INTERVAL_MS;
 
+/** How the wait for the app's answer ended: `gone` is this browser no longer pointing at
+ *  the app, `timed-out` is {@link PROBE_WAIT_MS} passing without either. */
+type WaitOutcome = "answered" | "gone" | "timed-out";
+
 /**
  * Switches delivery on, and answers whether the app this browser points at took it.
  *
@@ -49,22 +53,36 @@ export const turnOnAndProve = async (
       break;
   }
 
-  const answered = await new Promise<boolean>((resolve) => {
-    const settle = (answer: boolean) => {
+  const outcome = await new Promise<WaitOutcome>((resolve) => {
+    const settle = (waitOutcome: WaitOutcome) => {
       clearTimeout(timer);
       stop();
-      resolve(answer);
+      resolve(waitOutcome);
     };
     const stop = watchProbe(identityNumber, {
       since,
-      onAnswered: () => settle(true),
-      onGone: () => settle(false),
+      onAnswered: () => settle("answered"),
+      onGone: () => settle("gone"),
     });
-    const timer = setTimeout(() => settle(false), PROBE_WAIT_MS);
+    const timer = setTimeout(() => settle("timed-out"), PROBE_WAIT_MS);
   });
 
-  if (!answered) {
-    await disableApp(identityNumber);
+  switch (outcome) {
+    case "answered":
+      return true;
+    case "timed-out": {
+      // `watchProbe` waits a whole interval after each reply, so its second poll falls due
+      // just after the wait ends and an answer that came after the first is only read here.
+      const finalStatus = await browserAppStatus(identityNumber);
+      if (finalStatus.kind === "app" && finalStatus.app.last_seen_ns > since) {
+        return true;
+      }
+      break;
+    }
+    case "gone":
+      break;
   }
-  return answered;
+
+  await disableApp(identityNumber);
+  return false;
 };

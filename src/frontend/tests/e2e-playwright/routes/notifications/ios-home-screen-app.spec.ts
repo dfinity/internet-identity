@@ -8,6 +8,7 @@ import { test } from "../../fixtures";
 import {
   armRealWorkerPush,
   deliverNewPushes,
+  readAppLastSeenNs,
   shownByTheWorker,
   startPushRelay,
   type PushRelay,
@@ -27,7 +28,7 @@ import {
   expectOneMoreShown,
   someoneElseSends,
 } from "../../fixtures/chatRoom";
-import { II_URL } from "../../utils";
+import { II_URL, watchForTimer } from "../../utils";
 import { continueAs } from "../authorize/app-sessions/helpers";
 
 /**
@@ -257,6 +258,32 @@ const QUERIES_TO_OUTLAST = 5;
 /** The canister drains its notification backlog on a one second timer, so a pass has
  *  certainly run by the time this is up. */
 const DISPATCH_PASSES_WITHIN_MS = 5_000;
+
+/** How long a held canister call may take to be made. */
+const HELD_CALL_TIMEOUT_MS = 15_000;
+
+/** How far ahead to pause a page's clock that is still running, since it can't be paused in
+ *  its past. */
+const PAUSE_MARGIN_MS = 500;
+
+/** How long the page waits for the app to answer the probe. */
+const PROBE_WAIT_MS = 6_000;
+
+/** How far a paused clock moves at a time until the page starts to wait for the app, since
+ *  the call that sends the probe may need its timers to finish. Shorter than the 3 seconds
+ *  from there to the first look, so a last step that comes too late doesn't reach it. */
+const PROBE_CALL_STEP_MS = 1_000;
+
+/** From the start of the page's wait for the app to its first look for the answer. */
+const FIRST_LOOK_DELAY_MS = 3_000;
+
+/** How long the first look takes to be answered. The page looks again 3 seconds after that,
+ *  which is then later than the 6 seconds it waits for the app. */
+const FIRST_LOOK_DURATION_MS = 500;
+
+/** From the answer to the first look, 3.5 seconds into the page's wait for the app, to the
+ *  end of the 6 seconds it waits. */
+const REST_OF_PROBE_WAIT_MS = 2_500;
 
 test.describe("notifications on a Home Screen app", () => {
   // Two contexts, a service worker, and outcalls between them.
@@ -521,6 +548,105 @@ test.describe("notifications on a Home Screen app", () => {
 
     await app.delete();
     await relay.close();
+  });
+
+  test("stay on for an app that answers after the first look for its answer @slow", async ({
+    browser,
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+    holdCanisterCalls,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+
+    try {
+      const settings = await context.newPage();
+      await settings.clock.install({ time: new Date() });
+      await settings.goto(`${II_URL}/manage/settings`);
+      await signInWithIdentity(settings, identities[0].identityNumber);
+      const notifications = settings.getByRole("switch", {
+        name: "Allow notifications",
+      });
+      await expect(notifications).toBeVisible({ timeout: 30_000 });
+      await notifications.click();
+      await expect(notifications).toBeEnabled({ timeout: 30_000 });
+      await expect(notifications).not.toBeChecked({ timeout: 30_000 });
+
+      // The clock stands still from before the probe, so the page can't look for an answer
+      // until the test moves it.
+      const sentBeforeProbe = relay.received();
+      const probe = await holdCanisterCalls("enable_notification_app");
+      const hasProbeWaitStarted = await watchForTimer(settings, PROBE_WAIT_MS);
+      await notifications.click();
+      await test.step("wait for the probe", probe.waitForCall, {
+        timeout: HELD_CALL_TIMEOUT_MS,
+      });
+      await settings.clock.pauseAt(Date.now() + PAUSE_MARGIN_MS);
+      const firstLook = await holdCanisterCalls("get_notification_app_status");
+      probe.release();
+      await relay.waitForWakeUps(sentBeforeProbe + 1);
+
+      await expect
+        .poll(
+          async () => {
+            const hasStarted = await hasProbeWaitStarted();
+            if (!hasStarted) {
+              await settings.clock.fastForward(PROBE_CALL_STEP_MS);
+            }
+            return hasStarted;
+          },
+          {
+            message: "the page never waited for the app's answer",
+            timeout: HELD_CALL_TIMEOUT_MS,
+            intervals: [1_000],
+          },
+        )
+        .toBe(true);
+
+      // The app stays asleep past the first look.
+      await settings.clock.fastForward(FIRST_LOOK_DELAY_MS);
+      const statusQuery = await test.step(
+        "wait for the first look",
+        firstLook.waitForCall,
+        { timeout: HELD_CALL_TIMEOUT_MS },
+      );
+      const lastSeenBeforeAnswerNs = await readAppLastSeenNs(statusQuery);
+      await settings.clock.fastForward(FIRST_LOOK_DURATION_MS);
+      firstLook.release();
+      await test.step(
+        "wait for the answer to the first look",
+        firstLook.waitForAnswer,
+        {
+          timeout: HELD_CALL_TIMEOUT_MS,
+        },
+      );
+
+      // The app wakes up, and the canister has its answer before the wait is over.
+      await expect
+        .poll(
+          async () => {
+            await deliverNewPushes(app.page, II_URL, relay);
+            return await readAppLastSeenNs(statusQuery);
+          },
+          { message: "the app never answered the probe", timeout: 30_000 },
+        )
+        .toBeGreaterThan(lastSeenBeforeAnswerNs);
+      await settings.clock.fastForward(REST_OF_PROBE_WAIT_MS);
+      await settings.clock.resume();
+
+      await expect(notifications).toBeEnabled({ timeout: 30_000 });
+      await expect(notifications).toBeChecked();
+    } finally {
+      await app.delete();
+      await relay.close();
+    }
   });
 
   test("offer the install from settings once the app has been deleted", async ({
