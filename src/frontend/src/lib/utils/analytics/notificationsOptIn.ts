@@ -3,7 +3,10 @@
  * pressed Allow on the notifications screen or ticked "Allow notifications" on the Continue
  * screen, so both count the same way.
  */
-import type { DeviceNotificationState } from "$lib/utils/notifications/notificationState";
+import type {
+  DeviceNotificationState,
+  OptInResolution,
+} from "$lib/utils/notifications/notificationState";
 import type { EnableNotificationsResult } from "$lib/utils/notifications/enableNotifications";
 import {
   BrowserNotificationsEvents,
@@ -72,4 +75,28 @@ export const triggerNotificationsOptInFailure = (
   funnel?.trigger(BrowserNotificationsEvents.Failed, {
     reason: isCanisterError(error) ? "canister-error" : "browser-error",
   });
+};
+
+/** Runs `turnOn`, which turns notifications on without a screen for the device in
+ *  `resolution`, and counts it as pressing Allow on the notifications screen is. A failed
+ *  attempt leaves the funnel open. */
+export const countNotificationsOptIn = async (
+  { state, installFirst }: Extract<OptInResolution, { screen: "enable" }>,
+  turnOn: () => Promise<EnableNotificationsResult>,
+): Promise<EnableNotificationsResult> => {
+  const funnel = notificationsOptInFunnelOf(state, installFirst);
+  funnel?.init({ source: "authorize" });
+  funnel?.trigger(BrowserNotificationsEvents.EnablePressed);
+
+  try {
+    const result = await turnOn();
+    triggerNotificationsOptInResult(funnel, result);
+    if (result.status === "enabled") {
+      funnel?.close();
+    }
+    return result;
+  } catch (error) {
+    triggerNotificationsOptInFailure(funnel, error);
+    throw error;
+  }
 };

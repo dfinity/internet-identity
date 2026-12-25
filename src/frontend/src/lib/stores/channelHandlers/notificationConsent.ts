@@ -30,12 +30,6 @@ import {
   turnOnNotifications,
   turnsOnWithoutPress,
 } from "$lib/utils/notifications/enableNotifications";
-import {
-  notificationsOptInFunnelOf,
-  triggerNotificationsOptInFailure,
-  triggerNotificationsOptInResult,
-} from "$lib/utils/analytics/notificationsOptIn";
-import { BrowserNotificationsEvents } from "$lib/utils/analytics/browserNotificationsFunnel";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
@@ -502,30 +496,23 @@ const turnOnWithoutScreen = async ({
   if (resolution.installFirst || !turnsOnWithoutPress(resolution.state)) {
     return false;
   }
-
-  const funnel = notificationsOptInFunnelOf(
-    resolution.state,
-    resolution.installFirst,
-  );
-  funnel?.init({ source: "authorize" });
-  funnel?.trigger(BrowserNotificationsEvents.EnablePressed);
   try {
-    const result = await turnOnNotifications({
-      identityNumber,
-      origin,
-      actor,
-      device: resolution.state,
-      consented: resolution.consented,
-    });
-    triggerNotificationsOptInResult(funnel, result);
-    if (result.status !== "enabled") {
-      return false;
-    }
-    funnel?.close();
-    return true;
+    // Loaded here: the funnels import the channel store, which imports this module, so
+    // they can't be created yet when it is evaluated.
+    const { countNotificationsOptIn } =
+      await import("$lib/utils/analytics/notificationsOptIn");
+    const { status } = await countNotificationsOptIn(resolution, () =>
+      turnOnNotifications({
+        identityNumber,
+        origin,
+        actor,
+        device: resolution.state,
+        consented: resolution.consented,
+      }),
+    );
+    return status === "enabled";
   } catch (error) {
     console.error(error);
-    triggerNotificationsOptInFailure(funnel, error);
     return false;
   }
 };
