@@ -121,13 +121,19 @@
     );
   });
 
+  const screen = $derived($authorizeScreenStore);
+
   // The app's display metadata is published on the origin its identity is
   // derived for; screens fall back to the channel origin until the
   // authorization context is established (and for apps without a derivation
-  // origin the two are the same origin anyway).
+  // origin the two are the same origin anyway). The notifications question can
+  // be about another origin than the one the user signs in at.
   const metadataStore = $derived(
     getAppMetadataStore(
-      $authorizationStore?.effectiveOrigin ?? $establishedChannelStore.origin,
+      screen.type === "notifications"
+        ? screen.context.effectiveOrigin
+        : ($authorizationStore?.effectiveOrigin ??
+            $establishedChannelStore.origin),
       $establishedChannelStore.origin,
     ),
   );
@@ -135,7 +141,6 @@
 
   // --- View selection ---
   const selectedIdentity = $derived($lastUsedIdentitiesStore.selected);
-  const screen = $derived($authorizeScreenStore);
   const isResumingOpenId = $derived(
     data.flow === "openid-resume" &&
       (openIdResumeProcessing ||

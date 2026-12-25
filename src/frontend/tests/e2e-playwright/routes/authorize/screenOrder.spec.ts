@@ -17,7 +17,12 @@ import {
   signInRequest,
   standardsRequest,
 } from "../../fixtures/scriptedApp";
-import { readSessionPublicKey } from "../../utils";
+import {
+  readSessionPublicKey,
+  serveAppMetadata,
+  TEST_APP_DERIVATION_ORIGIN,
+  TEST_APP_URL,
+} from "../../utils";
 import { continueAs } from "./app-sessions/helpers";
 
 /**
@@ -152,6 +157,52 @@ test.describe("requests sent together", () => {
       ]);
     });
   }
+
+  test("names the app the notifications are for where the sign-in is for another origin", async ({
+    context,
+    identities,
+    signInWithIdentity,
+    testApp,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    await testApp.visit();
+    await testApp.declareAlternativeOrigins([TEST_APP_URL]);
+    await serveAppMetadata(context, TEST_APP_URL, { name: "Nice Shop" });
+    await serveAppMetadata(context, TEST_APP_DERIVATION_ORIGIN, {
+      name: "Nice Rewards",
+    });
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      {
+        ...notificationsRequest(),
+        params: { icrc95DerivationOrigin: TEST_APP_DERIVATION_ORIGIN },
+      },
+    ]);
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await expect(
+      authPage.getByRole("heading", { name: "Continue to Nice Shop" }),
+    ).toBeVisible();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+
+    await expect(
+      authPage.getByRole("heading", { name: "Let Nice Rewards notify you" }),
+    ).toBeVisible();
+    await declineNotificationsButton(authPage).click();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
 });
 
 test.describe("requests sent later", () => {
