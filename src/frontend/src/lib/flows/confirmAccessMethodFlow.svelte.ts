@@ -14,7 +14,7 @@ export class ConfirmAccessMethodFlow {
   #abortController = new AbortController();
   /** The identity a device is paired with, which stays the same when the user switches
    *  identity or signs out while a call is under way. */
-  readonly #authenticated = get(authenticatedStore);
+  readonly #authenticatedIdentity = get(authenticatedStore);
 
   get view() {
     return this.#view;
@@ -25,7 +25,7 @@ export class ConfirmAccessMethodFlow {
   }
 
   enterRegistrationMode = async (existingRegistrationId?: string) => {
-    const { actor, identityNumber } = this.#authenticated;
+    const { actor, identityNumber } = this.#authenticatedIdentity;
     const registrationId = existingRegistrationId ?? secureRandomId(5);
 
     if (existingRegistrationId === undefined) {
@@ -62,7 +62,7 @@ export class ConfirmAccessMethodFlow {
   /** Shows the confirmation code view once a new device has joined the registration,
    *  which is open until `expiration`. */
   #waitForPendingSession = async (expiration: bigint): Promise<void> => {
-    const { actor, identityNumber } = this.#authenticated;
+    const { actor, identityNumber } = this.#authenticatedIdentity;
 
     try {
       while (BigInt(Date.now()) * BigInt(1_000_000) < expiration) {
@@ -102,7 +102,7 @@ export class ConfirmAccessMethodFlow {
   confirmDevice = async (
     confirmationCode: string,
   ): Promise<"confirmed" | "cancelled"> => {
-    const { actor, identityNumber } = this.#authenticated;
+    const { actor, identityNumber } = this.#authenticatedIdentity;
     try {
       const { authn_methods: existingAuthnMethods } = await actor
         .identity_info(identityNumber)
@@ -171,7 +171,7 @@ export class ConfirmAccessMethodFlow {
   };
 
   exitRegistrationMode = async (): Promise<void> => {
-    const { actor, identityNumber } = this.#authenticated;
+    const { actor, identityNumber } = this.#authenticatedIdentity;
     await actor.authn_method_registration_mode_exit(identityNumber, []);
   };
 }
