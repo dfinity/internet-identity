@@ -47,7 +47,11 @@ fn prepare_for_frontend(
 
 /// Subscribes `session`'s installed web app of [`SUITE_FRONTEND`] at [`SUITE_ENDPOINT`],
 /// past the fetch of [`APP`]'s alternative origins the first prepare starts.
-fn subscribe_suite_frontend(env: &PocketIc, canister_id: CanisterId, session: Principal) {
+pub(super) fn subscribe_suite_frontend(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    session: Principal,
+) {
     prepare_for_frontend(env, canister_id, session, SUITE_FRONTEND);
     answer_outcalls(env, 200);
     subscribe_pwa_webpush_for_frontend(

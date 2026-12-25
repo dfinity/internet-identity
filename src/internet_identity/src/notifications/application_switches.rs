@@ -8,6 +8,7 @@
 
 use crate::authz_utils::NotificationKey;
 use crate::notifications::dispatch;
+use crate::notifications::dispatch::InstalledAppSubscription;
 use crate::origin::ApplicationOrigin;
 use crate::state::{storage_borrow, storage_borrow_mut};
 use crate::storage::anchor::{Anchor, Browser};
@@ -118,26 +119,21 @@ fn is_delivered_by_installed_apps<M: Memory + Clone>(
             browser,
             now_ns,
         );
-        taken_routes.extend(subscriptions.iter().map(|subscription| {
-            (
-                subscription.account_principal,
-                subscription.frontend_origin_hash,
-            )
-        }));
+        taken_routes.extend(subscriptions.iter().map(InstalledAppSubscription::route));
     }
     storage.are_all_routes_taken(anchor_number, application_number, &config, &taken_routes)
 }
 
 /// Whether `browser` is known to be on the device of `install_browser`: the same entry, or
 /// one linked to it.
-fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
+pub(crate) fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
     browser.id == install_browser.id || browser.same_device_browser_id == Some(install_browser.id)
 }
 
 /// The ICP Alerts install `key` speaks for that delivers to `anchor`, with the browser entry
 /// it delivers through: the install itself, or the one the browser entry points at. None
 /// where the entry is signed out or the identity switched delivery off there.
-fn find_delivering_app(
+pub(crate) fn find_delivering_app(
     anchor: &Anchor,
     key: NotificationKey,
 ) -> Option<(&Browser, NotificationAppId)> {

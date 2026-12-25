@@ -1884,6 +1884,26 @@ export interface ListAvailableAttributesRequest {
 export type ListAvailableAttributesResponse = Array<
   [string, Uint8Array | number[], [] | [AttributeMetadata]]
 >;
+export type ListNotificationAppApplicationsError = {
+    /**
+     * No signed-in browser of the identity has ICP Alerts delivering through that key.
+     */
+    'NoNotificationApp' : null
+  } |
+  {
+    /**
+     * The caller signs with no key this identity is signed in from, nor with that of an ICP
+     * Alerts install one of its browsers points at.
+     */
+    'InvalidBrowserKey' : null
+  } |
+  { 'InternalCanisterError' : string };
+/**
+ * Asks which apps may notify this identity in one ICP Alerts install.
+ */
+export interface ListNotificationAppApplicationsRequest {
+  'anchor_number' : UserNumber,
+}
 export type LookupByRegistrationIdError = { 'InvalidRegistrationId' : string };
 /**
  * The identity's synced trusted-MCP-server configuration: a master toggle and
@@ -2007,6 +2027,61 @@ export interface Notification {
  * Asks which identities a Home Screen app delivers for, named by the app's own record.
  */
 export interface NotificationAppAnchorsRequest { 'app_id' : NotificationAppId }
+export interface NotificationAppApplication {
+  /**
+   * Whether set_notification_app_application_muted switched it off here.
+   */
+  'muted' : boolean,
+  /**
+   * As list_applications spells it.
+   */
+  'origin' : FrontendHostname,
+  /**
+   * When the app last had a notification queued for one of the identity's browsers, or
+   * null where it never has.
+   */
+  'last_notified' : [] | [Timestamp],
+  /**
+   * The devices of the app's installed web apps that notify this identity and are not
+   * known to be on another device than this ICP Alerts install. One of them may be on
+   * the same device, which is then notified twice.
+   */
+  'unlinked_installed_apps' : Array<BrowserDescription>,
+  'delivery' : NotificationAppApplicationDelivery,
+}
+/**
+ * What notifies this identity for an app on the device of the ICP Alerts install.
+ */
+export type NotificationAppApplicationDelivery = {
+    /**
+     * Nothing: the app turned its installed web app's notifications off for all of them.
+     */
+    'InstalledAppDisabled' : null
+  } |
+  {
+    /**
+     * ICP Alerts, unless the app is switched off, for at least some of the identity's
+     * accounts at the app.
+     */
+    'NotificationApp' : null
+  } |
+  {
+    /**
+     * Only the app's own installed web app, for all of them but the ones it turned off.
+     */
+    'InstalledApp' : null
+  };
+export interface NotificationAppApplications {
+  /**
+   * What tells this identity apart from the others the same install notifies.
+   */
+  'identity_name' : [] | [string],
+  'identity_created_at' : [] | [Timestamp],
+  /**
+   * Every app this identity allows to notify it.
+   */
+  'applications' : Array<NotificationAppApplication>,
+}
 /**
  * Numbers a Home Screen app's record. Public, so every call naming one is checked
  * against the principal the record belongs to.
@@ -3938,6 +4013,11 @@ export interface _SERVICE {
     [ListAvailableAttributesRequest],
     { 'Ok' : ListAvailableAttributesResponse } |
       { 'Err' : ListAvailableAttributesError }
+  >,
+  'list_notification_app_applications' : ActorMethod<
+    [ListNotificationAppApplicationsRequest],
+    { 'Ok' : NotificationAppApplications } |
+      { 'Err' : ListNotificationAppApplicationsError }
   >,
   /**
    * Returns all devices of the user (authentication and recovery) but no information about device registrations.

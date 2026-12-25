@@ -21,27 +21,27 @@ const OTHER_DEVICE_PWA_ENDPOINT: &str = "https://other-device.push.example/app";
 /// Where the ICP Alerts install on the identity's phone is subscribed.
 const ALERTS_ENDPOINT: &str = "https://alerts.push.example/device";
 /// The seed of the key that ICP Alerts install signs with.
-const ALERTS_SEED: u8 = 100;
+pub(super) const ALERTS_SEED: u8 = 100;
 /// The seed of the browser on the identity's second device.
 const OTHER_DEVICE_SEED: u8 = 60;
 
 /// The key calls from the entry [`install_signed_in`] signs in from are signed with.
-fn safari() -> Principal {
+pub(super) fn safari() -> Principal {
     BrowserKey::new(1).successor().principal()
 }
 
-fn alerts() -> Principal {
+pub(super) fn alerts() -> Principal {
     BrowserKey::new(ALERTS_SEED).principal()
 }
 
 /// Installs ICP Alerts from `anchor`'s Safari and subscribes it at [`ALERTS_ENDPOINT`].
-fn install_alerts(env: &PocketIc, canister_id: CanisterId, anchor: AnchorNumber) {
+pub(super) fn install_alerts(env: &PocketIc, canister_id: CanisterId, anchor: AnchorNumber) {
     link_app(env, canister_id, anchor, 1, ALERTS_SEED);
     subscribe_browser(env, canister_id, anchor, alerts(), ALERTS_ENDPOINT);
 }
 
 /// Subscribes at `endpoint` with `key`, a browser's or an ICP Alerts install's.
-fn subscribe_browser(
+pub(super) fn subscribe_browser(
     env: &PocketIc,
     canister_id: CanisterId,
     anchor: AnchorNumber,
@@ -66,13 +66,13 @@ fn subscribe_browser(
 
 /// `principal_1`'s identity, allowing [`APP`], on a phone with ICP Alerts. Answers the
 /// identity and its account at [`APP`].
-fn install_with_alerts(env: &PocketIc) -> (CanisterId, AnchorNumber, Principal) {
+pub(super) fn install_with_alerts(env: &PocketIc) -> (CanisterId, AnchorNumber, Principal) {
     let (canister_id, anchor, account_session) = install_signed_in(env, None, None);
     install_alerts(env, canister_id, anchor);
     (canister_id, anchor, account_session.account_principal)
 }
 
-fn try_switch(
+pub(super) fn try_switch(
     env: &PocketIc,
     canister_id: CanisterId,
     key: Principal,
@@ -93,7 +93,7 @@ fn try_switch(
 }
 
 /// Switches [`APP`] off for `phone`'s identity in the ICP Alerts install on the phone.
-fn switch_off(env: &PocketIc, phone: &Phone) {
+pub(super) fn switch_off(env: &PocketIc, phone: &Phone) {
     assert_eq!(
         try_switch(env, phone.canister_id, safari(), phone.anchor, true),
         Ok(())

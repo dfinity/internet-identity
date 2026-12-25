@@ -738,6 +738,24 @@ fn set_notification_app_application_muted(
     })
 }
 
+/// Authorized as switching an app is: by the browser key, or by the ICP Alerts install's own.
+/// An install serves several identities, so it asks for each in turn.
+#[query]
+fn list_notification_app_applications(
+    request: ListNotificationAppApplicationsRequest,
+) -> Result<NotificationAppApplications, ListNotificationAppApplicationsError> {
+    let ListNotificationAppApplicationsRequest { anchor_number } = request;
+    check_notifications_enabled(ListNotificationAppApplicationsError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
+        .map_err(|_| ListNotificationAppApplicationsError::InvalidBrowserKey)?;
+
+    let anchor = state::anchor(anchor_number);
+    state::storage_borrow(|storage| {
+        notifications::application_list::list_applications(storage, &anchor, key, time())
+    })
+    .ok_or(ListNotificationAppApplicationsError::NoNotificationApp)
+}
+
 /// The probe still inside its window on the record this entry points at.
 ///
 /// The ask is kept on the record because the answer lands there, so every identity

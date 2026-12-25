@@ -1330,6 +1330,58 @@ pub enum SetNotificationAppApplicationMutedError {
     InternalCanisterError(String),
 }
 
+/// Asks which apps may notify this identity in one ICP Alerts install.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct ListNotificationAppApplicationsRequest {
+    pub anchor_number: AnchorNumber,
+}
+
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum ListNotificationAppApplicationsError {
+    /// The caller signs with no key this identity is signed in from, nor with that of an ICP
+    /// Alerts install one of its browsers points at.
+    InvalidBrowserKey,
+    /// No signed-in browser of the identity has ICP Alerts delivering through that key.
+    NoNotificationApp,
+    InternalCanisterError(String),
+}
+
+/// The apps an identity allows to notify it, as one ICP Alerts install delivers them.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct NotificationAppApplications {
+    /// What tells this identity apart from the others the same install notifies.
+    pub identity_name: Option<String>,
+    pub identity_created_at: Option<Timestamp>,
+    /// Every app this identity allows to notify it.
+    pub applications: Vec<NotificationAppApplication>,
+}
+
+/// An app an identity allows to notify it, as one ICP Alerts install delivers it.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub struct NotificationAppApplication {
+    pub origin: FrontendHostname,
+    /// When the app last had a notification queued for one of the identity's browsers.
+    pub last_notified: Option<Timestamp>,
+    /// Whether the identity switched it off on this install.
+    pub muted: bool,
+    pub delivery: NotificationAppApplicationDelivery,
+    /// The devices of the app's installed web apps that notify this identity and are not
+    /// known to be on another device than this ICP Alerts install.
+    pub unlinked_installed_apps: Vec<BrowserDescription>,
+}
+
+/// What notifies an identity for an app on the device of an ICP Alerts install.
+#[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
+pub enum NotificationAppApplicationDelivery {
+    /// ICP Alerts, unless the app is switched off, for at least some of the identity's
+    /// accounts at the app.
+    NotificationApp,
+    /// Only the app's own installed web app, for all of them but the ones it turned off.
+    InstalledApp,
+    /// Nothing: the app turned its installed web app's notifications off for all of them.
+    InstalledAppDisabled,
+}
+
 /// Asks which identities a Home Screen app delivers for, named by the app's own record.
 #[derive(Clone, Debug, CandidType, Deserialize, Eq, PartialEq)]
 pub struct NotificationAppAnchorsRequest {
