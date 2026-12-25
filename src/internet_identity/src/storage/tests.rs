@@ -7686,11 +7686,11 @@ fn an_app_stays_switched_off_across_an_upgrade() {
     let mut storage = Storage::new((10_000, 20_000), memory.clone());
     let (_, application_number) = app_muted_by_two_identities(&mut storage);
 
-    let reloaded = Storage::from_memory(memory);
+    let reloaded_storage = Storage::from_memory(memory);
 
     for anchor_number in [10_000, 10_001] {
         assert_eq!(
-            muted_applications(&reloaded, anchor_number),
+            muted_applications(&reloaded_storage, anchor_number),
             BTreeSet::from([application_number])
         );
     }
@@ -8260,15 +8260,27 @@ fn an_app_stays_switched_off_where_its_install_moves_to_another_browser_entry() 
 fn an_app_stays_switched_off_where_its_browser_is_signed_out() {
     let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
     let (_, application_number) = app_muted_by_two_identities(&mut storage);
-
     storage
+        .create_session(params_at(10_000, 1, 1, 1_000))
+        .expect("signing in");
+    let num_browser_sessions = |storage: &Storage<VectorMemory>| {
+        let anchor = storage.read(10_000).expect("reading the anchor");
+        anchor.browser(0).map(|browser| browser.session_count)
+    };
+    assert_eq!(num_browser_sessions(&storage), Some(1));
+
+    let num_revoked_sessions = storage
         .revoke_browser_sessions(10_000, 0, 2_000)
         .expect("signing the browser out");
 
-    assert_eq!(
-        muted_applications(&storage, 10_000),
-        BTreeSet::from([application_number])
-    );
+    assert_eq!(num_revoked_sessions, 1);
+    assert_eq!(num_browser_sessions(&storage), Some(0));
+    for anchor_number in [10_000, 10_001] {
+        assert_eq!(
+            muted_applications(&storage, anchor_number),
+            BTreeSet::from([application_number])
+        );
+    }
 }
 
 #[test]
