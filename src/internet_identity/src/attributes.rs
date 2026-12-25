@@ -1,9 +1,11 @@
 use crate::{
+    attribute_decisions, delegation,
     openid::{OpenIdCredential, OpenIdCredentialKey},
     state,
     storage::{account::Account, anchor::Anchor},
     update_root_hash, MINUTE_NS,
 };
+use candid::Principal;
 use ic_canister_sig_creation::signature_map::{CanisterSigInputs, SignatureMap};
 use ic_representation_independent_hash::{representation_independent_hash, Value};
 use internet_identity_interface::internet_identity::types::{
@@ -14,7 +16,7 @@ use internet_identity_interface::internet_identity::types::{
     },
     icrc3::Icrc3Value,
     verified_email::VerifiedEmail,
-    Timestamp,
+    FrontendHostname, Timestamp,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -364,6 +366,26 @@ fn insert_certified_pair(
     }
 }
 
+/// The values in `certified_pairs` that answer `attribute_specs`, by the key as the app asked
+/// for it.
+fn collect_shared_values(
+    attribute_specs: &[ValidatedAttributeSpec],
+    certified_pairs: &BTreeMap<String, Icrc3Value>,
+) -> BTreeMap<String, String> {
+    let mut shared_values = BTreeMap::new();
+    for spec in attribute_specs {
+        let requested_key = if spec.omit_scope {
+            spec.key.attribute_name.to_string()
+        } else {
+            spec.key.to_string()
+        };
+        if let Some(Icrc3Value::Text(value)) = certified_pairs.get(&requested_key) {
+            shared_values.insert(requested_key, value.clone());
+        }
+    }
+    shared_values
+}
+
 /// The SSO session deadline entry for a certified bundle, or `None` when the
 /// bundle carries no attribute for that SSO domain.
 ///
@@ -425,6 +447,13 @@ impl Anchor {
     /// - If `spec.value` is `Some`, validates it matches the stored value.
     /// - Computes the certified key: if `omit_scope` is true, uses just the attribute name
     ///   (e.g., `"email"`); otherwise uses the full key (e.g., `"openid:https://...:email"`).
+    ///
+    /// Certifies the attributes for sharing with the app at `origin`, so before signing it
+    /// remembers for `account` there the certified values as shared and
+    /// `declined_attributes`, keys the app asked for that the user did not share, as
+    /// declined, at `issued_at_timestamp_ns`. A declined key with a scope the identity holds
+    /// no linked account for is a `ValidationError`; failing to remember is an
+    /// `InternalCanisterError`, and nothing is signed then.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_icrc3_attributes(
         &self,
@@ -446,7 +475,16 @@ impl Anchor {
         // When the session signed in through SSO, the instant its assertions
         // stop being valid, from the domain's `session_max_age_seconds`.
         sso_session_expiry_ns: Option<u64>,
+        declined_attributes: Vec<AttributeKey>,
     ) -> Result<Vec<u8>, PrepareIcrc3AttributeError> {
+        let problems = attribute_decisions::check_declined_attributes(
+            &self.openid_credentials,
+            &declined_attributes,
+        );
+        if !problems.is_empty() {
+            return Err(PrepareIcrc3AttributeError::ValidationError { problems });
+        }
+
         let mut certified_pairs: BTreeMap<String, Icrc3Value> = BTreeMap::new();
         let mut problems = Vec::new();
 
@@ -580,6 +618,9 @@ impl Anchor {
             return Err(PrepareIcrc3AttributeError::AttributeMismatch { problems });
         }
 
+        let shared_values = collect_shared_values(&attribute_specs, &certified_pairs);
+        let decisions_origin = origin.clone();
+
         if let Some((key, value)) = sso_session_expiry_entry(
             &certified_pairs,
             sso_session_domain.as_deref(),
@@ -601,6 +642,15 @@ impl Anchor {
         let message = icrc3_attribute_message(&certified_pairs);
 
         let seed = account.calculate_seed();
+        let account_principal = delegation::canister_sig_principal(ic_cdk::id(), seed.to_vec());
+        self.remember_attribute_choices(
+            &decisions_origin,
+            account_principal,
+            shared_values,
+            &declined_attributes,
+            issued_at_timestamp_ns,
+        )?;
+
         state::signature_map_mut(|sigs| {
             let inputs = CanisterSigInputs {
                 domain: ICRC3_ATTRIBUTES_CERTIFICATION_DOMAIN,
@@ -613,6 +663,37 @@ impl Anchor {
         update_root_hash();
 
         Ok(message)
+    }
+
+    /// Remembers what the user chose for the account whose principal is `account_principal`
+    /// at `origin` (see [`attribute_decisions::record_attribute_decisions`]). A failure is
+    /// logged and becomes an `InternalCanisterError`.
+    fn remember_attribute_choices(
+        &self,
+        origin: &FrontendHostname,
+        account_principal: Principal,
+        shared_values: BTreeMap<String, String>,
+        declined_attributes: &[AttributeKey],
+        now_ns: Timestamp,
+    ) -> Result<(), PrepareIcrc3AttributeError> {
+        let recording_result = attribute_decisions::record_attribute_decisions(
+            self.anchor_number(),
+            origin,
+            account_principal,
+            shared_values,
+            declined_attributes,
+            now_ns,
+        );
+        if let Err(err) = recording_result {
+            ic_cdk::println!(
+                "ERROR: failed to remember the attribute choices of identity {}: {err}",
+                self.anchor_number()
+            );
+            return Err(PrepareIcrc3AttributeError::InternalCanisterError(
+                err.to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Looks up the single ICRC-3 attribute signature for the given message blob.
@@ -2226,6 +2307,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
 
             match result {
@@ -2266,6 +2348,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
 
             match result {
@@ -2305,6 +2388,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
 
             match result {
@@ -2338,6 +2422,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
 
             match result {
@@ -2798,6 +2883,7 @@ mod tests {
                 // SSO session for this domain, so the request reaches the verified_email branch.
                 Some(SSO_DOMAIN.to_string()),
                 None,
+                Vec::new(),
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -2849,6 +2935,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
             match res {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3116,6 +3203,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3155,6 +3243,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3192,6 +3281,7 @@ mod tests {
                 account,
                 None,
                 None,
+                Vec::new(),
             );
             match result {
                 Err(PrepareIcrc3AttributeError::AttributeMismatch { problems }) => {
@@ -3236,6 +3326,7 @@ mod tests {
                     account,
                     None,
                     None,
+                    Vec::new(),
                 )
             }));
             // Reaching the panic (signature store) means the matcher

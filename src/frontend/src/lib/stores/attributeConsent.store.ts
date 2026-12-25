@@ -1,3 +1,4 @@
+import type { PreviousAttributeChoice } from "$lib/generated/internet_identity_types";
 import { derived, type Readable, writable } from "svelte/store";
 
 /** A single available attribute option resolved from the canister. */
@@ -6,6 +7,10 @@ export interface AvailableAttribute {
   displayValue: string;
   rawValue: Uint8Array;
   omitScope: boolean;
+  /** What the user chose before for the key the app asked for (the attribute name where
+   *  `omitScope`, else `key`). `undefined` where they made no choice for it, or shared
+   *  another value. */
+  previousChoice: PreviousAttributeChoice | undefined;
 }
 
 /** Groups available attributes by their unscoped name for UI rendering.
@@ -29,6 +34,10 @@ export interface AttributeConsentContext {
 
 export interface AttributeConsent {
   attributes: AvailableAttribute[];
+  /** Every attribute the consent screen showed when the user answered, shared or
+   *  not. The user declined a requested key that has attributes here and none in
+   *  `attributes`. */
+  offeredAttributes: AvailableAttribute[];
 }
 
 interface AttributeConsentState {

@@ -1,11 +1,21 @@
 import {
   discoverSsoNames,
+  handleIcrc3ConsentAttributes,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
+import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import { authenticationStore } from "$lib/stores/authentication.store";
+import { authorizationStore } from "$lib/stores/authorization.store";
+import type { Channel } from "$lib/utils/transport/utils";
+import type { Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
+vi.mock("$lib/stores/authentication.store", async () => {
+  const { writable } = await import("svelte/store");
+  return { authenticationStore: writable<unknown>(undefined) };
+});
 
 const GOOGLE_ISSUER = "https://accounts.google.com";
 const APPLE_ISSUER = "https://appleid.apple.com";
@@ -15,7 +25,7 @@ const SSO_DOMAIN = "dfinity.org";
 const encoder = new TextEncoder();
 const bytes = (s: string): Uint8Array => encoder.encode(s);
 
-type Available = Array<[string, Uint8Array | number[]]>;
+type Available = ListAvailableAttributesResponse;
 
 // vitest 4's `toEqual` on `Uint8Array` instances backed by different
 // `ArrayBuffer`s reports "no visual difference" yet fails (the assertion
@@ -28,17 +38,21 @@ const arrayOf = (u: Uint8Array): number[] => Array.from(u);
 // (where the canister certifies it) `verified_email`. SSO intentionally has
 // no `verified_email` — see PR #3805 / `isOneClickSsoKey` in attributes.ts.
 const fullyAvailable: Available = [
-  [`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name")],
-  [`openid:${GOOGLE_ISSUER}:email`, bytes("user@google.com")],
-  [`openid:${GOOGLE_ISSUER}:verified_email`, bytes("user@google.com")],
-  [`openid:${APPLE_ISSUER}:name`, bytes("Apple Name")],
-  [`openid:${APPLE_ISSUER}:email`, bytes("user@apple.com")],
-  [`openid:${APPLE_ISSUER}:verified_email`, bytes("user@apple.com")],
-  [`openid:${MICROSOFT_ISSUER}:name`, bytes("Microsoft Name")],
-  [`openid:${MICROSOFT_ISSUER}:email`, bytes("user@microsoft.com")],
-  [`openid:${MICROSOFT_ISSUER}:verified_email`, bytes("user@microsoft.com")],
-  [`sso:${SSO_DOMAIN}:name`, bytes("SSO Name")],
-  [`sso:${SSO_DOMAIN}:email`, bytes("user@dfinity.org")],
+  [`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name"), []],
+  [`openid:${GOOGLE_ISSUER}:email`, bytes("user@google.com"), []],
+  [`openid:${GOOGLE_ISSUER}:verified_email`, bytes("user@google.com"), []],
+  [`openid:${APPLE_ISSUER}:name`, bytes("Apple Name"), []],
+  [`openid:${APPLE_ISSUER}:email`, bytes("user@apple.com"), []],
+  [`openid:${APPLE_ISSUER}:verified_email`, bytes("user@apple.com"), []],
+  [`openid:${MICROSOFT_ISSUER}:name`, bytes("Microsoft Name"), []],
+  [`openid:${MICROSOFT_ISSUER}:email`, bytes("user@microsoft.com"), []],
+  [
+    `openid:${MICROSOFT_ISSUER}:verified_email`,
+    bytes("user@microsoft.com"),
+    [],
+  ],
+  [`sso:${SSO_DOMAIN}:name`, bytes("SSO Name"), []],
+  [`sso:${SSO_DOMAIN}:email`, bytes("user@dfinity.org"), []],
 ];
 
 describe("resolveAttributeGroups", () => {
@@ -71,8 +85,8 @@ describe("resolveAttributeGroups", () => {
       const groups = resolveAttributeGroups(
         ["email"],
         [
-          [`openid:${GOOGLE_ISSUER}:verified_email`, bytes("v@g.com")],
-          [`openid:${GOOGLE_ISSUER}:email`, bytes("e@g.com")],
+          [`openid:${GOOGLE_ISSUER}:verified_email`, bytes("v@g.com"), []],
+          [`openid:${GOOGLE_ISSUER}:email`, bytes("e@g.com"), []],
         ],
       );
       expect(groups).toHaveLength(1);
@@ -148,7 +162,7 @@ describe("resolveAttributeGroups", () => {
     it("yields a single-option group when only one scope is available", () => {
       const groups = resolveAttributeGroups(
         ["name"],
-        [[`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name")]],
+        [[`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name"), []]],
       );
       expect(groups).toHaveLength(1);
       expect(groups[0].options).toHaveLength(1);
@@ -189,7 +203,7 @@ describe("resolveAttributeGroups", () => {
     it("omits the group when the requested scope isn't in the anchor", () => {
       // Anchor only has Google-scoped keys, request a different issuer.
       const available: Available = [
-        [`openid:${GOOGLE_ISSUER}:email`, bytes("user@google.com")],
+        [`openid:${GOOGLE_ISSUER}:email`, bytes("user@google.com"), []],
       ];
       expect(
         resolveAttributeGroups([`openid:${APPLE_ISSUER}:email`], available),
@@ -278,12 +292,48 @@ describe("resolveAttributeGroups", () => {
       ).toBe(true);
     });
 
+    it("reads the scoped earlier choice for a scoped request and the unscoped one for a bare request", () => {
+      const available: Available = [
+        [
+          `openid:${GOOGLE_ISSUER}:email`,
+          bytes("user@google.com"),
+          [
+            {
+              previous_choice: [{ Declined: null }],
+              previous_choice_unscoped: [{ Shared: null }],
+            },
+          ],
+        ],
+      ];
+
+      const scopedGroups = resolveAttributeGroups(
+        [`openid:${GOOGLE_ISSUER}:email`],
+        available,
+      );
+      const bareGroups = resolveAttributeGroups(["email"], available);
+
+      expect(scopedGroups[0].options).toEqual([
+        expect.objectContaining({
+          key: `openid:${GOOGLE_ISSUER}:email`,
+          omitScope: false,
+          previousChoice: { Declined: null },
+        }),
+      ]);
+      expect(bareGroups[0].options).toEqual([
+        expect.objectContaining({
+          key: `openid:${GOOGLE_ISSUER}:email`,
+          omitScope: true,
+          previousChoice: { Shared: null },
+        }),
+      ]);
+    });
+
     it("only emits available scopes when the anchor has a partial set", () => {
       // Anchor linked to Google + SSO only; ask for something every provider
       // could satisfy.
       const partial: Available = [
-        [`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name")],
-        [`sso:${SSO_DOMAIN}:name`, bytes("SSO Name")],
+        [`openid:${GOOGLE_ISSUER}:name`, bytes("Google Name"), []],
+        [`sso:${SSO_DOMAIN}:name`, bytes("SSO Name"), []],
       ];
       const groups = resolveAttributeGroups(["name"], partial);
       expect(groups).toHaveLength(1);
@@ -303,8 +353,8 @@ describe("resolveAttributeGroups", () => {
       // The function must keep them distinguishable via `omitScope` so
       // the UI can render the exact request as scoped.
       const googleOnly: Available = [
-        [`openid:${GOOGLE_ISSUER}:name`, bytes("Arshavir Ter-Gabrielyan")],
-        [`openid:${GOOGLE_ISSUER}:email`, bytes("a@dfinity.org")],
+        [`openid:${GOOGLE_ISSUER}:name`, bytes("Arshavir Ter-Gabrielyan"), []],
+        [`openid:${GOOGLE_ISSUER}:email`, bytes("a@dfinity.org"), []],
       ];
       const groups = resolveAttributeGroups(
         [
@@ -399,7 +449,7 @@ describe("resolveAttributeGroups", () => {
       const utf8 = bytes("Zürich naïve résumé");
       const groups = resolveAttributeGroups(
         [`openid:${GOOGLE_ISSUER}:name`],
-        [[`openid:${GOOGLE_ISSUER}:name`, utf8]],
+        [[`openid:${GOOGLE_ISSUER}:name`, utf8, []]],
       );
       expect(groups[0].options[0].displayValue).toBe("Zürich naïve résumé");
       expect(arrayOf(groups[0].options[0].rawValue)).toEqual(arrayOf(utf8));
@@ -409,7 +459,7 @@ describe("resolveAttributeGroups", () => {
       const utf8 = bytes("plain");
       const groups = resolveAttributeGroups(
         [`openid:${GOOGLE_ISSUER}:name`],
-        [[`openid:${GOOGLE_ISSUER}:name`, Array.from(utf8)]],
+        [[`openid:${GOOGLE_ISSUER}:name`, Array.from(utf8), []]],
       );
       expect(groups[0].options[0].displayValue).toBe("plain");
       expect(arrayOf(groups[0].options[0].rawValue)).toEqual(arrayOf(utf8));
@@ -425,6 +475,7 @@ describe("ssoDomainsOf", () => {
       displayValue: key,
       rawValue: new Uint8Array(),
       omitScope: false,
+      previousChoice: undefined,
     })),
   });
 
@@ -462,6 +513,7 @@ describe("discoverSsoNames", () => {
       displayValue: key,
       rawValue: new Uint8Array(),
       omitScope: false,
+      previousChoice: undefined,
     })),
   });
 
@@ -495,5 +547,45 @@ describe("discoverSsoNames", () => {
     await expect(
       discoverSsoNames([group("sso:acme.example:email")]),
     ).resolves.toEqual({});
+  });
+});
+
+describe("handleIcrc3ConsentAttributes", () => {
+  it("reads the identity info while the account is still being looked up", async () => {
+    const actor = {
+      identity_info: vi.fn(() => new Promise(() => {})),
+      list_available_attributes: vi.fn(() => new Promise(() => {})),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      actor,
+    });
+    let failAccountLookup: (error: Error) => void = () => {};
+    const accountNumberPromise = new Promise<bigint | undefined>(
+      (_, reject) => (failAccountLookup = reject),
+    );
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(accountNumberPromise, "full-access");
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+
+    const handled = handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+
+    await vi.waitFor(() =>
+      expect(actor.identity_info).toHaveBeenCalledWith(BigInt(10_000)),
+    );
+    expect(actor.list_available_attributes).not.toHaveBeenCalled();
+
+    failAccountLookup(new Error("no account"));
+    await handled;
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
   });
 });

@@ -1807,6 +1807,15 @@ type PrepareIcrc3AttributeRequest = record {
     // The value of the nonce will be included into the signed ICRC-3
     // message as a separate attribute with the key `implicit:nonce`.
     nonce : blob;
+
+    // Attribute keys the app asked for, as it asked for them, that the user chose not to
+    // share. II remembers them as declined for this account. This method certifies
+    // attributes for sharing with the app at `origin`, so whoever the caller, II also
+    // remembers every attribute certified here as shared for this account, under the key
+    // as the app asked for it: the attribute name where `omit_scope` is true, `key`
+    // otherwise. A declined key whose scope the identity holds no linked account for is
+    // a `ValidationError`.
+    declined_attributes : opt vec text;
 };
 
 type PrepareIcrc3AttributeResponse = record {
@@ -1823,6 +1832,8 @@ type PrepareIcrc3AttributeError = variant {
     AttributeMismatch : record {
         problems : vec text;
     };
+    // II could not remember the choices of this call, so it certified nothing.
+    InternalCanisterError : text;
 };
 
 type GetIcrc3AttributeRequest = record {
@@ -1869,9 +1880,37 @@ type ListAvailableAttributesRequest = record {
     // `verified_email` rows. They only take mail from senders registered with
     // II's Apple developer team. Absent or `false` leaves them out.
     include_private_relay_emails : opt bool;
+
+    // The app and the account at it to report earlier choices for, in each row's
+    // `AttributeMetadata`. Absent `origin` reports none. Absent `account_number` is the
+    // unnumbered account at that app, not the account set as its default, as in
+    // `prepare_icrc3_attributes`. An `account_number` needs an `origin`.
+    origin : opt FrontendHostname;
+    account_number : opt AccountNumber;
 };
 
-type ListAvailableAttributesResponse = vec record { text; blob };
+// What the user chose for an attribute earlier, for one account at an app.
+type PreviousAttributeChoice = variant {
+    // The user chose to share this value and II certified it for the app. Says nothing
+    // about whether the app received it.
+    Shared;
+    // The user chose not to share the attribute.
+    Declined;
+};
+
+// What II knows about this attribute for the account given in the request. Absent
+// where both fields would be.
+type AttributeMetadata = record {
+    // The earlier choice for the row's key, however long ago it was made. Absent where
+    // the user made none, or shared another value for the key.
+    previous_choice : opt PreviousAttributeChoice;
+    // The same for the row's unscoped attribute name (`email` for
+    // `openid:https://accounts.google.com:email`), which the app asks for to get the
+    // row without its scope. Equals `previous_choice` for an unscoped key.
+    previous_choice_unscoped : opt PreviousAttributeChoice;
+};
+
+type ListAvailableAttributesResponse = vec record { text; blob; opt AttributeMetadata };
 
 type ListAvailableAttributesError = variant {
     ValidationError : record {
@@ -2918,10 +2957,11 @@ service : (opt InternetIdentityInit) -> {
     // Every app the identity decided a permission for, so the user can change or forget
     // what they decided. Authorized by the identity's own access methods.
     list_applications : (ListApplicationsRequest) -> (variant { Ok : vec ApplicationInfo; Err : ListApplicationsError }) query;
-    // Undoes every permission decision for the apps, drops what they queued for the
-    // identity's browsers and signs out every session at them, as one write. Accounts and
-    // the default account stay. An origin the identity holds nothing at is already
-    // forgotten.
+    // Undoes every permission decision for the apps, deletes the remembered attribute
+    // choices of all accounts at them, drops what they queued for the identity's browsers
+    // and signs out every session at them, as one write. Later consent screens start
+    // without remembered choices. Accounts and the default account stay. An origin the
+    // identity holds nothing at is already forgotten.
     forget_applications : (ForgetApplicationsRequest) -> (variant { Ok; Err : ForgetApplicationsError });
 
     create_account : (

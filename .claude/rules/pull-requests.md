@@ -19,6 +19,7 @@
 - `pr/one-concern` One concern per PR. Refactors, renames, formatting, dependency bumps and CI changes go in separate PRs. Revert unrelated wording, default or behaviour changes; every line of the diff should be justifiable by the PR's purpose.
 - `pr/small-prs` Keep PRs small enough to review in one sitting (roughly under 500 lines of implementation). Split larger work into a stack (see Stacked PRs).
 - `pr/design-note-first` Settle design questions in a design note before the implementation PR.
+- `pr/storage-cost-in-design` A design that stores new data includes its storage cost, worked out as in Storage cost in `stable-memory.md`, before the implementation starts.
 - `pr/link-ported-code` When porting code from a library, link the exact upstream revision and list every change made.
 
 ## Titles
@@ -37,9 +38,17 @@
 - `pr/user-perspective` Write the title and description from the user's perspective: "Fix multiple accounts toggle staying on after switching identity", not "Reset continue screen state when switching identity".
 - `pr/description-template` Follow the template: Motivation (no heading, just the text), `# Changes`, `# Tests`. Include Tests only for new or updated tests, and state what was actually tested ("manually exercised" when nothing automated covers it).
 - `pr/explain-why` Explain why, not only what: the reason for a design choice or for any added, removed or changed dependency goes here, not in a code comment.
+- `pr/concrete-change-list` `# Changes` is one numbered list. Each title says what changed, naming the method, record, screen or limit: "At most 1,000 choices are kept per identity", not "Limit what is stored".
+- `pr/layer-labels` Start every change title with a label, also when the PR changes one layer only: "Storage: the choices are stored per account". Backend labels: API, Logic, Storage. Frontend labels: Screen (what the user sees), Flow (which screen comes when, and what happens after a press), Browser storage (what is kept in the browser), Components (shared building blocks added, moved or changed). Don't mention layers without changes.
+- `pr/change-order` Put each change after the ones it builds on, so the list reads from top to bottom. Where the order could go either way: API for apps (`app_*`), other API, logic, storage, browser storage, components, flow, screen.
+- `pr/show-each-change` Show a change in the form that fits it, with a few short points at most: a `diff` block for candid and stored types, a table for cases and calculations, a screenshot for UI, a Mermaid diagram for a flow that a list can't show.
+- `pr/snippets-from-code` Copy snippets from the actual change. Shorten unchanged or irrelevant parts to `...`, and put explanations in the text, never in comments the code doesn't have.
+- `pr/show-the-method` A candid snippet for a new or changed endpoint starts with its line in the `service` block, followed by the types it adds or changes. Leave the definition's comments out without a `...` in their place; `...` only marks left-out fields, methods or code.
+- `pr/why-per-change` Give each change its reason next to it: why it is needed, or why it is done this way rather than the obvious alternative.
 - `pr/abstractions-in-description` List the abstractions the PR adds and removes, in two sections: `# New abstractions`, one line each on why it is needed, and `# Removed abstractions`. An abstraction is anything a reviewer must learn to read the code: a type, trait, alias, generic, module, storage map or endpoint. Leave out plain functions and constants, and drop a section that would be empty.
-- `pr/screenshots` Attach screenshots or a video for every UI change.
-- `pr/description-in-sync` Keep the description in sync with the code. After every push that changes scope or approach, update it with `gh pr edit` without being asked, and re-read it for claims that are no longer true.
+- `pr/storage-cost-in-description` A PR that stores new data, or changes a limit on stored data, states its storage cost with the storage changes: the worst case per identity as a written-out multiplication with the constant behind each factor, the largest single record, a typical identity's cost, and what happens when the limit is reached (see Storage cost in `stable-memory.md`).
+- `pr/screenshots` Add screenshots to every frontend change a user can see, or a video where the movement matters. Put them with the change they show, not in a separate section. Show the states that differ, and before and after for a changed screen. Take them in dark mode only, unless the change is about light mode. A frontend change nobody can see needs none.
+- `pr/description-in-sync` Keep the description in sync with the code. After every push, compare it with the diff: snippets, names, limits, size calculations, tables, screenshots and the test list. Update what no longer matches with `gh pr edit`, without being asked. In a stack, also check the descriptions of the PRs above the changed one.
 - `pr/call-out-breaking-changes` Call out any breaking change and any behaviour change outside the PR's stated purpose.
 
 ## Stacked PRs

@@ -103,6 +103,7 @@ use identity_jose::jwk::Jwk;
 use internet_identity_interface::archive::types::BufferedEntry;
 use sha2::{Digest, Sha256};
 
+use crate::attribute_decisions::AttributeDecision;
 use crate::browser_key::VerifiedBrowserKeys;
 use crate::delegation::{self, calculate_session_seed_with_salt, frontend_length_within_limit};
 use crate::notifications::delivery_metrics;
@@ -371,6 +372,14 @@ const MAX_EVICTABLE_DEFAULT_ACCOUNTS: u64 = 500;
 
 /// Eviction target, below the cap.
 const EVICTABLE_DEFAULT_ACCOUNTS_WATERMARK: u64 = MAX_EVICTABLE_DEFAULT_ACCOUNTS * 9 / 10;
+
+/// Attribute choices one identity may keep, over all of its accounts at every app. The limit
+/// per account multiplies with the number of accounts, so it does not bound this total.
+const MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR: u64 = 1_000;
+
+/// Eviction target, below the limit, so the pass over an identity's apps does not run again
+/// for the next choices it saves.
+const ATTRIBUTE_DECISIONS_WATERMARK_PER_ANCHOR: u64 = MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR * 9 / 10;
 
 /// Session records one identity may hold, counted as stored rather than as live.
 ///
@@ -2474,12 +2483,15 @@ impl<M: Memory + Clone> Storage<M> {
             anchor_counter: StorableAccountsCounter {
                 stored_accounts: anchor_accounts,
                 stored_account_references: anchor_references,
+                // Carried over: apply moves it with each config it stores.
+                stored_attribute_decisions: stored_anchor.stored_attribute_decisions,
             },
             // Only the reference count moves here: the global account count is the
             // account-number allocator, which minting above has already advanced.
             global_counter: StorableAccountsCounter {
                 stored_accounts: minting.global.stored_accounts,
                 stored_account_references: global_references,
+                stored_attribute_decisions: minting.global.stored_attribute_decisions,
             },
             next_application_number: minting.next_application_number,
             session_count,
@@ -2819,8 +2831,28 @@ impl<M: Memory + Clone> Storage<M> {
             application.stored_tombstones,
         )?;
 
+        // A write that leaves the config alone but adds or drops an account still keeps
+        // the stored choices to the accounts it leaves behind.
+        let config_to_store = match config {
+            None if accounts_changed => self
+                .anchor_application_config(anchor_number, application_number)
+                .filter(|stored_config| stored_config.attribute_decisions.is_some()),
+            config => config,
+        };
+        let pruned_config = config_to_store
+            .map(|config| {
+                self.drop_attribute_decisions_of_unlisted_accounts(
+                    anchor_number,
+                    &origin,
+                    &references,
+                    &records,
+                    config,
+                )
+            })
+            .transpose()?;
+
         Ok(ValidatedAccountReferenceListWrite {
-            written: Some((writes, config.clone())),
+            written: Some((writes, pruned_config.clone())),
             origin,
             application_number: Some(application_number),
             application: Self::application_write(
@@ -2837,7 +2869,7 @@ impl<M: Memory + Clone> Storage<M> {
             ),
             list,
             records,
-            config,
+            config: pruned_config,
             deltas,
             principal_salt,
             accounts_changed,
@@ -2847,6 +2879,56 @@ impl<M: Memory + Clone> Storage<M> {
             previous_references,
             current_references: references,
         })
+    }
+
+    /// Drops from `config`, which `anchor_number` stores at `origin`, the attribute choices of
+    /// every account the account reference list `references` does not hold, so a choice never
+    /// outlives its account, and returns what is left. `records` are the account records the
+    /// same write stores: an account named by it derives its principal from its record before
+    /// that is stored.
+    fn drop_attribute_decisions_of_unlisted_accounts(
+        &self,
+        anchor_number: AnchorNumber,
+        origin: &FrontendHostname,
+        references: &[AccountReference],
+        records: &[(AccountNumber, StorableAccount)],
+        mut config: AnchorApplicationConfig,
+    ) -> Result<AnchorApplicationConfig, StorageError> {
+        if config.attribute_decisions.is_none() {
+            return Ok(config);
+        }
+
+        let salt = self.salt().ok_or(StorageError::SaltNotSet)?;
+        let mut account_principals = BTreeSet::new();
+        for reference in references {
+            let account = match reference.account_number {
+                None => Account::new(anchor_number, origin.clone(), None, None),
+                Some(account_number) => {
+                    let Some(record) = records
+                        .iter()
+                        .find(|(record_number, _)| *record_number == account_number)
+                        .map(|(_, record)| record.clone())
+                        .or_else(|| self.stable_account_memory.get(&account_number))
+                    else {
+                        continue;
+                    };
+                    Account::new_full(
+                        anchor_number,
+                        origin.clone(),
+                        Some(record.name),
+                        Some(account_number),
+                        reference.last_used,
+                        record.seed_from_anchor,
+                    )
+                }
+            };
+            account_principals.insert(delegation::canister_sig_principal(
+                canister_id(),
+                account.calculate_seed_with_salt(salt).to_vec(),
+            ));
+        }
+        config.retain_attribute_decisions_of(&account_principals);
+        Ok(config)
     }
 
     /// Retiring an application is the same decision wherever the counters land: nothing
@@ -3222,8 +3304,10 @@ impl<M: Memory + Clone> Storage<M> {
             .collect()
     }
 
-    /// Forgets the apps at `origins`: undoes every permission decision for them, drops what
-    /// they queued for the identity's browsers and signs out every session at them.
+    /// Forgets the apps at `origins`: undoes every permission decision for them, deletes the
+    /// remembered attribute choices of all accounts at them, drops what they queued for the
+    /// identity's browsers and signs out every session at them. Later consent screens start
+    /// without remembered choices.
     ///
     /// One write for all of them, so forgetting several never stops part way. Accounts and
     /// the default account stay, so signing in again lands where it did before. An origin
@@ -3315,8 +3399,8 @@ impl<M: Memory + Clone> Storage<M> {
         }
     }
 
-    /// The one writer of the config map, so the endpoint lookup follows every insert and
-    /// remove.
+    /// The one writer of the config map, so the endpoint lookup and the identity's count of
+    /// attribute choices follow every insert and remove.
     fn store_anchor_application_config(
         &mut self,
         key: (AnchorNumber, ApplicationNumber),
@@ -3339,6 +3423,50 @@ impl<M: Memory + Clone> Storage<M> {
                 .as_ref()
                 .and_then(|config| config.pwa_webpush_subscriptions.as_ref()),
         );
+        self.move_attribute_decision_count(
+            anchor_number,
+            previous_config
+                .as_ref()
+                .map_or(0, AnchorApplicationConfig::attribute_decision_count),
+            config
+                .as_ref()
+                .map_or(0, AnchorApplicationConfig::attribute_decision_count),
+        );
+    }
+
+    /// Moves how many attribute choices `anchor_number` keeps by the difference between
+    /// `previous_decision_count` and `current_decision_count`, how many one of its configs
+    /// held before and after a write.
+    fn move_attribute_decision_count(
+        &mut self,
+        anchor_number: AnchorNumber,
+        previous_decision_count: u64,
+        current_decision_count: u64,
+    ) {
+        if previous_decision_count == current_decision_count {
+            return;
+        }
+
+        let mut anchor_counter = self
+            .stable_anchor_account_counter_memory
+            .get(&anchor_number)
+            .unwrap_or_default();
+        let stored_attribute_decisions = anchor_counter
+            .stored_attribute_decisions
+            .unwrap_or(0)
+            .saturating_add(current_decision_count)
+            .saturating_sub(previous_decision_count);
+        anchor_counter.stored_attribute_decisions = Some(stored_attribute_decisions);
+        self.stable_anchor_account_counter_memory
+            .insert(anchor_number, anchor_counter);
+    }
+
+    /// How many attribute choices `anchor_number` keeps over all of its accounts.
+    fn attribute_decision_count(&self, anchor_number: AnchorNumber) -> u64 {
+        self.stable_anchor_account_counter_memory
+            .get(&anchor_number)
+            .and_then(|anchor_counter| anchor_counter.stored_attribute_decisions)
+            .unwrap_or(0)
     }
 
     /// Adds the endpoints `current_subscriptions` holds that `previous_subscriptions` did
@@ -3588,6 +3716,119 @@ impl<M: Memory + Clone> Storage<M> {
             BTreeMap::from([(origin.clone(), Some((account_references, Some(config))))]),
         )?;
         Ok(())
+    }
+
+    /// Stores `decisions`, less the oldest beyond the limit per account, as all the attribute
+    /// choices of the account whose principal is `account_principal`, which `anchor_number`
+    /// holds at `origin`. Where the identity then keeps more than
+    /// [`MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR`], other accounts lose theirs.
+    pub fn write_attribute_decisions(
+        &mut self,
+        anchor_number: AnchorNumber,
+        origin: &FrontendHostname,
+        account_principal: Principal,
+        decisions: BTreeMap<String, AttributeDecision>,
+        now_ns: Timestamp,
+    ) -> Result<(), StorageError> {
+        let mut config = self
+            .read_anchor_application_config(anchor_number, origin)
+            .unwrap_or_default();
+        config.set_attribute_decisions(account_principal, decisions);
+        self.write_anchor_application_config(anchor_number, origin, config, now_ns)?;
+
+        self.evict_attribute_decisions(anchor_number, account_principal);
+        Ok(())
+    }
+
+    /// Where `anchor_number` keeps more than [`MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR`] attribute
+    /// choices, drops all choices of its least recently used accounts, one account after
+    /// another, until [`ATTRIBUTE_DECISIONS_WATERMARK_PER_ANCHOR`] or fewer are left. The
+    /// account whose principal is `kept_account_principal` keeps its choices. Reads no app
+    /// where the identity is within the limit.
+    fn evict_attribute_decisions(
+        &mut self,
+        anchor_number: AnchorNumber,
+        kept_account_principal: Principal,
+    ) {
+        let mut remaining_decision_count = self.attribute_decision_count(anchor_number);
+        if remaining_decision_count <= MAX_ATTRIBUTE_DECISIONS_PER_ANCHOR {
+            return;
+        }
+
+        let mut deciding_accounts = self.deciding_accounts(anchor_number);
+        deciding_accounts.retain(|account| account.principal != kept_account_principal);
+        deciding_accounts.sort_by_key(|account| (account.last_used, account.application_number));
+
+        let mut evicted_principals: BTreeMap<ApplicationNumber, Vec<Principal>> = BTreeMap::new();
+        for account in deciding_accounts {
+            if remaining_decision_count <= ATTRIBUTE_DECISIONS_WATERMARK_PER_ANCHOR {
+                break;
+            }
+            remaining_decision_count =
+                remaining_decision_count.saturating_sub(account.decision_count);
+            evicted_principals
+                .entry(account.application_number)
+                .or_default()
+                .push(account.principal);
+        }
+
+        for (application_number, account_principals) in evicted_principals {
+            let Some(mut config) =
+                self.anchor_application_config(anchor_number, application_number)
+            else {
+                continue;
+            };
+            for account_principal in account_principals {
+                config.set_attribute_decisions(account_principal, BTreeMap::new());
+            }
+            self.store_anchor_application_config((anchor_number, application_number), Some(config));
+        }
+    }
+
+    /// Every account of `anchor_number` that keeps attribute choices, at any app.
+    fn deciding_accounts(&self, anchor_number: AnchorNumber) -> Vec<DecidingAccount> {
+        let mut deciding_accounts = Vec::new();
+        for (application_number, config) in self.anchor_application_configs(anchor_number) {
+            let decision_counts = config.attribute_decision_counts();
+            if decision_counts.is_empty() {
+                continue;
+            }
+
+            let references = self
+                .stored_account_references(anchor_number, application_number)
+                .unwrap_or_default();
+            // Derived rather than looked up in the principal index, which has no entry for
+            // an account listed before the index existed.
+            let account_keys = self
+                .stable_application_memory
+                .get(&application_number)
+                .zip(self.salt())
+                .map(|(application, salt)| {
+                    self.account_principals(
+                        anchor_number,
+                        application_number,
+                        &application.origin,
+                        salt,
+                        &references,
+                    )
+                })
+                .unwrap_or_default();
+            for (principal, decision_count) in decision_counts {
+                let last_used = account_keys.get(&principal).and_then(|account_key| {
+                    references
+                        .iter()
+                        .find(|reference| reference.account_number == account_key.account_number)?
+                        .last_used
+                });
+                deciding_accounts.push(DecidingAccount {
+                    application_number,
+                    principal,
+                    last_used,
+                    decision_count,
+                });
+            }
+        }
+        deciding_accounts
     }
 
     /// Signs `anchor_number` in at `origin` through the production write, which mints
@@ -4432,6 +4673,7 @@ impl<M: Memory + Clone> Storage<M> {
             StorableAccountsCounter {
                 stored_accounts,
                 stored_account_references,
+                stored_attribute_decisions: None,
             },
         );
     }
@@ -4443,10 +4685,7 @@ impl<M: Memory + Clone> Storage<M> {
     pub fn get_account_counter(&self, anchor_number: AnchorNumber) -> AccountsCounter {
         self.stable_anchor_account_counter_memory
             .get(&anchor_number)
-            .unwrap_or(StorableAccountsCounter {
-                stored_accounts: 0,
-                stored_account_references: 0,
-            })
+            .unwrap_or_default()
             .into()
     }
 
@@ -5213,6 +5452,15 @@ struct ValidatedAccountReferenceListWrite {
     current_references: Vec<AccountReference>,
     /// What this origin holds afterwards, handed back to the caller.
     written: AccountReferenceListWrite,
+}
+
+/// An account that keeps attribute choices.
+struct DecidingAccount {
+    application_number: ApplicationNumber,
+    principal: Principal,
+    /// `None` where the account was never used.
+    last_used: Option<Timestamp>,
+    decision_count: u64,
 }
 
 /// A whole write, past every refusal — including the ones only the whole call can make.

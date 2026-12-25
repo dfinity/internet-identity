@@ -17,6 +17,8 @@ use pretty_assertions::assert_eq;
 use serde_bytes::ByteBuf;
 use std::time::Duration;
 
+mod decisions;
+
 fn verify_delegation_and_attribute_signatures(
     env: &PocketIc,
     session_public_key: ByteBuf,
@@ -617,6 +619,7 @@ fn should_get_icrc3_certified_attributes() {
             },
         ],
         nonce: vec![0u8; 32],
+        declined_attributes: None,
     };
 
     let prepare_response = api::prepare_icrc3_attributes(
@@ -772,6 +775,7 @@ fn should_certify_icrc3_attributes_mixed_omit_scope() {
             },
         ],
         nonce: nonce.clone(),
+        declined_attributes: None,
     };
 
     let time_before = env.get_time().as_nanos_since_unix_epoch();
@@ -907,6 +911,7 @@ fn should_return_no_such_signature_for_unknown_message() {
             omit_scope: false,
         }],
         nonce: vec![0u8; 32],
+        declined_attributes: None,
     };
 
     api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -937,6 +942,8 @@ fn should_list_all_available_attributes() {
         identity_number,
         attributes: None,
         include_private_relay_emails: None,
+        origin: None,
+        account_number: None,
     };
 
     let result = api::list_available_attributes(&env, canister_id, principal, request)
@@ -944,7 +951,7 @@ fn should_list_all_available_attributes() {
         .expect("list_available_attributes error");
 
     // The test setup creates a Google OpenID credential with email and name
-    let keys: Vec<&str> = result.iter().map(|(k, _)| k.as_str()).collect();
+    let keys: Vec<&str> = result.iter().map(|(k, _, _)| k.as_str()).collect();
     assert!(
         keys.contains(&"openid:https://accounts.google.com:email"),
         "Expected email attribute, got {:?}",
@@ -1135,6 +1142,7 @@ fn icrc3_test_vectors() {
             unmapped_origin: None,
             attributes: attributes.clone(),
             nonce: nonce.clone(),
+            declined_attributes: None,
         };
 
         let prepare_response =
@@ -1565,6 +1573,7 @@ fn should_return_error_for_unavailable_icrc3_attributes() {
             },
         ],
         nonce: vec![0u8; 32],
+        declined_attributes: None,
     };
 
     let result = api::prepare_icrc3_attributes(&env, canister_id, principal, prepare_request)
@@ -1708,12 +1717,14 @@ mod apple_verified_email {
                     identity_number: self.identity_number,
                     attributes: None,
                     include_private_relay_emails,
+                    origin: None,
+                    account_number: None,
                 },
             )
             .expect("failed to call list_available_attributes")
             .expect("list_available_attributes error")
             .into_iter()
-            .map(|(key, value)| (key, String::from_utf8(value).expect("attribute is text")))
+            .map(|(key, value, _)| (key, String::from_utf8(value).expect("attribute is text")))
             .collect()
         }
 
@@ -1734,6 +1745,7 @@ mod apple_verified_email {
                     unmapped_origin: None,
                     attributes: attribute_specs,
                     nonce: vec![0u8; 32],
+                    declined_attributes: None,
                 },
             )
             .expect("failed to call prepare_icrc3_attributes")

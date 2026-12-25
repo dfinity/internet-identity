@@ -1044,12 +1044,22 @@ export const idlFactory = ({ IDL }) => {
     'Unauthorized' : IDL.Principal,
   });
   const ListAvailableAttributesRequest = IDL.Record({
+    'origin' : IDL.Opt(FrontendHostname),
+    'account_number' : IDL.Opt(AccountNumber),
     'attributes' : IDL.Opt(IDL.Vec(IDL.Text)),
     'identity_number' : IdentityNumber,
     'include_private_relay_emails' : IDL.Opt(IDL.Bool),
   });
+  const PreviousAttributeChoice = IDL.Variant({
+    'Shared' : IDL.Null,
+    'Declined' : IDL.Null,
+  });
+  const AttributeMetadata = IDL.Record({
+    'previous_choice' : IDL.Opt(PreviousAttributeChoice),
+    'previous_choice_unscoped' : IDL.Opt(PreviousAttributeChoice),
+  });
   const ListAvailableAttributesResponse = IDL.Vec(
-    IDL.Tuple(IDL.Text, IDL.Vec(IDL.Nat8))
+    IDL.Tuple(IDL.Text, IDL.Vec(IDL.Nat8), IDL.Opt(AttributeMetadata))
   );
   const ListAvailableAttributesError = IDL.Variant({
     'AuthorizationError' : IDL.Principal,
@@ -1187,6 +1197,7 @@ export const idlFactory = ({ IDL }) => {
   });
   const PrepareIcrc3AttributeRequest = IDL.Record({
     'unmapped_origin' : IDL.Opt(FrontendHostname),
+    'declined_attributes' : IDL.Opt(IDL.Vec(IDL.Text)),
     'origin' : FrontendHostname,
     'account_number' : IDL.Opt(AccountNumber),
     'attributes' : IDL.Vec(AttributeSpec),
@@ -1198,6 +1209,7 @@ export const idlFactory = ({ IDL }) => {
   });
   const PrepareIcrc3AttributeError = IDL.Variant({
     'AuthorizationError' : IDL.Principal,
+    'InternalCanisterError' : IDL.Text,
     'ValidationError' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
     'GetAccountError' : GetAccountError,
     'AttributeMismatch' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),

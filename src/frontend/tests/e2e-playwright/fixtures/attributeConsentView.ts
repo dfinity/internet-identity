@@ -1,4 +1,5 @@
 import { expect, Locator, Page, test as base } from "@playwright/test";
+import { VerifiedEmailWizard } from "./verifiedEmail";
 
 /** Page-object for the explicit ICRC-3 attribute consent screen. Wraps the
  *  II authorize window so specs don't hand-roll role queries every time. */
@@ -63,6 +64,19 @@ export class AttributeConsentView {
 
   async uncheckRow(label: string): Promise<void> {
     await this.row(label).getByRole("checkbox").uncheck();
+  }
+
+  /** Opens the wizard that verifies another address from the email row, and
+   *  runs `fn` against it. */
+  async addAnotherEmail(
+    fn: (wizard: VerifiedEmailWizard) => Promise<void>,
+  ): Promise<void> {
+    await this.row("Email:").getByRole("button", { name: "Change" }).click();
+    await this.#page.getByRole("button", { name: "Add another email" }).click();
+    const dialog = this.#page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await fn(new VerifiedEmailWizard(dialog));
+    await expect(dialog).toBeHidden();
   }
 
   async denyAll(): Promise<void> {

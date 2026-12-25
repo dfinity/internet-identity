@@ -11,6 +11,10 @@ pub struct StorableAccountsCounter {
     pub stored_accounts: u64,
     #[n(1)]
     pub stored_account_references: u64,
+    /// How many attribute choices the identity keeps over all of its accounts. `None` if it
+    /// never kept one, and always `None` on the counter of the whole canister.
+    #[n(2)]
+    pub stored_attribute_decisions: Option<u64>,
 }
 
 impl Storable for StorableAccountsCounter {
@@ -30,15 +34,6 @@ impl Storable for StorableAccountsCounter {
 impl From<StorableAccountsCounter> for AccountsCounter {
     fn from(value: StorableAccountsCounter) -> Self {
         AccountsCounter {
-            stored_accounts: value.stored_accounts,
-            stored_account_references: value.stored_account_references,
-        }
-    }
-}
-
-impl From<AccountsCounter> for StorableAccountsCounter {
-    fn from(value: AccountsCounter) -> Self {
-        StorableAccountsCounter {
             stored_accounts: value.stored_accounts,
             stored_account_references: value.stored_account_references,
         }

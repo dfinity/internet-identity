@@ -1,3 +1,4 @@
+use crate::attribute_decisions::{AttributeChoice, AttributeDecision};
 use crate::origin::OriginSha256;
 use crate::storage::anchor::WebPushSubscription;
 use crate::storage::storable::account_number::StorableAccountNumber;
@@ -8,9 +9,15 @@ use candid::Principal;
 use ic_stable_structures::storable::Bound;
 use ic_stable_structures::Storable;
 use internet_identity_interface::internet_identity::types::{BrowserId, Timestamp};
+use minicbor::bytes::ByteVec;
 use minicbor::{Decode, Encode};
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How many attribute choices are kept per account at an app. Bounds what an app can make II
+/// store by asking for many keys; the oldest choices go first.
+const MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT: usize = 32;
 
 /// An installed web app's subscription on one browser entry, and the account it delivers
 /// for: the one whose session subscribed last, by the principal the account keeps when it
@@ -110,6 +117,74 @@ pub struct AnchorApplicationConfig {
     /// None if the app never subscribed one, or every one it did was removed.
     #[n(5)]
     pub pwa_webpush_subscriptions: Option<BTreeMap<StorablePwaSlot, StorablePwaSubscription>>,
+    /// What the user chose on the attribute consent screen, by the principal of the account
+    /// it was for (the one the account keeps when the default account is given a number),
+    /// then by the key as the app asked for it. None if no account decided anything.
+    #[n(6)]
+    pub attribute_decisions: Option<BTreeMap<ByteVec, StorableAttributeDecisions>>,
+}
+
+/// One account's attribute choices at an app, by the key as the app asked for it.
+pub type StorableAttributeDecisions = BTreeMap<String, StorableAttributeDecision>;
+
+/// [`AttributeDecision`] as stored.
+#[derive(Encode, Decode, Clone, Ord, Eq, PartialEq, PartialOrd, Debug)]
+#[cbor(map)]
+pub struct StorableAttributeDecision {
+    #[n(0)]
+    pub choice: StorableAttributeChoice,
+    #[n(1)]
+    pub decided_at_ns: Timestamp,
+}
+
+/// [`AttributeChoice`] as stored.
+#[derive(Encode, Decode, Clone, Ord, Eq, PartialEq, PartialOrd, Debug)]
+pub enum StorableAttributeChoice {
+    #[n(0)]
+    Shared {
+        #[cbor(n(0), with = "minicbor::bytes")]
+        value_sha256: [u8; 32],
+    },
+    #[n(1)]
+    Declined,
+}
+
+impl From<StorableAttributeDecision> for AttributeDecision {
+    fn from(value: StorableAttributeDecision) -> Self {
+        let StorableAttributeDecision {
+            choice,
+            decided_at_ns,
+        } = value;
+        let choice = match choice {
+            StorableAttributeChoice::Shared { value_sha256 } => {
+                AttributeChoice::Shared { value_sha256 }
+            }
+            StorableAttributeChoice::Declined => AttributeChoice::Declined,
+        };
+        Self {
+            choice,
+            decided_at_ns,
+        }
+    }
+}
+
+impl From<AttributeDecision> for StorableAttributeDecision {
+    fn from(value: AttributeDecision) -> Self {
+        let AttributeDecision {
+            choice,
+            decided_at_ns,
+        } = value;
+        let choice = match choice {
+            AttributeChoice::Shared { value_sha256 } => {
+                StorableAttributeChoice::Shared { value_sha256 }
+            }
+            AttributeChoice::Declined => StorableAttributeChoice::Declined,
+        };
+        Self {
+            choice,
+            decided_at_ns,
+        }
+    }
 }
 
 /// The identity's answer to an app asking for a permission. Switching the permission keeps
@@ -136,24 +211,107 @@ impl AnchorApplicationConfig {
             last_notified_at_ns: _,
             notifications,
             pwa_webpush_subscriptions: _,
+            attribute_decisions: _,
         } = self;
         notifications.is_some()
     }
 
-    /// The config with every permission decision undone, and what followed from them.
+    /// The config without its permission decisions, what followed from them, and the
+    /// attribute choices of every account.
     pub fn forgotten(self) -> Self {
         let Self {
             default_account_number,
             last_notified_at_ns: _,
             notifications: _,
             pwa_webpush_subscriptions: _,
+            attribute_decisions: _,
         } = self;
         Self {
             default_account_number,
             last_notified_at_ns: None,
             notifications: None,
             pwa_webpush_subscriptions: None,
+            attribute_decisions: None,
         }
+    }
+
+    /// What the account whose principal is `account_principal` chose on the attribute
+    /// consent screen, by the key as the app asked for it.
+    pub fn attribute_decisions(
+        &self,
+        account_principal: Principal,
+    ) -> BTreeMap<String, AttributeDecision> {
+        let account_principal = ByteVec::from(account_principal.as_slice().to_vec());
+        let Some(decisions) = self
+            .attribute_decisions
+            .as_ref()
+            .and_then(|decisions_by_account| decisions_by_account.get(&account_principal))
+        else {
+            return BTreeMap::new();
+        };
+        decisions
+            .iter()
+            .map(|(key, decision)| (key.clone(), AttributeDecision::from(decision.clone())))
+            .collect()
+    }
+
+    /// Replaces the choices of the account whose principal is `account_principal` with
+    /// `decisions`, less the oldest beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`]. An
+    /// account without choices is dropped, and a map holding no account is stored as `None`.
+    pub fn set_attribute_decisions(
+        &mut self,
+        account_principal: Principal,
+        decisions: BTreeMap<String, AttributeDecision>,
+    ) {
+        let account_principal = ByteVec::from(account_principal.as_slice().to_vec());
+        let mut decisions_by_account = self.attribute_decisions.take().unwrap_or_default();
+        if decisions.is_empty() {
+            decisions_by_account.remove(&account_principal);
+        } else {
+            let decisions = keep_newest_decisions(decisions)
+                .into_iter()
+                .map(|(key, decision)| (key, StorableAttributeDecision::from(decision)))
+                .collect();
+            decisions_by_account.insert(account_principal, decisions);
+        }
+        self.attribute_decisions =
+            (!decisions_by_account.is_empty()).then_some(decisions_by_account);
+    }
+
+    /// How many attribute choices each account keeps, by the account's principal. An account
+    /// without choices, or whose stored principal does not read back, is left out.
+    pub fn attribute_decision_counts(&self) -> BTreeMap<Principal, u64> {
+        let mut decision_counts = BTreeMap::new();
+        for (account_principal, decisions) in self.attribute_decisions.iter().flatten() {
+            let Ok(account_principal) = Principal::try_from_slice(account_principal) else {
+                continue;
+            };
+            decision_counts.insert(account_principal, count_decisions(decisions));
+        }
+        decision_counts
+    }
+
+    /// How many attribute choices the config holds, over all accounts.
+    pub fn attribute_decision_count(&self) -> u64 {
+        self.attribute_decisions
+            .iter()
+            .flatten()
+            .map(|(_, decisions)| count_decisions(decisions))
+            .sum()
+    }
+
+    /// Drops the attribute choices of every account whose principal is not in
+    /// `account_principals`.
+    pub fn retain_attribute_decisions_of(&mut self, account_principals: &BTreeSet<Principal>) {
+        let Some(mut decisions_by_account) = self.attribute_decisions.take() else {
+            return;
+        };
+        decisions_by_account.retain(|account_principal, _| {
+            Principal::try_from_slice(account_principal)
+                .is_ok_and(|account_principal| account_principals.contains(&account_principal))
+        });
+        self.attribute_decisions =
+            (!decisions_by_account.is_empty()).then_some(decisions_by_account);
     }
 
     /// The installed app subscription on `browser_id` for the frontend whose origin hashes
@@ -258,6 +416,21 @@ impl AnchorApplicationConfig {
     }
 }
 
+/// `decisions`, less the oldest beyond [`MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT`].
+fn keep_newest_decisions(
+    decisions: BTreeMap<String, AttributeDecision>,
+) -> BTreeMap<String, AttributeDecision> {
+    let mut newest_decisions: Vec<(String, AttributeDecision)> = decisions.into_iter().collect();
+    newest_decisions.sort_by_key(|(_, decision)| Reverse(decision.decided_at_ns));
+    newest_decisions.truncate(MAX_ATTRIBUTE_DECISIONS_PER_ACCOUNT);
+    newest_decisions.into_iter().collect()
+}
+
+/// The number of choices in `decisions`.
+fn count_decisions(decisions: &StorableAttributeDecisions) -> u64 {
+    u64::try_from(decisions.len()).unwrap_or(u64::MAX)
+}
+
 /// `stored_subscription`, held on `browser_id`, read back. `None`, logged, where it does
 /// not read back.
 fn read_back_pwa_subscription(
@@ -316,6 +489,27 @@ mod tests {
                     account_principal: vec![5; 29],
                     disabled_at_ns: None,
                 },
+            )])),
+            attribute_decisions: Some(BTreeMap::from([(
+                ByteVec::from(vec![5; 29]),
+                BTreeMap::from([
+                    (
+                        "email".to_string(),
+                        StorableAttributeDecision {
+                            choice: StorableAttributeChoice::Shared {
+                                value_sha256: [7; 32],
+                            },
+                            decided_at_ns: 8,
+                        },
+                    ),
+                    (
+                        "name".to_string(),
+                        StorableAttributeDecision {
+                            choice: StorableAttributeChoice::Declined,
+                            decided_at_ns: 9,
+                        },
+                    ),
+                ]),
             )])),
         };
         assert_eq!(
@@ -509,6 +703,16 @@ mod tests {
                     disabled_at_ns: None,
                 },
             )])),
+            attribute_decisions: Some(BTreeMap::from([(
+                ByteVec::from(vec![5; 29]),
+                BTreeMap::from([(
+                    "email".to_string(),
+                    StorableAttributeDecision {
+                        choice: StorableAttributeChoice::Declined,
+                        decided_at_ns: 9,
+                    },
+                )]),
+            )])),
         };
         assert_eq!(
             config.forgotten(),
@@ -517,6 +721,7 @@ mod tests {
                 last_notified_at_ns: None,
                 notifications: None,
                 pwa_webpush_subscriptions: None,
+                attribute_decisions: None,
             }
         );
     }

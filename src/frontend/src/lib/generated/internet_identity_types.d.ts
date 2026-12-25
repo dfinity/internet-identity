@@ -428,6 +428,23 @@ export interface ArchiveInfo {
   'archive_canister' : [] | [Principal],
 }
 /**
+ * What II knows about this attribute for the account given in the request. Absent
+ * where both fields would be.
+ */
+export interface AttributeMetadata {
+  /**
+   * The earlier choice for the row's key, however long ago it was made. Absent where
+   * the user made none, or shared another value for the key.
+   */
+  'previous_choice' : [] | [PreviousAttributeChoice],
+  /**
+   * The same for the row's unscoped attribute name (`email` for
+   * `openid:https://accounts.google.com:email`), which the app asks for to get the
+   * row without its scope. Equals `previous_choice` for an unscoped key.
+   */
+  'previous_choice_unscoped' : [] | [PreviousAttributeChoice],
+}
+/**
  * A specification of an attribute to be certified.
  */
 export interface AttributeSpec {
@@ -1826,6 +1843,14 @@ export type ListAvailableAttributesError = {
  */
 export interface ListAvailableAttributesRequest {
   /**
+   * The app and the account at it to report earlier choices for, in each row's
+   * `AttributeMetadata`. Absent `origin` reports none. Absent `account_number` is the
+   * unnumbered account at that app, not the account set as its default, as in
+   * `prepare_icrc3_attributes`. An `account_number` needs an `origin`.
+   */
+  'origin' : [] | [FrontendHostname],
+  'account_number' : [] | [AccountNumber],
+  /**
    * Optional list of attribute keys to filter by.
    * Each key is either a fully-scoped key (e.g.,
    * `"openid:https://accounts.google.com:email"` or
@@ -1846,7 +1871,7 @@ export interface ListAvailableAttributesRequest {
   'include_private_relay_emails' : [] | [boolean],
 }
 export type ListAvailableAttributesResponse = Array<
-  [string, Uint8Array | number[]]
+  [string, Uint8Array | number[], [] | [AttributeMetadata]]
 >;
 export type LookupByRegistrationIdError = { 'InvalidRegistrationId' : string };
 /**
@@ -2348,6 +2373,12 @@ export interface PrepareAttributeResponse {
   'issued_at_timestamp_ns' : Timestamp,
 }
 export type PrepareIcrc3AttributeError = { 'AuthorizationError' : Principal } |
+  {
+    /**
+     * II could not remember the choices of this call, so it certified nothing.
+     */
+    'InternalCanisterError' : string
+  } |
   { 'ValidationError' : { 'problems' : Array<string> } } |
   { 'GetAccountError' : GetAccountError } |
   { 'AttributeMismatch' : { 'problems' : Array<string> } };
@@ -2362,6 +2393,16 @@ export interface PrepareIcrc3AttributeRequest {
    * so an RP can't certify an arbitrary value here.
    */
   'unmapped_origin' : [] | [FrontendHostname],
+  /**
+   * Attribute keys the app asked for, as it asked for them, that the user chose not to
+   * share. II remembers them as declined for this account. This method certifies
+   * attributes for sharing with the app at `origin`, so whoever the caller, II also
+   * remembers every attribute certified here as shared for this account, under the key
+   * as the app asked for it: the attribute name where `omit_scope` is true, `key`
+   * otherwise. A declined key whose scope the identity holds no linked account for is
+   * a `ValidationError`.
+   */
+  'declined_attributes' : [] | [Array<string>],
   /**
    * Origin of the relying party in the attribute sharing flow. May have
    * been remapped from `<sub>.icp0.io` to `<sub>.ic0.app` for principal
@@ -2516,6 +2557,22 @@ export interface PreparedIdAlias {
   'issuer_id_alias_jwt' : string,
   'canister_sig_pk_der' : PublicKey,
 }
+/**
+ * What the user chose for an attribute earlier, for one account at an app.
+ */
+export type PreviousAttributeChoice = {
+    /**
+     * The user chose to share this value and II certified it for the app. Says nothing
+     * about whether the app received it.
+     */
+    'Shared' : null
+  } |
+  {
+    /**
+     * The user chose not to share the attribute.
+     */
+    'Declined' : null
+  };
 export type ProbeNotificationAppError = {
     /**
      * This browser points at no app, so there is nothing to wake.
@@ -3620,10 +3677,11 @@ export interface _SERVICE {
    */
   'fetch_entries' : ActorMethod<[], Array<BufferedArchiveEntry>>,
   /**
-   * Undoes every permission decision for the apps, drops what they queued for the
-   * identity's browsers and signs out every session at them, as one write. Accounts and
-   * the default account stay. An origin the identity holds nothing at is already
-   * forgotten.
+   * Undoes every permission decision for the apps, deletes the remembered attribute
+   * choices of all accounts at them, drops what they queued for the identity's browsers
+   * and signs out every session at them, as one write. Later consent screens start
+   * without remembered choices. Accounts and the default account stay. An origin the
+   * identity holds nothing at is already forgotten.
    */
   'forget_applications' : ActorMethod<
     [ForgetApplicationsRequest],

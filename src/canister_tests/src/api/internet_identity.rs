@@ -763,8 +763,10 @@ pub fn prepare_icrc3_attributes_with_bundle(
     Ok(result)
 }
 
-pub type ListAvailableAttributesResult =
-    Result<Vec<(String, Vec<u8>)>, types::attributes::ListAvailableAttributesError>;
+pub type ListAvailableAttributesResult = Result<
+    types::attributes::ListAvailableAttributesResponse,
+    types::attributes::ListAvailableAttributesError,
+>;
 
 pub fn list_available_attributes(
     env: &PocketIc,
