@@ -503,7 +503,9 @@
         if (
           e instanceof SsoNormalLoginRequiredError &&
           ssoDomain !== null &&
-          sso !== undefined
+          sso !== undefined &&
+          // Unknown in a silent window that only asks for details, which shows no screen.
+          $authorizationStore?.effectiveOrigin !== undefined
         ) {
           const dappOrigin = await waitForEffectiveOrigin();
           const appOrigin =

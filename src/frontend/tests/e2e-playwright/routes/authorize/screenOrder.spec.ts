@@ -206,6 +206,32 @@ test.describe("requests sent together", () => {
   });
 });
 
+test.describe("requests sent without a sign-in", () => {
+  test.use({ identityConfig: { createIdentities: [{ name: "Test 1" }] } });
+
+  test("asks who to share details for where the app's account isn't known", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([attributesRequest(["email"])]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+});
+
 test.describe("requests sent later", () => {
   test("asks from the redirect and returns to it", async ({
     identities,
