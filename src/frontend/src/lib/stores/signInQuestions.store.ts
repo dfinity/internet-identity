@@ -43,6 +43,15 @@ export interface CheckAnswer {
   isDeclined: boolean;
 }
 
+/** What the user chose about notifications for one app. */
+interface NotificationsChoice {
+  /** The authorization the user chose as. It doesn't count for another one. */
+  authorized: Authorized;
+  isDeclined: boolean;
+  /** Whether the user chose on II's own notification check, not on the app's question. */
+  isMadeOnCheck: boolean;
+}
+
 /** A question of the app that waits for the user or for a sign-in. */
 interface QuestionState {
   kind: QuestionKind;
@@ -88,6 +97,26 @@ const requestsInternal = writable<RequestsState>({
 export const isRequestLimitExceeded = (): boolean => {
   const { questions, signIns } = get(requestsInternal);
   return questions.length + signIns.length > MAX_WAITING_REQUESTS;
+};
+
+/** The last choice the user made about notifications for each origin in this window. */
+const lastNotificationsChoices = new Map<string, NotificationsChoice>();
+
+export const setLastNotificationsChoice = (
+  origin: string,
+  choice: NotificationsChoice,
+): void => {
+  lastNotificationsChoices.set(origin, choice);
+};
+
+/** The last choice the user made in this window about notifications for `origin`, signed
+ *  in as `authorized`. */
+export const getLastNotificationsChoice = (
+  authorized: Authorized,
+  origin: string,
+): NotificationsChoice | undefined => {
+  const choice = lastNotificationsChoices.get(origin);
+  return choice?.authorized === authorized ? choice : undefined;
 };
 
 /** Keeps every sign-in whose answers aren't all settled yet from going out, where a
@@ -304,7 +333,8 @@ export interface SignIn {
   waitForSettledAnswers: (authorized: Authorized) => Promise<void>;
   hasUnansweredQuestions: () => boolean;
   /** Lets this sign-in's notification questions be asked as `authorized`, with what the
-   *  user answered on the notification check, if it asked. */
+   *  user answered on the notification check, if it asked. That answer is also kept as
+   *  the user's last choice, for the questions the app asks later in this window. */
   letNotificationsAsk: (
     authorized: Authorized,
     checkAnswer: CheckAnswer | undefined,
@@ -364,6 +394,13 @@ export const receiveSignIn = (): SignIn => {
       signIn.isTakingQuestions = false;
       signIn.notificationsReadyAs = authorized;
       signIn.checkAnswer = checkAnswer;
+      if (checkAnswer !== undefined) {
+        setLastNotificationsChoice(checkAnswer.origin, {
+          authorized,
+          isDeclined: checkAnswer.isDeclined,
+          isMadeOnCheck: true,
+        });
+      }
       requestsInternal.update((requests) => ({ ...requests }));
     },
     markSent: () => {

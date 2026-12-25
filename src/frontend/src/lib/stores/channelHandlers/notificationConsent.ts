@@ -28,8 +28,10 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { waitForStore } from "$lib/utils/utils";
 import {
+  getLastNotificationsChoice,
   type Question,
   receiveQuestion,
+  setLastNotificationsChoice,
 } from "$lib/stores/signInQuestions.store";
 import { get } from "svelte/store";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
@@ -171,8 +173,10 @@ export const handleNotificationConsentRequest =
  * Asks each identity the user settles on, until the answer of one is released. Resolves
  * with what the canister recorded rather than with what was pressed, which keeps the
  * answer to the app from drifting from the stored state and covers an app that was
- * already allowed. Declining on the notification check still counts where this question
- * has nothing left to ask.
+ * already allowed. The exception is a user whose last choice for this app in this window,
+ * on a question or on the notification check, was to decline: that is answered as not
+ * granted, whatever the canister recorded. Declining on the check also means that this
+ * question isn't asked.
  */
 const askUntilReleased = async ({
   question,
@@ -209,6 +213,9 @@ const askUntilReleased = async ({
     const { authenticated, authorized } = authorizedIdentity;
     const { identityNumber, actor } = authenticated;
     const checkAnswer = question.getCheckAnswer(effectiveOrigin);
+    const lastChoice = () =>
+      getLastNotificationsChoice(authorized, effectiveOrigin);
+    const isDeclined = () => lastChoice()?.isDeclined === true;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -226,7 +233,7 @@ const askUntilReleased = async ({
         return undefined;
       }
       // Declining never keeps the sign-in back.
-      if (checkAnswer?.isDeclined === true) {
+      if (isDeclined()) {
         return { screen: "skip" as const, granted: false };
       }
       releaseScreen();
@@ -240,8 +247,12 @@ const askUntilReleased = async ({
       continue;
     }
 
-    const isAsked = resolution.screen === "enable" && checkAnswer === undefined;
-    let isDeclined = checkAnswer?.isDeclined ?? false;
+    const isDeclinedOnCheck =
+      isDeclined() && lastChoice()?.isMadeOnCheck === true;
+    const isAsked =
+      resolution.screen === "enable" &&
+      checkAnswer === undefined &&
+      !isDeclinedOnCheck;
     if (isAsked) {
       notificationConsentStore.setContext({
         effectiveOrigin,
@@ -267,7 +278,11 @@ const askUntilReleased = async ({
       if (outcome === "lost-turn") {
         continue;
       }
-      isDeclined = outcome;
+      setLastNotificationsChoice(effectiveOrigin, {
+        authorized,
+        isDeclined: outcome,
+        isMadeOnCheck: false,
+      });
       numAnswers += 1;
     }
     releaseScreen();
@@ -279,7 +294,7 @@ const askUntilReleased = async ({
     // browser that delivers.
     const granted =
       resolution.screen === "skip"
-        ? resolution.granted && !isDeclined
+        ? resolution.granted
         : await readGranted({
             identityNumber,
             origin: effectiveOrigin,
@@ -291,7 +306,7 @@ const askUntilReleased = async ({
               return undefined;
             }
             // Declining never keeps the sign-in back.
-            if (isDeclined) {
+            if (isDeclined()) {
               return false;
             }
             throw error;
@@ -300,7 +315,7 @@ const askUntilReleased = async ({
       granted !== undefined &&
       (await question.settle(authorized)) === "released"
     ) {
-      return granted;
+      return granted && !isDeclined();
     }
   }
 };
