@@ -78,7 +78,7 @@
       {:else if app.isMuted}
         {$t`Off in ${NOTIFICATION_APP_NAME}`}
       {:else if app.maybeNotifiesTwice}
-        {$t`Its own app notifies you too`}
+        {$t`Its own app may notify you too`}
       {:else if app.lastNotifiedMillis !== undefined}
         {$formatRelative(new Date(app.lastNotifiedMillis), { style: "long" })}
       {:else}
