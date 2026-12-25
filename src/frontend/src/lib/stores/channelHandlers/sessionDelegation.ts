@@ -11,10 +11,8 @@ import {
 import {
   authorizationPromptStore,
   authorizationStore,
-  authorizedStore,
-  type Authorized,
 } from "$lib/stores/authorization.store";
-import { authenticationStore } from "$lib/stores/authentication.store";
+import type { AuthorizedIdentity } from "$lib/stores/authorizedIdentity.store";
 import {
   appSessionsForOrigin,
   rememberAppAccount,
@@ -25,14 +23,9 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { toPermissionsArg } from "$lib/utils/accessLevel";
 import {
-  attributeConsentResultStore,
-  attributeConsentStore,
-} from "$lib/stores/attributeConsent.store";
-import {
   isCanisterError,
   retryFor,
   throwCanisterError,
-  waitForStore,
 } from "$lib/utils/utils";
 import { agentOptions, canisterId } from "$lib/globals";
 import { Actor, HttpAgent } from "@icp-sdk/core/agent";
@@ -45,7 +38,7 @@ import {
   DelegationIdentity,
   ECDSAKeyIdentity,
 } from "@icp-sdk/core/identity";
-import type { ActorSubclass, PublicKey, Signature } from "@icp-sdk/core/agent";
+import type { PublicKey, Signature } from "@icp-sdk/core/agent";
 import { get } from "svelte/store";
 import {
   chooseSilentSession,
@@ -53,6 +46,8 @@ import {
 } from "$lib/stores/channelHandlers/silentReauth";
 import type { AccountSessionError } from "$lib/generated/internet_identity_types";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
+import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { repairNotificationPath } from "$lib/stores/channelHandlers/notificationRepair";
 import { MIN_REMAINING_LIFETIME_MS } from "$lib/stores/channelHandlers/credentialLifetime";
 import {
@@ -234,7 +229,10 @@ export const handleSessionDelegationRequest =
       return;
     }
 
+    // A silent request never asks the user anything, so no question waits for it.
+    const signIn = isSilent ? undefined : receiveSignIn();
     await serializeSignInRequest(async () => {
+      let isSent = false;
       try {
         const params = parsed.data;
         const validation = await validateDerivationOrigin({
@@ -290,66 +288,54 @@ export const handleSessionDelegationRequest =
           return;
         }
 
-        if (isSilent) {
+        if (signIn === undefined) {
           await deny("denial" in chosen ? chosen.denial : "login_required");
           return;
         }
 
-        // The authorization a sign-in that was given up on was minted for, so the next
-        // turn waits for another one.
-        let previousAuthorization: Authorized | undefined;
-        for (;;) {
-          const createdSession = await createSession(
-            effectiveOrigin,
-            params.maxTimeToLive,
-            params.maxTimeToIdle,
-            resumable === true,
-            previousAuthorization,
-          );
-          const repairOutcome = await repairNotificationPath({
-            identityNumber: createdSession.identityNumber,
-            origin: effectiveOrigin,
-            frontendOrigin: channel.origin,
-            accountPrincipal: createdSession.accountPrincipal,
-            isInstalledApp: params.installedApp === true,
-            actor: createdSession.actor,
-          });
-          // What was minted is for an identity the user has moved away from: the app
-          // gets the one the user authorizes next, minted in this same request.
-          if (repairOutcome === "identity-changed") {
-            previousAuthorization = createdSession.authorized;
-            continue;
-          }
-          // Created again, with the same authorization and no second check, where the
-          // allow screen kept it open for most of its lifetime, or long enough for the
-          // canister to end it as idle.
-          const isSessionStale =
-            createdSession.record.expiresAtMillis - Date.now() <
-              MIN_REMAINING_LIFETIME_MS ||
-            (repairOutcome === "asked" &&
-              !(await sessionIsLive(createdSession.record)));
-          const answeredSession = isSessionStale
-            ? await createSession(
-                effectiveOrigin,
-                params.maxTimeToLive,
-                params.maxTimeToIdle,
-                resumable === true,
-              )
-            : createdSession;
-          const chain = await extendToApp(
-            answeredSession.record,
-            params.sessionPublicKey,
-          );
-          await answeredSession.keepSession();
-          await channel.send({
-            jsonrpc: "2.0",
-            id: requestId,
-            result: SessionResultSchema.encode({
-              chain,
+        authorizationStore.setRequestContext(
+          effectiveOrigin,
+          params.maxTimeToLive,
+        );
+        const session = await completeSignIn({
+          signIn,
+          origin: effectiveOrigin,
+          mint: (authorizedIdentity) =>
+            createSession(
+              authorizedIdentity,
+              effectiveOrigin,
+              params.maxTimeToLive,
+              params.maxTimeToIdle,
+              resumable === true,
+            ),
+          checkNotifications: ({ authenticated }, { accountPrincipal }) =>
+            repairNotificationPath({
+              identityNumber: authenticated.identityNumber,
+              origin: effectiveOrigin,
+              frontendOrigin: channel.origin,
+              accountPrincipal,
+              isInstalledApp: params.installedApp === true,
+              actor: authenticated.actor,
             }),
-          });
-          return;
-        }
+          // An open question can also last long enough for the canister to end the
+          // session as idle.
+          isStale: async ({ record }, isAsked) =>
+            record.expiresAtMillis - Date.now() < MIN_REMAINING_LIFETIME_MS ||
+            (isAsked && !(await sessionIsLive(record))),
+        });
+        const chain = await extendToApp(
+          session.record,
+          params.sessionPublicKey,
+        );
+        await session.keepSession();
+        await channel.send({
+          jsonrpc: "2.0",
+          id: requestId,
+          result: SessionResultSchema.encode({
+            chain,
+          }),
+        });
+        isSent = true;
       } catch (error) {
         console.error(error);
         if (isSilent) {
@@ -357,6 +343,8 @@ export const handleSessionDelegationRequest =
           return;
         }
         onError("delegation-failed");
+      } finally {
+        signIn?.close(isSent);
       }
     });
   };
@@ -373,50 +361,22 @@ export const asBrowserKeyError = (error: unknown): unknown =>
     : error;
 
 const createSession = async (
+  { authenticated, authorized }: AuthorizedIdentity,
   effectiveOrigin: string,
   requestedMaxTimeToLive: bigint | undefined,
   requestedMaxTimeToIdle: bigint | undefined,
   resumable: boolean,
-  /** An authorization already minted for and given up on, to wait past. */
-  previousAuthorization?: Authorized,
 ): Promise<{
   record: AppSessionRecord;
   /** Keeps the session for a later silent sign-in where the app asked for that. Called
    *  only for the session the app is sent: one minted for an identity the user then
    *  switched away from must not be the one a later request resumes. */
   keepSession: () => Promise<void>;
-  authorized: Authorized;
-  /** Who the session was minted for, which the notification check is about. */
-  identityNumber: bigint;
+  /** The account the session was minted for, which the notification check is about. */
   accountPrincipal: Principal;
-  actor: ActorSubclass<_SERVICE>;
 }> => {
-  authorizationStore.setRequestContext(effectiveOrigin, requestedMaxTimeToLive);
-  let authorized = await waitForStore(authorizedStore, (current) =>
-    current !== previousAuthorization ? current : undefined,
-  );
-  // Switching identity on a consent screen authorizes again; mint for the
-  // identity the user ends on, as `delegation.ts` does.
-  while (
-    get(attributeConsentStore) !== undefined &&
-    get(attributeConsentResultStore) === undefined
-  ) {
-    const outcome = await Promise.race([
-      waitForStore(attributeConsentResultStore).then(() => "settled" as const),
-      waitForStore(authorizedStore, (current) =>
-        current !== authorized ? ("switched" as const) : undefined,
-      ),
-    ]);
-    if (outcome === "settled") {
-      break;
-    }
-    authorized = await waitForStore(authorizedStore);
-  }
-  const [accountNumber, { identityNumber, actor, authMethod }] =
-    await Promise.all([
-      authorized.accountNumberPromise,
-      waitForStore(authenticationStore),
-    ]);
+  const accountNumber = await authorized.accountNumberPromise;
+  const { identityNumber, actor, authMethod } = authenticated;
   // An SSO organization caps how long its sign-ins stay valid, and a session must not
   // outlive that, so an SSO identity sends a duration even when the user picked none.
   const ssoSessionMaxAgeNs =
@@ -530,9 +490,6 @@ const createSession = async (
     record,
     keepSession: () =>
       resumable ? storeAppSession(recordKey, record) : Promise.resolve(),
-    authorized,
-    identityNumber,
     accountPrincipal: prepared.account_principal,
-    actor,
   };
 };
