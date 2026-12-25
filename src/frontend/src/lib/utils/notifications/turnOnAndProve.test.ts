@@ -5,6 +5,7 @@ import type {
 } from "$lib/generated/internet_identity_types";
 import { turnOnAndProve } from "./turnOnAndProve";
 
+/** The identity that switches notifications on. */
 const IDENTITY_NUMBER = BigInt(10_000);
 /** When the app last called the canister before notifications are switched on. */
 const LAST_SEEN_BEFORE_PROBE_NS = BigInt(1);
@@ -62,30 +63,30 @@ describe("turnOnAndProve", () => {
   });
 
   it("keeps notifications on for an app that answers after the first poll", async () => {
-    const proven = turnOnAndProve(IDENTITY_NUMBER);
+    const proof = turnOnAndProve(IDENTITY_NUMBER);
     await vi.advanceTimersByTimeAsync(LATE_ANSWER_MS);
     expect(canister.app.enabled).toBe(true);
 
     canister.app.last_seen_ns = ANSWERED_PROBE_NS;
     await vi.advanceTimersByTimeAsync(REST_OF_THE_WAIT_MS);
 
-    await expect(proven).resolves.toBe(true);
+    await expect(proof).resolves.toBe(true);
     expect(canister.app.enabled).toBe(true);
   });
 
   it("switches notifications off again for an app that never answers", async () => {
-    const proven = turnOnAndProve(IDENTITY_NUMBER);
+    const proof = turnOnAndProve(IDENTITY_NUMBER);
     await vi.advanceTimersByTimeAsync(LATE_ANSWER_MS);
     expect(canister.app.enabled).toBe(true);
 
     await vi.advanceTimersByTimeAsync(REST_OF_THE_WAIT_MS);
 
-    await expect(proven).resolves.toBe(false);
+    await expect(proof).resolves.toBe(false);
     expect(canister.app.enabled).toBe(false);
   });
 
   it("does not count an app installed after the asked one was gone as its answer", async () => {
-    const proven = turnOnAndProve(IDENTITY_NUMBER);
+    const proof = turnOnAndProve(IDENTITY_NUMBER);
     await vi.advanceTimersByTimeAsync(2_999);
     expect(canister.app.enabled).toBe(true);
 
@@ -93,7 +94,7 @@ describe("turnOnAndProve", () => {
     canister.app.last_seen_ns = ANSWERED_PROBE_NS;
     await vi.advanceTimersByTimeAsync(1);
 
-    await expect(proven).resolves.toBe(false);
+    await expect(proof).resolves.toBe(false);
     expect(canister.app.enabled).toBe(false);
   });
 });
