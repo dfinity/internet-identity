@@ -75,7 +75,7 @@
   };
 
   const heading =
-    "text-text-primary text-[28px]/[34px] font-medium tracking-[-0.02em] text-balance";
+    "text-text-primary text-[1.75rem]/8.5 font-medium tracking-[-0.02em] text-balance";
   const body = "text-text-tertiary mt-3 px-3 text-base text-balance";
 </script>
 
@@ -83,7 +83,7 @@
   <div
     class="flex min-w-0 flex-1 flex-col items-center justify-center gap-11 pb-16"
   >
-    <div class="relative h-[396px] w-[330px]">
+    <div class="relative h-99 w-82.5">
       <GhostNotifications />
     </div>
     <div class="px-5 text-center">
@@ -119,7 +119,7 @@
         <section aria-label={identityLabel}>
           {#if identities.length > 1}
             <h2
-              class="text-text-primary mb-3 flex items-center gap-2.5 px-1.5 text-[15px]/5 font-semibold"
+              class="text-text-primary mb-3 flex items-center gap-2.5 px-1.5 text-[0.9375rem]/5 font-semibold"
             >
               <Avatar size="xs" aria-hidden="true">
                 <UserIcon class="size-3.5" />
@@ -152,7 +152,7 @@
     </div>
     <p class="text-text-tertiary mt-auto pt-6 text-center text-sm">
       <SmartphoneIcon
-        class="me-1 inline size-4 align-[-3px]"
+        class="me-1 inline size-4 align-[-0.1875rem]"
         aria-hidden="true"
       />
       <Trans>Changes apply to this device only.</Trans>

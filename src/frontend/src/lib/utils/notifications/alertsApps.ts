@@ -17,6 +17,7 @@ import {
  *  reach a replica that has yet to apply it. */
 const READ_ATTEMPTS_AFTER_SWITCH = 4;
 
+/** What notifies on this phone for an app that ICP Alerts lists. */
 export type AlertsAppDelivery =
   /** ICP Alerts notifies for it here, unless it is switched off. */
   | "icp-alerts"
@@ -57,14 +58,14 @@ export interface AppSwitch {
 export const originsSharingAName = (
   apps: { origin: string; name: string }[],
 ): Set<string> => {
-  const comparable = (name: string) => name.trim().toLowerCase();
-  const names = apps.map(({ name }) => comparable(name));
+  const comparableName = (name: string) => name.trim().toLowerCase();
+  const names = apps.map(({ name }) => comparableName(name));
   return new Set(
     apps
       .filter(
         ({ name }) =>
-          names.filter((otherName) => otherName === comparable(name)).length >
-          1,
+          names.filter((otherName) => otherName === comparableName(name))
+            .length > 1,
       )
       .map(({ origin }) => origin),
   );
@@ -121,8 +122,11 @@ const byAttention = (a: AlertsApp, b: AlertsApp): number => {
   if (isADuplicate !== isBDuplicate) {
     return isADuplicate ? -1 : 1;
   }
-  const byTime = (b.lastNotifiedMillis ?? -1) - (a.lastNotifiedMillis ?? -1);
-  return byTime !== 0 ? byTime : a.origin.localeCompare(b.origin);
+  const timeDifference =
+    (b.lastNotifiedMillis ?? -1) - (a.lastNotifiedMillis ?? -1);
+  return timeDifference !== 0
+    ? timeDifference
+    : a.origin.localeCompare(b.origin);
 };
 
 export const identityFrom = (
@@ -154,9 +158,9 @@ export const sortIdentities = (
   identities
     .filter(({ apps }) => apps.length > 0)
     .sort((a, b) => {
-      const [firstOfA] = a.apps;
-      const [firstOfB] = b.apps;
-      return byAttention(firstOfA, firstOfB);
+      const [firstAppOfA] = a.apps;
+      const [firstAppOfB] = b.apps;
+      return byAttention(firstAppOfA, firstAppOfB);
     });
 
 /** The one canister method the list is read with. */
@@ -239,7 +243,7 @@ export const readAlertsApps = async (
   storedSwitches: AppSwitch[],
   signal: AbortSignal,
 ): Promise<AlertsIdentity[]> => {
-  const lastRead: { identities?: AlertsIdentity[] } = {};
+  const lastReadList: { identities?: AlertsIdentity[] } = {};
   const numAttempts =
     storedSwitches.length > 0 ? READ_ATTEMPTS_AFTER_SWITCH : 1;
   try {
@@ -250,7 +254,7 @@ export const readAlertsApps = async (
         identityNumbers,
         thisDevice,
       );
-      lastRead.identities = identities;
+      lastReadList.identities = identities;
       if (
         !storedSwitches.every((appSwitch) =>
           isSwitchListed(identities, appSwitch),
@@ -262,10 +266,10 @@ export const readAlertsApps = async (
     });
   } catch (error) {
     signal.throwIfAborted();
-    if (lastRead.identities === undefined) {
+    if (lastReadList.identities === undefined) {
       throw error;
     }
-    return lastRead.identities;
+    return lastReadList.identities;
   }
 };
 

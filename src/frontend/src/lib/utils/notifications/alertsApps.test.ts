@@ -40,7 +40,7 @@ const application = (
   ...overrides,
 });
 
-const listed = (
+const listedApplications = (
   ...applications: NotificationAppApplication[]
 ): NotificationAppApplications => ({
   identity_name: ["Alex"],
@@ -53,7 +53,8 @@ const notifiedAt = (millis: number): [bigint] => [
 ];
 
 const appsOf = (...applications: NotificationAppApplication[]) =>
-  identityFrom(BigInt(10_000), listed(...applications), IPHONE).apps;
+  identityFrom(BigInt(10_000), listedApplications(...applications), IPHONE)
+    .apps;
 
 describe("identityFrom", () => {
   it("lists apps that are on and may notify twice first, then the most recently notifying", () => {
@@ -126,7 +127,12 @@ describe("sortIdentities", () => {
     const identity = (
       identityNumber: number,
       ...applications: NotificationAppApplication[]
-    ) => identityFrom(BigInt(identityNumber), listed(...applications), IPHONE);
+    ) =>
+      identityFrom(
+        BigInt(identityNumber),
+        listedApplications(...applications),
+        IPHONE,
+      );
 
     expect(
       sortIdentities([
@@ -153,7 +159,7 @@ describe("withAppMuted", () => {
     const identities = [BigInt(1), BigInt(2)].map((identityNumber) =>
       identityFrom(
         identityNumber,
-        listed(
+        listedApplications(
           application("https://a.example"),
           application("https://b.example"),
         ),
@@ -179,7 +185,7 @@ describe("withShownOrder", () => {
     const identity = (identityNumber: number, ...origins: string[]) =>
       identityFrom(
         BigInt(identityNumber),
-        listed(...origins.map((origin) => application(origin))),
+        listedApplications(...origins.map((origin) => application(origin))),
         IPHONE,
       );
     const shownIdentities = [
@@ -244,7 +250,9 @@ describe("readAlertsApps", () => {
             Math.min(numReads, answers.length - 1),
           );
           numReads += 1;
-          return Promise.resolve({ Ok: listed(...(applications ?? [])) });
+          return Promise.resolve({
+            Ok: listedApplications(...(applications ?? [])),
+          });
         },
       },
       [IDENTITY],

@@ -55,19 +55,19 @@
   <span class="flex min-w-0 flex-1 flex-col gap-px">
     <span
       class={[
-        "truncate text-base/[21px] font-semibold transition-colors",
+        "truncate text-base/5.25 font-semibold transition-colors",
         isOff ? "text-text-tertiary" : "text-text-primary",
       ]}
     >
       {name}
     </span>
     {#if isNameShared}
-      <span class="text-text-tertiary truncate text-sm/[19px]">{hostname}</span>
+      <span class="text-text-tertiary truncate text-sm/4.75">{hostname}</span>
     {/if}
     <span
       id={statusId}
       class={[
-        "text-sm/[19px]",
+        "text-sm/4.75",
         isDuplicate ? "text-text-primary font-medium" : "text-text-tertiary",
       ]}
     >
