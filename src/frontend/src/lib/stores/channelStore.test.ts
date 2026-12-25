@@ -51,6 +51,7 @@ vi.mock("$lib/utils/transport/legacy", () => ({
 
 import { channelErrorStore, channelStore } from "./channelStore";
 
+/** Starts a sign-in, which stays under way until `signIn.fail` is called. */
 const SIGN_IN_REQUEST: JsonRequest = {
   jsonrpc: "2.0",
   id: 1,
@@ -103,14 +104,16 @@ describe("channelErrorStore", () => {
 
   it("keeps saying the connection closed when the sign-in under way fails after it", async () => {
     const channel = channelWith([SIGN_IN_REQUEST]);
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
     await connect(channel);
     expect(get(channelErrorStore)).toBeUndefined();
 
     await channel.close();
     expect(get(channelErrorStore)).toBe("connection-closed");
     signIn.fail();
-    await vi.waitFor(() => expect(logged).toHaveBeenCalled());
+    await vi.waitFor(() => expect(consoleErrorSpy).toHaveBeenCalled());
 
     expect(get(channelErrorStore)).toBe("connection-closed");
   });
@@ -146,7 +149,9 @@ describe("channelErrorStore", () => {
 
   it("ignores a sign-in of an earlier connection that fails once there is a new one", async () => {
     const earlierChannel = channelWith([SIGN_IN_REQUEST]);
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
     const { fail: failNothing } = signIn;
     await connect(earlierChannel);
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
@@ -156,7 +161,7 @@ describe("channelErrorStore", () => {
 
     failEarlierSignIn();
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failEarlierSignIn));
-    expect(logged).toHaveBeenCalledOnce();
+    expect(consoleErrorSpy).toHaveBeenCalledOnce();
     expect(get(channelErrorStore)).toBe("connection-closed");
 
     signIn.fail();

@@ -2,7 +2,6 @@ import { expect } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
   getMessageText,
-  holdUpdateCalls,
   II_URL,
   openIiTab,
   openTestAppWithII,
@@ -109,9 +108,10 @@ test("Should keep showing that the connection closed when the sign-in under way 
   testApp,
   identities,
   signInWithIdentity,
+  holdCanisterCalls,
 }) => {
+  const signing = await holdCanisterCalls("prepare_account_session");
   await testApp.open();
-  let releaseUpdateCalls = () => {};
   const authPage = await testApp.closeDuringSignIn(async (authPage) => {
     await signInWithIdentity(authPage, identities[0].identityNumber);
     const continueButton = authPage.getByRole("button", {
@@ -119,10 +119,8 @@ test("Should keep showing that the connection closed when the sign-in under way 
       exact: true,
     });
     await expect(continueButton).toBeEnabled({ timeout: 15_000 });
-    releaseUpdateCalls = await holdUpdateCalls(authPage);
-    const updateCall = authPage.waitForRequest("**/api/*/canister/*/call");
     await continueButton.click();
-    await updateCall;
+    await signing.waitForCall();
   });
   const connectionClosed = authPage.getByRole("heading", {
     name: "Connection closed",
@@ -134,7 +132,7 @@ test("Should keep showing that the connection closed when the sign-in under way 
       message.text().includes("Post message channel is closed"),
     timeout: 20_000,
   });
-  releaseUpdateCalls();
+  signing.release();
   await failedAnswer;
 
   await expect(connectionClosed).toBeVisible();
