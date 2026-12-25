@@ -103,6 +103,41 @@ test.describe("requests sent together", () => {
     ]);
   });
 
+  test("goes from the account picker to the redirect after an earlier no to notifications", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authenticate = continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    );
+    const firstAuthPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await authenticate(firstAuthPage);
+    await declineNotificationsButton(firstAuthPage).click();
+    await scriptedApp.response("notifications");
+    await firstAuthPage.close();
+
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await authenticate(authPage);
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+  });
+
   const orders = [
     ["sign-in", "notifications", "attributes"],
     ["attributes", "sign-in", "notifications"],
