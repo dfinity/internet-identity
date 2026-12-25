@@ -8,6 +8,8 @@ import {
 } from "$lib/stores/attributeConsent.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
+import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
 import {
   INVALID_PARAMS_ERROR_CODE,
@@ -183,6 +185,42 @@ describe("an attributes request around a switch of identity", () => {
     share();
     await handled;
     expect(onError).not.toHaveBeenCalled();
+    expect(channel.send).toHaveBeenCalledExactlyOnceWith(
+      answerSignedBy("latest"),
+    );
+  });
+
+  it("asks the identity switched to at once where an outdated earlier answer is signed again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const earlierSignIn = signInAs(BigInt(10_000), "earlier");
+    const signIn = receiveSignIn();
+    const { channel, handled } = requestEmail();
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const { authorized } = await waitForStore(authorizedIdentityStore);
+    await signIn.waitForAnswers(authorized);
+    earlierSignIn.prepare_icrc3_attributes.mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    vi.setSystemTime(Date.now() + 2 * 60_000 + 1);
+    void signIn.waitForSettledAnswers(authorized);
+    await vi.waitFor(() =>
+      expect(earlierSignIn.prepare_icrc3_attributes).toHaveBeenCalledTimes(2),
+    );
+
+    signInAs(BigInt(10_001), "latest");
+    authorize();
+
+    expect(await askedEmail()).toBe("latest");
+    share();
+    void signIn.waitForSettledAnswers(
+      (await waitForStore(authorizedIdentityStore)).authorized,
+    );
+    await vi.waitFor(() => expect(get(attributeConsentStore)).toBeUndefined());
+    signIn.markSent();
+    await handled;
     expect(channel.send).toHaveBeenCalledExactlyOnceWith(
       answerSignedBy("latest"),
     );

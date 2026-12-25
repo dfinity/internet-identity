@@ -336,7 +336,7 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
   });
 
-  it("asks the identity switched to where the earlier one's answer then can't be read", async () => {
+  it("asks the identity switched to at once where the earlier one's answer then can't be read", async () => {
     let failRead = () => {};
     vi.mocked(readGranted).mockReturnValueOnce(
       new Promise((_, reject) => {
@@ -347,8 +347,8 @@ describe("handleNotificationConsentRequest", () => {
     await vi.waitFor(() => expect(readGranted).toHaveBeenCalledTimes(1));
 
     await signInAs(BigInt(20_000), {});
-    failRead();
     const context = await waitForStore(notificationConsentStore);
+    failRead();
     expect(context.identityNumber).toBe(BigInt(20_000));
     notificationConsentStore.settle(context, false);
 

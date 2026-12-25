@@ -900,21 +900,21 @@ describe("handleIcrc3ConsentAttributes", () => {
     handleRequest: handleIcrc3ConsentAttributes,
     flow: { type: "regular" },
   } as const;
-  const signed = {
+  const signedCase = {
     outcome: "is signed",
     response: { Ok: { message: bytes("earlier") } },
   };
-  const failed = {
+  const failedCase = {
     outcome: "fails to be signed",
     response: { Err: { AuthorizationError: Principal.anonymous() } },
   };
   it.each([
-    { ...oneClickSignIn, ...signed },
-    { ...oneClickSignIn, ...failed },
-    { ...consentScreen, ...signed },
-    { ...consentScreen, ...failed },
+    { ...oneClickSignIn, ...signedCase },
+    { ...oneClickSignIn, ...failedCase },
+    { ...consentScreen, ...signedCase },
+    { ...consentScreen, ...failedCase },
   ])(
-    "asks the identity switched to where what $name shares $outcome after the switch",
+    "asks the identity switched to at once where what $name shares $outcome after the switch",
     async ({ handleRequest, flow, response }) => {
       const signInAs = async (
         identityNumber: bigint,
@@ -954,7 +954,11 @@ describe("handleIcrc3ConsentAttributes", () => {
       const signing = new Promise<unknown>((resolve) => {
         finishSigning = () => resolve(response);
       });
-      const earlier = await signInAs(BigInt(10_000), () => signing, false);
+      const earlierSignIn = await signInAs(
+        BigInt(10_000),
+        () => signing,
+        false,
+      );
       authorizationStore.setFlow(flow);
       const signIn = receiveSignIn();
       const channel = { origin: "https://app.example", send: vi.fn() };
@@ -972,22 +976,22 @@ describe("handleIcrc3ConsentAttributes", () => {
         },
       });
 
-      void signIn.waitForSettledAnswers(earlier.authorized);
+      void signIn.waitForSettledAnswers(earlierSignIn.authorized);
       await vi.waitFor(() => {
         attributeConsentStore.setConsent({
           attributes: [],
           offeredAttributes: [],
         });
-        expect(earlier.actor.prepare_icrc3_attributes).toHaveBeenCalled();
+        expect(earlierSignIn.actor.prepare_icrc3_attributes).toHaveBeenCalled();
       });
-      const latest = await signInAs(
+      const latestSignIn = await signInAs(
         BigInt(10_001),
         () => Promise.resolve({ Ok: { message: bytes("latest") } }),
         true,
       );
-      finishSigning();
-      await signIn.waitForSettledAnswers(latest.authorized);
+      await signIn.waitForSettledAnswers(latestSignIn.authorized);
       expect(channel.send).not.toHaveBeenCalled();
+      finishSigning();
       signIn.markSent();
       await handled;
 

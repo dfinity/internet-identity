@@ -31,6 +31,7 @@ import {
   getLastNotificationsChoice,
   type Question,
   receiveQuestion,
+  resolveUnlessSwitched,
   setLastNotificationsChoice,
 } from "$lib/stores/signInQuestions.store";
 import { get } from "svelte/store";
@@ -295,16 +296,15 @@ const askUntilReleased = async ({
     const granted =
       resolution.screen === "skip"
         ? resolution.granted
-        : await readGranted({
-            identityNumber,
-            origin: effectiveOrigin,
-            actor,
-            isInstalledApp,
-          }).catch((error: unknown) => {
-            // A failure for an identity the user has left is not this question's.
-            if (isSuperseded(authorizedIdentity)) {
-              return undefined;
-            }
+        : await resolveUnlessSwitched(
+            authorizedIdentity,
+            readGranted({
+              identityNumber,
+              origin: effectiveOrigin,
+              actor,
+              isInstalledApp,
+            }),
+          ).catch((error: unknown) => {
             // Declining never keeps the sign-in back.
             if (isDeclined()) {
               return false;
@@ -312,7 +312,7 @@ const askUntilReleased = async ({
             throw error;
           });
     if (
-      granted !== undefined &&
+      granted !== "switched" &&
       (await question.settle(authorized)) === "released"
     ) {
       return granted && !isDeclined();

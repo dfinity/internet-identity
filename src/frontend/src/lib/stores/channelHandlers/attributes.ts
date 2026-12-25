@@ -45,6 +45,7 @@ import { claimScreen } from "$lib/stores/pendingScreen.store";
 import {
   type Question,
   receiveQuestion,
+  resolveUnlessSwitched,
 } from "$lib/stores/signInQuestions.store";
 import type {
   ListAvailableAttributesResponse,
@@ -756,11 +757,14 @@ const shareOneClickAttributes = async ({
   const authorizedIdentity = await waitForOneClickIdentity(question);
   if (authorizedIdentity !== "switched") {
     const { authorized } = authorizedIdentity;
-    const validationResult = await validateDerivationOrigin({
-      requestOrigin: channel.origin,
-      derivationOrigin: params.icrc95DerivationOrigin,
-    });
-    if (isSuperseded(authorizedIdentity)) {
+    const validationResult = await resolveUnlessSwitched(
+      authorizedIdentity,
+      validateDerivationOrigin({
+        requestOrigin: channel.origin,
+        derivationOrigin: params.icrc95DerivationOrigin,
+      }),
+    );
+    if (validationResult === "switched" || isSuperseded(authorizedIdentity)) {
       await shareOneClickAttributes({
         channel,
         onError,
@@ -775,20 +779,17 @@ const shareOneClickAttributes = async ({
       return;
     }
 
-    const result = await certifyAvailableAttributes({
+    const result = await resolveUnlessSwitched(
       authorizedIdentity,
-      requestedKeys: params.keys,
-      nonce: params.nonce,
-      unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
-    }).catch((error: unknown) => {
-      // A failure for an identity the user has left is not this request's.
-      if (isSuperseded(authorizedIdentity)) {
-        return undefined;
-      }
-      throw error;
-    });
+      certifyAvailableAttributes({
+        authorizedIdentity,
+        requestedKeys: params.keys,
+        nonce: params.nonce,
+        unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
+      }),
+    );
     if (
-      result !== undefined &&
+      result !== "switched" &&
       (await question.settle(authorized)) === "released"
     ) {
       await channel.send({ jsonrpc: "2.0", id: requestId, result });
@@ -1196,13 +1197,16 @@ const askForAttributes = async ({
           !answer.isUpToDate ||
           Date.now() - answer.certifiedAtMillis > MAX_CERTIFIED_ANSWER_AGE_MS;
         const latestAnswer = isOutdated
-          ? await shareKnownKeysAsBefore(answer.authorizedIdentity, () => {})
+          ? await resolveUnlessSwitched(
+              answer.authorizedIdentity,
+              shareKnownKeysAsBefore(answer.authorizedIdentity, () => {}),
+            )
           : answer;
         if (latestAnswer === null) {
           // The failure is reported already.
           return;
         }
-        if (latestAnswer === "restart") {
+        if (latestAnswer === "restart" || latestAnswer === "switched") {
           continue;
         }
         if ((await question.settle(authorized)) === "switched") {
@@ -1283,27 +1287,24 @@ const askForAttributes = async ({
         continue;
       }
 
-      let result: CertifiedAnswer["result"];
-      try {
-        result = await certifyAttributes({
-          nonce: params.nonce,
-          authenticated: pipeline.authenticated,
-          accountNumber: await pipeline.accountNumberPromise,
-          origin: pipeline.origin,
-          unmappedOrigin: pipeline.unmappedOrigin,
-          attributeSpecs,
-          declinedAttributes,
-        });
-      } catch (error) {
-        // A failure for an identity the user has left is not this request's.
-        if (isSuperseded(pipeline)) {
-          continue;
-        }
-        console.error(error);
-        onError("attributes-failed");
-        return;
-      }
-      if ((await question.settle(pipeline.authorized)) === "switched") {
+      const result = await resolveUnlessSwitched(
+        pipeline,
+        pipeline.accountNumberPromise.then((accountNumber) =>
+          certifyAttributes({
+            nonce: params.nonce,
+            authenticated: pipeline.authenticated,
+            accountNumber,
+            origin: pipeline.origin,
+            unmappedOrigin: pipeline.unmappedOrigin,
+            attributeSpecs,
+            declinedAttributes,
+          }),
+        ),
+      );
+      if (
+        result === "switched" ||
+        (await question.settle(pipeline.authorized)) === "switched"
+      ) {
         continue;
       }
       await channel.send({ jsonrpc: "2.0", id: requestId, result });
