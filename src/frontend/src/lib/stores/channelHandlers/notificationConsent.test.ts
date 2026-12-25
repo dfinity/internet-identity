@@ -39,6 +39,9 @@ vi.mock("$lib/utils/notifications/enableNotifications", () => ({
   turnOnNotifications: vi.fn(() => Promise.resolve({ status: "enabled" })),
   turnsOnWithoutPress: vi.fn(() => true),
 }));
+vi.mock("$lib/utils/analytics/analytics", () => ({
+  analytics: { event: vi.fn() },
+}));
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
@@ -82,21 +85,29 @@ import {
   resolveOptIn,
 } from "$lib/utils/notifications/notificationState";
 import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
+import { authenticationStore } from "$lib/stores/authentication.store";
+import {
+  authorizedStore,
+  isOneClickStore,
+} from "$lib/stores/authorization.store";
+import { analytics } from "$lib/utils/analytics/analytics";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 
 const consentStatus = vi.fn(() => Promise.resolve(true));
 
-const signIn = async () => {
-  const { authorizedStore } = await import("$lib/stores/authorization.store");
-  const { authenticationStore } =
-    await import("$lib/stores/authentication.store");
-  (authorizedStore as Writable<unknown>).set({
-    accountNumberPromise: Promise.resolve(undefined),
-  });
+const signInAs = (
+  identityNumber = BigInt(10_000),
+  actor: unknown = { notification_consent_granted: consentStatus },
+) => {
   (authenticationStore as unknown as Writable<unknown>).set({
-    identityNumber: BigInt(10_000),
-    identity: {},
-    actor: { notification_consent_granted: consentStatus },
+    identityNumber,
+    // Stands in for the `identity` of this sign-in.
+    identity: actor,
+    actor,
+  });
+  (authorizedStore as unknown as Writable<unknown>).set({
+    identity: actor,
+    accountNumberPromise: Promise.resolve(undefined),
   });
 };
 
@@ -166,12 +177,12 @@ beforeEach(async () => {
   notificationDeclinesStore.forget(BigInt(20_000), ORIGIN);
   notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN);
   (PUSH_NOTIFICATIONS as unknown as Writable<boolean>).set(true);
-  const { authorizationPromptStore, authorizedStore, isOneClickStore } =
+  const { authorizationPromptStore } =
     await import("$lib/stores/authorization.store");
   (authorizationPromptStore as Writable<unknown>).set({});
-  (isOneClickStore as Writable<boolean>).set(false);
-  (authorizedStore as Writable<unknown>).set(undefined);
-  await signIn();
+  (isOneClickStore as unknown as Writable<boolean>).set(false);
+  (authorizedStore as unknown as Writable<unknown>).set(undefined);
+  signInAs();
 });
 
 describe("handleNotificationConsentRequest", () => {
@@ -216,8 +227,6 @@ describe("handleNotificationConsentRequest", () => {
    *  screen recording against the identity it opened for while the answer was read
    *  for the new one, so the ceremony has to start again. */
   it("starts the screen again for an identity switched to mid-ceremony", async () => {
-    const { authenticationStore } =
-      await import("$lib/stores/authentication.store");
     const switchedStatus = vi.fn(() => Promise.resolve(true));
 
     const sent: Record<string, unknown>[] = [];
@@ -238,11 +247,7 @@ describe("handleNotificationConsentRequest", () => {
     const opened = await waitForStore(notificationConsentStore);
     expect(opened.identityNumber).toBe(BigInt(10_000));
 
-    (authenticationStore as unknown as Writable<unknown>).set({
-      identityNumber: BigInt(20_000),
-      identity: {},
-      actor: { notification_consent_granted: switchedStatus },
-    });
+    signInAs(BigInt(20_000), { notification_consent_granted: switchedStatus });
 
     const reopened = await waitForStore(notificationConsentStore, (context) =>
       context?.identityNumber === BigInt(20_000) ? context : undefined,
@@ -278,13 +283,7 @@ describe("handleNotificationConsentRequest", () => {
     const answered = run({ outcome: "declined" });
     await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
 
-    const { authenticationStore } =
-      await import("$lib/stores/authentication.store");
-    (authenticationStore as unknown as Writable<unknown>).set({
-      identityNumber: BigInt(20_000),
-      identity: {},
-      actor: { notification_consent_granted: consentStatus },
-    });
+    signInAs(BigInt(20_000), { notification_consent_granted: consentStatus });
     finishReading();
 
     const { sent } = await answered;
@@ -297,8 +296,10 @@ describe("handleNotificationConsentRequest", () => {
   it("asks without the account of the identity", async () => {
     const accountNumberPromise = Promise.reject(new Error("unreadable"));
     accountNumberPromise.catch(() => {});
-    const { authorizedStore } = await import("$lib/stores/authorization.store");
-    (authorizedStore as Writable<unknown>).set({ accountNumberPromise });
+    (authorizedStore as unknown as Writable<unknown>).set({
+      identity: get(authenticationStore)?.identity,
+      accountNumberPromise,
+    });
 
     const { sent, errors } = await run();
 
@@ -310,8 +311,7 @@ describe("handleNotificationConsentRequest", () => {
    *  II first. The sign-in carries the app's session duration and registers this
    *  browser, which allowing needs, so it runs before the consent screen opens. */
   it("hands its turn to a sign-in queued behind it", async () => {
-    const { authorizedStore } = await import("$lib/stores/authorization.store");
-    (authorizedStore as Writable<unknown>).set(undefined);
+    (authorizedStore as unknown as Writable<unknown>).set(undefined);
     const order: string[] = [];
     const unsubscribe = notificationConsentStore.subscribe((context) => {
       if (context !== undefined) {
@@ -321,9 +321,10 @@ describe("handleNotificationConsentRequest", () => {
 
     const consent = run();
     await vi.waitFor(() => expect(setRequestOrigin).toHaveBeenCalled());
-    const signedIn = serializeSignInRequest(async () => {
+    const signedIn = serializeSignInRequest(() => {
       order.push("sign-in");
-      await signIn();
+      signInAs();
+      return Promise.resolve();
     });
 
     const { sent } = await consent;
@@ -673,9 +674,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("keeps none given in a 1-click sign-in", async () => {
-      const { isOneClickStore } =
-        await import("$lib/stores/authorization.store");
-      (isOneClickStore as Writable<boolean>).set(true);
+      (isOneClickStore as unknown as Writable<boolean>).set(true);
       vi.mocked(readGranted).mockResolvedValue(false);
 
       const { sent } = await run({ outcome: "declined" });
@@ -687,9 +686,7 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("answers one request in a 1-click sign-in where it was given just before", async () => {
-      const { isOneClickStore } =
-        await import("$lib/stores/authorization.store");
-      (isOneClickStore as Writable<boolean>).set(true);
+      (isOneClickStore as unknown as Writable<boolean>).set(true);
       notificationDeclinesStore.declineOnce(BigInt(10_000), ORIGIN);
       vi.mocked(readGranted).mockResolvedValueOnce(false);
       const { opened, unsubscribe } = countScreens();
@@ -706,10 +703,8 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("asks in a 1-click sign-in where it was given on another sign-in", async () => {
-      const { isOneClickStore } =
-        await import("$lib/stores/authorization.store");
       notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
-      (isOneClickStore as Writable<boolean>).set(true);
+      (isOneClickStore as unknown as Writable<boolean>).set(true);
       const { opened, unsubscribe } = countScreens();
 
       const { sent } = await run();
@@ -851,15 +846,7 @@ describe("handleNotificationConsentRequest", () => {
         },
       },
     ])("asks the identity switched to while $during", async ({ arrange }) => {
-      const { authenticationStore } =
-        await import("$lib/stores/authentication.store");
-      arrange(() =>
-        (authenticationStore as unknown as Writable<unknown>).set({
-          identityNumber: BigInt(20_000),
-          identity: {},
-          actor: {},
-        }),
-      );
+      arrange(() => signInAs(BigInt(20_000), {}));
       const asked: bigint[] = [];
       const unsubscribe = notificationConsentStore.subscribe((context) => {
         if (context !== undefined) {
@@ -897,17 +884,11 @@ describe("handleNotificationConsentRequest", () => {
     ])(
       "answers for the identity switched to while what was allowed $where is read back",
       async ({ arrange, numScreens }) => {
-        const { authenticationStore } =
-          await import("$lib/stores/authentication.store");
         notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
         vi.mocked(readGranted).mockResolvedValue(false);
         arrange();
         vi.mocked(readGranted).mockImplementationOnce(() => {
-          (authenticationStore as unknown as Writable<unknown>).set({
-            identityNumber: BigInt(20_000),
-            identity: {},
-            actor: {},
-          });
+          signInAs(BigInt(20_000), {});
           return Promise.resolve(true);
         });
         const { opened, unsubscribe } = countScreens();
@@ -965,8 +946,6 @@ describe("handleNotificationConsentRequest", () => {
     ])(
       "answers from the browser as it is now for the identity switched to while $during",
       async ({ arrange, numScreens }) => {
-        const { authenticationStore } =
-          await import("$lib/stores/authentication.store");
         // This identity may notify already, on a browser the first identity subscribes.
         notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
         vi.mocked(resolveOptIn).mockImplementation(async ({ browser }) => {
@@ -990,11 +969,7 @@ describe("handleNotificationConsentRequest", () => {
             permission: "granted",
             endpoint: "https://push.example.com/subscription",
           });
-          (authenticationStore as unknown as Writable<unknown>).set({
-            identityNumber: BigInt(20_000),
-            identity: {},
-            actor: {},
-          });
+          signInAs(BigInt(20_000), {});
         });
         const { opened, unsubscribe } = countScreens();
 
@@ -1012,15 +987,9 @@ describe("handleNotificationConsentRequest", () => {
     );
 
     it("does not keep what an identity allowed once the user switched to another", async () => {
-      const { authenticationStore } =
-        await import("$lib/stores/authentication.store");
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       vi.mocked(resolveOptIn).mockImplementationOnce(() => {
-        (authenticationStore as unknown as Writable<unknown>).set({
-          identityNumber: BigInt(20_000),
-          identity: {},
-          actor: {},
-        });
+        signInAs(BigInt(20_000), {});
         return Promise.resolve({
           screen: "enable",
           state: { source: "installed-app" },
@@ -1036,14 +1005,8 @@ describe("handleNotificationConsentRequest", () => {
     });
 
     it("does not keep what an identity allowed where the user switched to another before the app asked", async () => {
-      const { authenticationStore } =
-        await import("$lib/stores/authentication.store");
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
-      (authenticationStore as unknown as Writable<unknown>).set({
-        identityNumber: BigInt(20_000),
-        identity: {},
-        actor: {},
-      });
+      signInAs(BigInt(20_000), {});
 
       const { sent } = await run();
 
@@ -1113,6 +1076,254 @@ describe("handleNotificationConsentRequest", () => {
         expect(sent[0].result).toEqual({ granted: true });
       },
     );
+  });
+
+  describe("on a switch of identity whose account is still being read", () => {
+    /** Signs in as the other identity, which is authorized once the returned function is
+     *  called, on the regular flow as `authorizationStore.authorize` sets it. */
+    const startSwitch = (): (() => void) => {
+      const identity = {};
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber: BigInt(20_000),
+        identity,
+        actor: {},
+      });
+      return () => {
+        (isOneClickStore as unknown as Writable<boolean>).set(false);
+        (authorizedStore as unknown as Writable<unknown>).set({
+          identity,
+          accountNumberPromise: Promise.resolve(undefined),
+        });
+      };
+    };
+
+    /** Records which identities the screen opens for from now on, and answers "Not now" to
+     *  each. */
+    const declineEveryQuestion = () => {
+      const openContext = get(notificationConsentStore);
+      const askedIdentityNumbers: bigint[] = [];
+      const unsubscribe = notificationConsentStore.subscribe((context) => {
+        if (context !== undefined && context !== openContext) {
+          askedIdentityNumbers.push(context.identityNumber);
+          queueMicrotask(() =>
+            notificationConsentStore.settle(context, "declined"),
+          );
+        }
+      });
+      return { askedIdentityNumbers, unsubscribe };
+    };
+
+    const waitUntilAsked = () => waitForStore(notificationConsentStore);
+
+    it('keeps a "Not now" given after switching from a 1-click sign-in', async () => {
+      (isOneClickStore as unknown as Writable<boolean>).set(true);
+      vi.mocked(readGranted).mockResolvedValue(false);
+      const answered = run({ settle: false });
+      await waitUntilAsked();
+
+      const finishSwitch = startSwitch();
+      const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(askedIdentityNumbers).toEqual([]);
+
+      finishSwitch();
+      const { sent } = await answered;
+
+      unsubscribe();
+      expect(askedIdentityNumbers).toEqual([BigInt(20_000)]);
+      expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+      expect(notificationDeclinesStore.isDeclined(BigInt(20_000), ORIGIN)).toBe(
+        true,
+      );
+    });
+
+    it('follows the "Not now" kept for the identity switched to from a 1-click sign-in', async () => {
+      (isOneClickStore as unknown as Writable<boolean>).set(true);
+      notificationDeclinesStore.decline(BigInt(20_000), ORIGIN);
+      vi.mocked(readGranted).mockResolvedValue(false);
+      const answered = run({ settle: false });
+      await waitUntilAsked();
+
+      const finishSwitch = startSwitch();
+      const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+      await new Promise((resolve) => setTimeout(resolve));
+      finishSwitch();
+      const { sent } = await answered;
+
+      unsubscribe();
+      expect(askedIdentityNumbers).toEqual([]);
+      expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+    });
+
+    describe.each([
+      {
+        answer: 'a kept "Not now"',
+        arrange: () =>
+          notificationDeclinesStore.decline(BigInt(10_000), ORIGIN),
+      },
+      {
+        answer: "what was allowed on the Continue screen",
+        arrange: () =>
+          notificationDeclinesStore.allow(
+            BigInt(10_000),
+            ORIGIN,
+            BigInt(10_000),
+          ),
+      },
+      {
+        answer: "what was allowed on the notifications screen",
+        arrange: () => {
+          void waitForStore(notificationConsentStore).then((context) =>
+            notificationConsentStore.settle(context, "enabled"),
+          );
+        },
+      },
+    ])("while $answer is read back", ({ arrange }) => {
+      it("holds the screen again at once", async () => {
+        arrange();
+        vi.mocked(readGranted).mockReturnValueOnce(new Promise(() => {}));
+        const answered = run({ settle: false });
+        await vi.waitFor(() => expect(readGranted).toHaveBeenCalledOnce());
+        expect(get(pendingScreenStore)).toBe(false);
+
+        const finishSwitch = startSwitch();
+        await vi.waitFor(() => expect(get(pendingScreenStore)).toBe(true));
+        const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+        finishSwitch();
+        await answered;
+
+        unsubscribe();
+        expect(askedIdentityNumbers).toEqual([BigInt(20_000)]);
+        expect(get(pendingScreenStore)).toBe(false);
+      });
+
+      it("drops a failure to read it", async () => {
+        arrange();
+        let failRead: (error: Error) => void = () => {};
+        vi.mocked(readGranted).mockReturnValueOnce(
+          new Promise((_resolve, reject) => (failRead = reject)),
+        );
+        const answered = run({ settle: false });
+        await vi.waitFor(() => expect(readGranted).toHaveBeenCalledOnce());
+
+        const finishSwitch = startSwitch();
+        failRead(new Error("offline"));
+        const { unsubscribe } = declineEveryQuestion();
+        finishSwitch();
+        const { sent, errors } = await answered;
+
+        unsubscribe();
+        expect(errors).toEqual([]);
+        expect(sent).toHaveLength(1);
+      });
+    });
+
+    it("drops a failure to read what to ask the earlier identity", async () => {
+      let failRead: (error: Error) => void = () => {};
+      vi.mocked(resolveOptIn).mockReturnValueOnce(
+        new Promise((_resolve, reject) => (failRead = reject)),
+      );
+      const answered = run();
+      await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
+
+      const finishSwitch = startSwitch();
+      failRead(new Error("offline"));
+      finishSwitch();
+      const { sent, errors } = await answered;
+
+      expect(errors).toEqual([]);
+      expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
+    });
+
+    it("stops reading back what the earlier identity allowed", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(readGranted).mockResolvedValue(false);
+        const answered = run();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(readGranted).toHaveBeenCalledOnce();
+
+        const finishSwitch = startSwitch();
+        const { unsubscribe } = declineEveryQuestion();
+        finishSwitch();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await answered;
+
+        unsubscribe();
+        expect(
+          vi
+            .mocked(readGranted)
+            .mock.calls.map(([{ identityNumber }]) => identityNumber),
+        ).toEqual([BigInt(10_000), BigInt(20_000)]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("counts what was allowed on the Continue screen", () => {
+    const browserState = {
+      source: "browser" as const,
+      supported: true,
+      permission: "granted" as NotificationPermission,
+      subscribed: false,
+      registered: false,
+    };
+    const appState = {
+      source: "app" as const,
+      subscribed: true,
+      enabled: false,
+    };
+
+    const countedEvents = () =>
+      vi.mocked(analytics.event).mock.calls.map(([name]) => name);
+
+    it.each([
+      { state: browserState, funnelName: "browser-notifications" },
+      { state: appState, funnelName: "icp-alerts" },
+    ])(
+      "as enabled in the $funnelName funnel",
+      async ({ state, funnelName }) => {
+        vi.mocked(resolveOptIn).mockResolvedValue({
+          screen: "enable",
+          state,
+          consented: false,
+          installFirst: false,
+        });
+        notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
+
+        await run({ settle: false });
+
+        expect(countedEvents()).toEqual([
+          `start-${funnelName}`,
+          `${funnelName}--enable-pressed`,
+          `${funnelName}--enabled`,
+          `end-${funnelName}`,
+        ]);
+        expect(analytics.event).toHaveBeenCalledWith(`start-${funnelName}`, {
+          source: "authorize",
+        });
+      },
+    );
+
+    it("as failed, without an end, where turning them on fails", async () => {
+      vi.mocked(resolveOptIn).mockResolvedValue({
+        screen: "enable",
+        state: browserState,
+        consented: false,
+        installFirst: false,
+      });
+      vi.mocked(turnOnNotifications).mockRejectedValue(new Error("offline"));
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
+
+      await run();
+
+      expect(countedEvents()).toEqual([
+        "start-browser-notifications",
+        "browser-notifications--enable-pressed",
+        "browser-notifications--failed",
+      ]);
+    });
   });
 
   /** Consent is the user's answer, not a cached artifact, so a request that may not

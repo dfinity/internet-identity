@@ -61,6 +61,18 @@ describe("Funnel", () => {
     );
   });
 
+  it("init() - stops tracking the window session of an earlier start", () => {
+    funnel.init();
+    funnel.init();
+    vi.clearAllMocks();
+    mockVisibilityState("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(analytics.event).toHaveBeenCalledExactlyOnceWith(
+      "start-login-window-session-enter",
+      undefined,
+    );
+  });
+
   it("init() - tracks window session enter with properties when window becomes visible", () => {
     const properties = { userId: "123", source: "test" };
     funnel.init(properties);
