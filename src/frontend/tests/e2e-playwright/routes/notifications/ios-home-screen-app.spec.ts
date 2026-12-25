@@ -19,6 +19,7 @@ import {
   reportShown,
   expectAppList,
   expectSetUp,
+  losePushSubscription,
   IPHONE_AGENT,
   switchTheListedApp,
   withdrawPermission,
@@ -651,6 +652,47 @@ test.describe("notifications on a Home Screen app", () => {
     await expect(
       app.page.getByRole("heading", { name: "No apps yet" }),
     ).toBeVisible({ timeout: 30_000 });
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are set up again after the list of apps is opened while the app was doing that", async ({
+    browser,
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+    holdCanisterCalls,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await losePushSubscription(app.page);
+    const launchCalls = await holdCanisterCalls(
+      "notification_app_anchors",
+      app.context,
+    );
+    const registrationCalls = await holdCanisterCalls(
+      "set_webpush_subscription",
+      app.context,
+    );
+
+    await comeBackTo(app.page);
+    await launchCalls.waitForCall();
+    launchCalls.passLaterCalls();
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    launchCalls.release();
+
+    await registrationCalls.waitForCall();
+    registrationCalls.release();
+    await registrationCalls.waitForAnswer();
+    await expect(app.page.getByRole("switch")).toBeChecked();
 
     await app.delete();
     await relay.close();

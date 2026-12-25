@@ -87,6 +87,17 @@ export const comeBackTo = async (page: Page): Promise<void> => {
   );
 };
 
+/** Drops the app's push subscription, as iOS does now and then. The next launch makes a new
+ *  one and registers it. */
+export const losePushSubscription = async (page: Page): Promise<void> => {
+  const isDropped = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    return (await subscription?.unsubscribe()) ?? false;
+  });
+  expect(isDropped, "the app held no push subscription").toBe(true);
+};
+
 /** Withdraws the permission of the only app the identity uses to notify it, in the
  *  browser. `signIn` signs the identity in on the manage page. */
 export const withdrawPermission = async (

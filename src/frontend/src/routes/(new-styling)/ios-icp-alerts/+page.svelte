@@ -30,6 +30,7 @@
     launchWillWrite,
     insideTheBrowser,
     listApps,
+    type AppsScreen,
     type Screen,
     settleFromSettings,
     settleWithTheApp,
@@ -200,14 +201,24 @@
   /** Answers the screen to show next, and stops once `signal` is aborted. */
   type LoadScreen = (signal: AbortSignal) => Promise<Screen>;
 
+  /** `appsScreen` with its apps in the order they are on screen in, so a row stays where
+   *  it was pressed. */
+  const keepShownOrder = (appsScreen: AppsScreen): AppsScreen =>
+    screen.kind === "apps"
+      ? {
+          ...appsScreen,
+          identities: withShownOrder(appsScreen.identities, screen.identities),
+        }
+      : appsScreen;
+
   let isOpeningApps = $state(false);
   /** What is loading the next screen, while its answer is on its way. */
   let currentLoad:
     { loadScreen: LoadScreen; controller: AbortController } | undefined;
   /** How many switches the canister has yet to answer. */
   let numPendingSwitches = 0;
-  /** A launch has yet to run again: a switch was refused because the list is outdated, or
-   *  was pressed during a launch, or the user came back while one was pending. */
+  /** A launch has yet to run again: a switch was refused because the list is outdated,
+   *  something else stopped a launch, or the user came back while a switch was pending. */
   let isRefreshOwed = false;
   /** The last switch the canister stored for each app since the list was last read. */
   let storedSwitches: AppSwitch[] = [];
@@ -232,14 +243,33 @@
     }
   };
 
+  /** Launches again behind the list of apps, with the apps where they are shown. */
+  const launchInShownOrder: LoadScreen = async (signal) => {
+    const landed = await launch(signal);
+    return landed.kind === "apps" ? keepShownOrder(landed) : landed;
+  };
+
+  const isLaunch = (loadScreen: LoadScreen): boolean =>
+    loadScreen === launch || loadScreen === launchInShownOrder;
+
+  /** Stops what is loading. A launch also registers this app for notifications, so one that
+   *  is stopped has yet to run again. */
+  const stopCurrentLoad = () => {
+    if (currentLoad === undefined) {
+      return;
+    }
+    currentLoad.controller.abort();
+    isRefreshOwed ||= isLaunch(currentLoad.loadScreen);
+  };
+
   /**
    * Shows what `loadScreen` loads, unless another load or a switch took over meanwhile: an
    * older answer may have been read before that switch was stored. Answers whether it is
    * shown. A load that throws leaves what is on screen up, and so does one that fails while
-   * that is the list of apps. Both leave a refresh that is owed still owed.
+   * that is the list of apps. Only a launch that is shown settles a refresh that is owed.
    */
   const load = async (loadScreen: LoadScreen): Promise<boolean> => {
-    currentLoad?.controller.abort();
+    stopCurrentLoad();
     const controller = new AbortController();
     currentLoad = { loadScreen, controller };
     let loadedScreen: Screen;
@@ -266,7 +296,9 @@
       storedSwitches = [];
     }
     screen = loadedScreen;
-    isRefreshOwed = false;
+    if (isLaunch(loadScreen)) {
+      isRefreshOwed = false;
+    }
     return true;
   };
 
@@ -276,12 +308,16 @@
       const isLoaded = await load((signal) =>
         listApps(identityNumbers, storedSwitches, signal),
       );
-      if (isLoaded) {
-        // The setup ends where its apps are listed.
-        setupUnderway = false;
+      if (!isLoaded) {
+        return;
       }
+      // The setup ends where its apps are listed.
+      setupUnderway = false;
     } finally {
       isOpeningApps = false;
+    }
+    if (isRefreshOwed) {
+      void load(launchInShownOrder);
     }
   };
 
@@ -307,10 +343,7 @@
         storedSwitches,
         signal,
       );
-      return {
-        ...appsScreen,
-        identities: withShownOrder(appsScreen.identities, identities),
-      };
+      return keepShownOrder(appsScreen);
     });
   };
 
@@ -321,10 +354,7 @@
     origin: string,
     isMuted: boolean,
   ) => {
-    if (currentLoad !== undefined) {
-      currentLoad.controller.abort();
-      isRefreshOwed ||= currentLoad.loadScreen === launch;
-    }
+    stopCurrentLoad();
     showSwitch({ identityNumber, origin, isMuted });
     numPendingSwitches += 1;
     try {
@@ -345,7 +375,7 @@
       return;
     }
     if (isRefreshOwed) {
-      void refresh();
+      void load(launchInShownOrder);
     } else if (storedSwitches.length > 0) {
       void reloadApps();
     }

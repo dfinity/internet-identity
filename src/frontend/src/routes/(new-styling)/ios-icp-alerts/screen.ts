@@ -254,6 +254,9 @@ const settle = async (
   return { kind: "ready", inTheApp: true, identityNumbers: anchors };
 };
 
+/** The screen that lists the apps of each identity. */
+export type AppsScreen = Extract<Screen, { kind: "apps" }>;
+
 /** The apps that notify each of `identityNumbers` through this app, with `storedSwitches`,
  *  the ones the canister stored since they were last listed. Rejects once `signal` is
  *  aborted. */
@@ -261,7 +264,7 @@ export const listApps = async (
   identityNumbers: bigint[],
   storedSwitches: AppSwitch[],
   signal: AbortSignal,
-): Promise<Extract<Screen, { kind: "apps" }>> => {
+): Promise<AppsScreen> => {
   const [actor, thisDevice] = await Promise.all([
     ensureAppKey().then(appKeyActor),
     describeBrowser(),
