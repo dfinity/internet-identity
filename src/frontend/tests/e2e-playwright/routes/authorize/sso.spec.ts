@@ -23,6 +23,7 @@ import {
   showUpgradePanel,
   TEST_APP_URL,
 } from "../../utils";
+import { INTERACTION_REQUIRED_ERROR_CODE } from "$lib/utils/transport/utils";
 import { continueAs } from "./app-sessions/helpers";
 
 // Attribute scope keys for SSO-sourced credentials are
@@ -1152,6 +1153,34 @@ test.describe("Authorize with gated non-sub (Entra) SSO", () => {
       "sign-in methods",
       "account picker",
       "email prompt",
+      "redirect",
+    ]);
+  });
+
+  test("refuses details asked for silently where a normal sign-in has to come first", async ({
+    request,
+    configureSsoGating,
+    signInWithOpenId,
+    openIdUsers,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    await configureSsoGating(gatingConfig);
+    await setFreshOid(request, openIdUsers[0].id);
+    const authPage = await scriptedApp.open(
+      [attributesRequest([`sso:${SSO_ENTRA_DISCOVERY_DOMAIN}:email`])],
+      {
+        query: { sso: SSO_ENTRA_DISCOVERY_DOMAIN, prompt: "none" },
+        signInAtProvider: (page) => signInWithOpenId(page, openIdUsers[0].id),
+      },
+    );
+
+    expect((await scriptedApp.response("attributes")).error).toEqual({
+      code: INTERACTION_REQUIRED_ERROR_CODE,
+      message: "Interaction required",
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "SSO connecting",
       "redirect",
     ]);
   });

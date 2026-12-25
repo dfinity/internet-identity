@@ -10,6 +10,9 @@ export type AuthorizationFlow =
 
 export type AuthorizationContext = {
   effectiveOrigin?: string;
+  /** The origin a silent 1-click sign-in is for, before `effectiveOrigin` is set. Unlike
+   *  that one it opens no sign-in screens where the sign-in fails. */
+  silentOneClickOrigin?: string;
   flow?: AuthorizationFlow;
   /** The session duration the app requested (`maxTimeToLive`, nanoseconds), or
    *  `undefined` when the app didn't specify one. Surfaced to the UI so the
@@ -91,6 +94,9 @@ export const authorizationStore = {
    *  request set. */
   setRequestOrigin: (effectiveOrigin: string): void => {
     contextInternal.update((context) => ({ ...context, effectiveOrigin }));
+  },
+  setSilentOneClickOrigin: (silentOneClickOrigin: string): void => {
+    contextInternal.update((context) => ({ ...context, silentOneClickOrigin }));
   },
   /** Called by the UI as soon as it knows how the user signs in: at once on the regular
    *  screens, and for a 1-click sign-in once that has succeeded, or as regular once it

@@ -16,6 +16,7 @@ import {
   sessionSignInRequest,
   signInRequest,
   standardsRequest,
+  withDerivationOrigin,
 } from "../../fixtures/scriptedApp";
 import {
   readSessionPublicKey,
@@ -200,6 +201,32 @@ test.describe("requests sent together", () => {
       "sign-in methods",
       "account picker",
       "notifications",
+      "redirect",
+    ]);
+  });
+});
+
+test.describe("requests sent without a sign-in", () => {
+  test.use({ identityConfig: { createIdentities: [{ name: "Test 1" }] } });
+
+  test("asks who to share details for where the app's account isn't known", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([attributesRequest(["email"])]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
       "redirect",
     ]);
   });
@@ -1059,6 +1086,28 @@ test.describe("1-click sign-ins", () => {
     });
   }
 
+  test("answers a silent 1-click SSO app that only asks for details", async ({
+    openIdUsers,
+    signInWithOpenId,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const user = openIdUsers[1];
+    const authPage = await scriptedApp.open(
+      [attributesRequest([`sso:${SSO_DISCOVERY_DOMAIN}:email`])],
+      {
+        query: { sso: SSO_DISCOVERY_DOMAIN, prompt: "none" },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      },
+    );
+
+    expect(await scriptedApp.sharedDetails()).toContain(user.claims.email);
+    await authorizeScreens.expectShown(authPage, [
+      "SSO connecting",
+      "redirect",
+    ]);
+  });
+
   test("offers other identities after a canceled 1-click sign-in", async ({
     openIdUsers,
     cancelOpenIdSignIn,
@@ -1840,6 +1889,20 @@ test.describe("an app that hints at its user", () => {
       "notifications",
       "redirect",
     ]);
+  });
+
+  test("shows an error for details asked for an origin the app may not use", async ({
+    allowAlternativeOrigins,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    await allowAlternativeOrigins([]);
+    const authPage = await scriptedApp.open([
+      withDerivationOrigin(attributesRequest(["email"])),
+    ]);
+
+    await authorizeScreens.expectShown(authPage, ["error"]);
+    await scriptedApp.expectUnanswered("attributes");
   });
 });
 

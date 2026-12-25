@@ -1,7 +1,13 @@
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
 import { expect, test as base, type Page } from "@playwright/test";
-import { fromBase64, II_URL, TEST_APP_URL, toBase64 } from "../utils";
+import {
+  fromBase64,
+  II_URL,
+  TEST_APP_CANONICAL_URL,
+  TEST_APP_URL,
+  toBase64,
+} from "../utils";
 
 /**
  * An app that sends the requests a test tells it to, when the test tells it to.
@@ -70,6 +76,16 @@ export const attributesRequest = (
   id,
   method: "ii-icrc3-attributes",
   params: { keys, nonce: toBase64(crypto.getRandomValues(new Uint8Array(32))) },
+});
+
+/** `request` from an app that uses the test app's canister origin as its derivation
+ *  origin, which Internet Identity checks with that origin first. */
+export const withDerivationOrigin = (request: AppRequest): AppRequest => ({
+  ...request,
+  params: {
+    ...request.params,
+    icrc95DerivationOrigin: TEST_APP_CANONICAL_URL,
+  },
 });
 
 export const notificationsRequest = (id = "notifications"): AppRequest => ({

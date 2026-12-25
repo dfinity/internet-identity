@@ -7,7 +7,12 @@ import { get, type Writable } from "svelte/store";
 import type { PrepareIcrc3AttributeRequest } from "$lib/generated/internet_identity_types";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
 import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
-import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
+import {
+  INTERACTION_REQUIRED_ERROR_CODE,
+  type JsonRequest,
+  type JsonResponse,
+} from "$lib/utils/transport/utils";
+import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -224,7 +229,6 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   const { rememberAppAccount } = await import("$lib/stores/app-session.store");
   const { lastUsedIdentitiesStore } =
     await import("$lib/stores/last-used-identities.store");
-  const { remapToLegacyDomain } = await import("$lib/utils/urlUtils");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
   const { attributeConsentStore } =
@@ -300,6 +304,7 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     appAccount: () => get(appAccountStore),
     /** The origin the sign-in screens are open for. */
     requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
+    silentOneClickOrigin: () => get(authorizationStore)?.silentOneClickOrigin,
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
@@ -690,7 +695,7 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it.each(oneClickDetails)(
+  it.each(oneClickDetails.filter(({ name }) => name !== "consentAttributes"))(
     "answers $name asked for alone after a silent $flow.type sign-in",
     async ({ flow, name }) => {
       const page = await openPage();
@@ -706,21 +711,154 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it("opens no sign-in screens for details where a silent 1-click sign-in failed", async () => {
-    const page = await openPage();
-    page.askSilentOneClick();
-    page.answerQuestions();
-    page.connect();
-    const orderCase = {
-      name: "consentAttributes",
-      ...ORDER_CASES.consentAttributes,
-    };
-    page.send(requestOf(orderCase));
-    await page.continueToApp(REGULAR);
+  it.each([
+    { origin: "the app's own origin", icrc95DerivationOrigin: undefined },
+    {
+      origin: "another origin of the app",
+      icrc95DerivationOrigin: DERIVATION_ORIGIN,
+    },
+  ])(
+    "tells a silent 1-click sign-in that details are asked for $origin before it is done",
+    async ({ icrc95DerivationOrigin }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES.oneClickSsoAttributes;
+      page.send(
+        requestOf({
+          name: "oneClickSsoAttributes",
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin },
+        }),
+      );
 
-    await expectOneResultEach(page.responses, [orderCase]);
-    expect(page.requestOrigin()).toBeUndefined();
-  });
+      await vi.waitFor(() =>
+        expect(page.silentOneClickOrigin()).toBe(
+          remapToLegacyDomain(icrc95DerivationOrigin ?? APP_ORIGIN),
+        ),
+      );
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.responses).toEqual([]);
+    },
+  );
+
+  it.each([
+    { flow: ONE_CLICK_OPENID, name: "consentAttributes" },
+    { flow: ONE_CLICK_SSO, name: "consentAttributes" },
+    { flow: REGULAR, name: "consentAttributes" },
+    { flow: REGULAR, name: "oneClickOpenIdAttributes" },
+    { flow: REGULAR, name: "oneClickSsoAttributes" },
+  ] as const)(
+    "refuses $name in a silent 1-click window that ends in a $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+      expect(page.responses).toEqual([
+        expect.objectContaining({
+          id: name,
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ]);
+      expect(questions).toEqual([]);
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      name: "oneClickSsoAttributes",
+      outcome: "shows an error",
+      responses: [],
+      errors: ["unverified-origin"],
+    },
+    {
+      name: "consentAttributes",
+      outcome: "refuses the request",
+      responses: [
+        expect.objectContaining({
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ],
+      errors: [],
+    },
+  ] as const)(
+    "$outcome where $name is asked for an origin the app may not use in a silent 1-click window",
+    async ({ name, responses, errors }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES[name];
+      page.send(
+        requestOf({
+          name,
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin: DERIVATION_ORIGIN },
+        }),
+      );
+      await page.continueToApp(ONE_CLICK_SSO);
+
+      await vi.waitFor(() =>
+        expect([...page.responses, ...page.errors]).toHaveLength(1),
+      );
+      expect(page.responses).toEqual(responses);
+      expect(page.errors).toEqual(errors);
+      expect(questions).toEqual([]);
+      expect(page.silentOneClickOrigin()).toBeUndefined();
+    },
+  );
+
+  it.each([ONE_CLICK_OPENID, ONE_CLICK_SSO])(
+    "refuses details a silent $type sign-in doesn't approve, and still sends the sign-in the app asks for",
+    async (flow) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      for (const name of ["delegation", "consentAttributes"] as const) {
+        page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      }
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(2));
+      expect(page.responses).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "delegation",
+            result: expect.anything(),
+          }),
+          expect.objectContaining({
+            id: "consentAttributes",
+            error: {
+              code: INTERACTION_REQUIRED_ERROR_CODE,
+              message: "Interaction required",
+            },
+          }),
+        ]),
+      );
+      expect(questions).toEqual([]);
+      expect(page.errors).toEqual([]);
+    },
+  );
 
   it.each(oneClickDetails)(
     "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
@@ -814,6 +952,22 @@ describe("the order of an app's requests", () => {
   it("asks for details asked for alone after a canceled 1-click sign-in", async () => {
     const page = await openPage();
     page.askOneClick();
+    const questions = page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await vi.waitFor(() => expect(page.requestOrigin()).toBe(APP_ORIGIN));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(questions).toEqual(["attributes"]);
+  });
+
+  it("asks for details asked for alone where no account of the app is known", async () => {
+    const page = await openPage();
     const questions = page.answerQuestions();
     page.connect();
     const orderCase = {
