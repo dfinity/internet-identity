@@ -11,7 +11,6 @@
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
   import NotifEnablePitch from "./NotifEnablePitch.svelte";
   import { startAppInstall } from "./notifInstall";
-  import { stopRepairChecks } from "./stopRepairChecks";
   import { removeDisabledInstalledApps } from "./removeDisabledInstalledApps";
   import NotifBlockedSteps from "./notifBlocked/NotifBlockedSteps.svelte";
   import {
@@ -73,8 +72,9 @@
     /** Answered or withdrawn, and only up until the next screen is known: takes no
      *  input. */
     isHeld: boolean;
-    /** Continues sign-in: after enabling, allowing, skipping, or handing the user to the install. */
-    onDone: () => void;
+    /** Continues sign-in: after enabling, allowing, skipping (`isDeclined`), or handing
+     *  the user to the install. */
+    onDone: (isDeclined: boolean) => void;
   }
 
   const {
@@ -122,24 +122,15 @@
     return () => started?.close();
   });
 
-  const skip = async () => {
+  const skip = () => {
     funnel?.trigger(BrowserNotificationsEvents.Skipped);
-    if (isRepair && disabledInstalledApps === undefined) {
-      busy = true;
-      await stopRepairChecks({
-        identityNumber,
-        actor,
-        onFailure: reportFailure,
-      });
-      busy = false;
-    }
-    done();
+    done(true);
   };
 
   /** Hands sign-in back, which is where this screen's funnel ends. */
-  const done = () => {
+  const done = (isDeclined: boolean) => {
     funnel?.close();
-    onDone();
+    onDone(isDeclined);
   };
 
   // Always opens on the ask, so the unblock guidance is only ever reached by asking
@@ -235,7 +226,7 @@
     try {
       await granting;
       clearFailure();
-      done();
+      done(false);
     } catch (error) {
       variant = "enable";
       reportFailure(error);
@@ -300,7 +291,7 @@
         funnel?.trigger(BrowserNotificationsEvents.Enabled);
       }
       clearFailure();
-      done();
+      done(false);
     } catch (error) {
       reportFailure(error);
     } finally {
@@ -370,7 +361,7 @@
       }
       void runEnable(device);
     }}
-    onSkip={() => void skip()}
+    onSkip={skip}
   />
 {:else}
   <!-- No app header: this screen is about the browser's own settings, not about the
@@ -391,7 +382,7 @@
     <div class="mt-7 flex flex-col gap-2.5">
       <button
         class="btn btn-tertiary btn-xl"
-        onclick={() => void skip()}
+        onclick={skip}
         disabled={busy || isHeld}
       >
         {$t`Not now`}

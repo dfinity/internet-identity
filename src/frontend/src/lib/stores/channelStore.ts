@@ -11,18 +11,25 @@
  *  - Exposing error and idle state for the UI to react to.
  */
 import { derived, get, type Readable, writable } from "svelte/store";
-import type { ChannelOptions, Transport } from "$lib/utils/transport/utils";
+import type {
+  Channel,
+  ChannelOptions,
+  JsonRequest,
+  Transport,
+} from "$lib/utils/transport/utils";
 import { PostMessageTransport } from "$lib/utils/transport/postMessage";
 import { PostMessageUnsupportedError } from "$lib/utils/transport/postMessage";
 import { LegacyTransport } from "$lib/utils/transport/legacy";
 import { UrlTransport } from "$lib/utils/transport/url";
 import { frontendCanisterConfig, getPrimaryOrigin } from "$lib/globals";
-import type { Channel } from "$lib/utils/transport/utils";
 import {
   handleSupportedStandards,
   handlePermissions,
 } from "$lib/stores/channelHandlers/icrc25";
-import { isRequestLimitExceeded } from "$lib/stores/signInQuestions.store";
+import {
+  holdSignIns,
+  isRequestLimitExceeded,
+} from "$lib/stores/signInQuestions.store";
 import { handleDelegationRequest } from "$lib/stores/channelHandlers/delegation";
 import { handleSessionDelegationRequest } from "$lib/stores/channelHandlers/sessionDelegation";
 import { handleNotificationConsentRequest } from "$lib/stores/channelHandlers/notificationConsent";
@@ -82,6 +89,45 @@ const getTransports = (): Transport[] => {
 };
 
 // ---------------------------------------------------------------------------
+// Request handlers
+// ---------------------------------------------------------------------------
+
+/** Makes the listener that takes the requests of one kind from `channel` and ignores
+ *  all others. `onError` puts the page in its error state. */
+type RequestHandler = (
+  channel: Channel,
+  onError: (error: ChannelError) => void,
+) => (request: JsonRequest) => void | Promise<void>;
+
+/** Makes `handleQuestion` keep every sign-in back once it fails. */
+const holdingSignIns =
+  (handleQuestion: RequestHandler): RequestHandler =>
+  (channel, onError) =>
+    handleQuestion(channel, (error) => {
+      holdSignIns();
+      onError(error);
+    });
+
+/** Returns every request handler, in the order they listen in. Requests that arrived
+ *  before them reach the first handler, then the next, so handlers and not the app decide
+ *  the order those are taken in. A function, because the handler modules import this one
+ *  in turn, through the analytics, and may not have been evaluated when this one is. */
+export const getChannelRequestHandlers = () =>
+  ({
+    supportedStandards: handleSupportedStandards,
+    permissions: handlePermissions,
+    delegation: handleDelegationRequest,
+    sessionDelegation: handleSessionDelegationRequest,
+    notificationConsent: holdingSignIns(handleNotificationConsentRequest),
+    legacyAttributes: handleLegacyAttributes,
+    oneClickOpenIdAttributes: holdingSignIns(
+      handleIcrc3OneClickOpenIdAttributes,
+    ),
+    oneClickSsoAttributes: holdingSignIns(handleIcrc3OneClickSsoAttributes),
+    consentAttributes: holdingSignIns(handleIcrc3ConsentAttributes),
+  }) satisfies Record<string, RequestHandler>;
+
+// ---------------------------------------------------------------------------
 // Stores
 // ---------------------------------------------------------------------------
 
@@ -106,23 +152,14 @@ export const channelStore: ChannelStore = {
 
       const onError = (error: ChannelError) => channelErrorStore.set(error);
 
-      const requestHandlers = [
-        handleSupportedStandards(channel),
-        handlePermissions(channel),
-        handleDelegationRequest(channel, onError),
-        handleSessionDelegationRequest(channel, onError),
-        handleNotificationConsentRequest(channel, onError),
-        handleLegacyAttributes(channel, onError),
-        handleIcrc3OneClickOpenIdAttributes(channel, onError),
-        handleIcrc3OneClickSsoAttributes(channel, onError),
-        handleIcrc3ConsentAttributes(channel, onError),
-      ];
-      for (const handleRequest of requestHandlers) {
+      for (const makeListener of Object.values(getChannelRequestHandlers())) {
+        const handleRequest = makeListener(channel, onError);
         channel.addEventListener("request", (request) => {
           if (!isRequestLimitExceeded()) {
             void handleRequest(request);
           }
           if (isRequestLimitExceeded()) {
+            holdSignIns();
             onError("invalid-request");
           }
         });

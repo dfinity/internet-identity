@@ -28,8 +28,11 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { waitForStore } from "$lib/utils/utils";
 import {
+  getLastNotificationsChoice,
   type Question,
   receiveQuestion,
+  resolveUnlessSwitched,
+  setLastNotificationsChoice,
 } from "$lib/stores/signInQuestions.store";
 import { get } from "svelte/store";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
@@ -106,11 +109,6 @@ export const handleNotificationConsentRequest =
           message: z.prettifyError(parsed.error),
         },
       });
-      // A malformed request is a protocol error rather than a denial, so the code
-      // stays INVALID_PARAMS. A silent request still must not render, however it fails.
-      if (!isSilent) {
-        onError("invalid-request");
-      }
       return;
     }
 
@@ -176,7 +174,10 @@ export const handleNotificationConsentRequest =
  * Asks each identity the user settles on, until the answer of one is released. Resolves
  * with what the canister recorded rather than with what was pressed, which keeps the
  * answer to the app from drifting from the stored state and covers an app that was
- * already allowed.
+ * already allowed. The exception is a user whose last choice for this app in this window,
+ * on a question or on the notification check, was to decline: that is answered as not
+ * granted, whatever the canister recorded. Declining on the check also means that this
+ * question isn't asked.
  */
 const askUntilReleased = async ({
   question,
@@ -212,6 +213,10 @@ const askUntilReleased = async ({
     const authorizedIdentity = await waitForStore(authorizedIdentityStore);
     const { authenticated, authorized } = authorizedIdentity;
     const { identityNumber, actor } = authenticated;
+    const checkAnswer = question.getCheckAnswer(effectiveOrigin);
+    const lastChoice = () =>
+      getLastNotificationsChoice(authorized, effectiveOrigin);
+    const isDeclined = () => lastChoice()?.isDeclined === true;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -225,11 +230,15 @@ const askUntilReleased = async ({
       isInstalledApp,
     }).catch((error: unknown) => {
       // A failure for an identity the user has left is not this question's.
-      if (!isSuperseded(authorizedIdentity) && question.hasTurn(authorized)) {
-        releaseScreen();
-        throw error;
+      if (isSuperseded(authorizedIdentity) || !question.hasTurn(authorized)) {
+        return undefined;
       }
-      return undefined;
+      // Declining never keeps the sign-in back.
+      if (isDeclined()) {
+        return { screen: "skip" as const, granted: false };
+      }
+      releaseScreen();
+      throw error;
     });
     if (
       resolution === undefined ||
@@ -239,9 +248,12 @@ const askUntilReleased = async ({
       continue;
     }
 
+    const isDeclinedOnCheck =
+      isDeclined() && lastChoice()?.isMadeOnCheck === true;
     const isAsked =
       resolution.screen === "enable" &&
-      !question.isAskedByCheck(effectiveOrigin);
+      checkAnswer === undefined &&
+      !isDeclinedOnCheck;
     if (isAsked) {
       notificationConsentStore.setContext({
         effectiveOrigin,
@@ -257,9 +269,7 @@ const askUntilReleased = async ({
       const raceController = new AbortController();
       const { signal } = raceController;
       const outcome = await Promise.race([
-        waitForStore(notificationConsentSettledStore, undefined, signal).then(
-          () => "answered" as const,
-        ),
+        waitForStore(notificationConsentSettledStore, undefined, signal),
         question
           .waitForLostTurn(authorized, signal)
           .then(() => "lost-turn" as const),
@@ -269,22 +279,43 @@ const askUntilReleased = async ({
       if (outcome === "lost-turn") {
         continue;
       }
+      setLastNotificationsChoice(effectiveOrigin, {
+        authorized,
+        isDeclined: outcome,
+        isMadeOnCheck: false,
+      });
       numAnswers += 1;
     }
     releaseScreen();
 
-    if ((await question.settle(authorized)) === "switched") {
+    if ((await question.waitForSignIn(authorized)) === "switched") {
       continue;
     }
     // What the app is told is both halves: the consent this identity holds, and a
     // browser that delivers.
-    return resolution.screen === "skip"
-      ? resolution.granted
-      : readGranted({
-          identityNumber,
-          origin: effectiveOrigin,
-          actor,
-          isInstalledApp,
-        });
+    const granted =
+      resolution.screen === "skip"
+        ? resolution.granted
+        : await resolveUnlessSwitched(
+            authorizedIdentity,
+            readGranted({
+              identityNumber,
+              origin: effectiveOrigin,
+              actor,
+              isInstalledApp,
+            }),
+          ).catch((error: unknown) => {
+            // Declining never keeps the sign-in back.
+            if (isDeclined()) {
+              return false;
+            }
+            throw error;
+          });
+    if (
+      granted !== "switched" &&
+      (await question.settle(authorized)) === "released"
+    ) {
+      return granted && !isDeclined();
+    }
   }
 };

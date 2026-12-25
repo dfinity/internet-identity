@@ -1,17 +1,30 @@
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
+  handleIcrc3OneClickOpenIdAttributes,
   isKnownAttributeKey,
   resolveAttributeGroups,
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
-import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import type {
+  ListAvailableAttributesResponse,
+  PrepareIcrc3AttributeRequest,
+} from "$lib/generated/internet_identity_types";
+import {
+  attributeConsentResolvedStore,
+  attributeConsentStore,
+} from "$lib/stores/attributeConsent.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
+import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
+import { waitForStore } from "$lib/utils/utils";
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
+import { Principal } from "@icp-sdk/core/principal";
 import type { Channel } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
-import type { Writable } from "svelte/store";
+import { get, type Writable } from "svelte/store";
 
 vi.mock("$lib/utils/ssoDiscovery", () => ({ discoverSsoConfig: vi.fn() }));
 vi.mock("$lib/stores/authentication.store", async () => {
@@ -739,5 +752,428 @@ describe("handleIcrc3ConsentAttributes", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
     expect(actor.list_available_attributes).not.toHaveBeenCalled();
     expect(channel.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { openFor: "2 minutes", openForMillis: 2 * 60_000, numCertified: 1 },
+    { openFor: "longer", openForMillis: 2 * 60_000 + 1, numCertified: 2 },
+  ])(
+    "certifies the earlier choices $numCertified times where another question is open for $openFor",
+    async ({ openForMillis, numCertified }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const actor = {
+        prepare_icrc3_attributes: vi.fn(() =>
+          Promise.resolve({
+            Ok: {
+              message: bytes(
+                `message ${actor.prepare_icrc3_attributes.mock.calls.length}`,
+              ),
+            },
+          }),
+        ),
+        get_icrc3_attributes: vi.fn(() =>
+          Promise.resolve({ Ok: { signature: bytes("signature") } }),
+        ),
+      };
+      const identity = new AnonymousIdentity();
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber: BigInt(10_000),
+        identity,
+        actor,
+      });
+      authorizationStore.setFlow({ type: "regular" });
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ii-icrc3-attributes",
+        params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+      });
+      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      const { authorized } = await waitForStore(authorizedIdentityStore);
+      await signIn.waitForAnswers(authorized);
+
+      vi.setSystemTime(Date.now() + openForMillis);
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(actor.prepare_icrc3_attributes).toHaveBeenCalledTimes(
+        numCertified,
+      );
+      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          data: btoa(`message ${numCertified}`),
+          signature: btoa("signature"),
+        },
+      });
+    },
+  );
+
+  it("leaves out what the user declines on an earlier question that is answered but not signed yet", async () => {
+    let isEmailDeclined = false;
+    const actor = {
+      prepare_icrc3_attributes: ({
+        attributes,
+        declined_attributes: [declinedKeys = []],
+      }: PrepareIcrc3AttributeRequest) => {
+        if (attributes.some(({ key }) => key === "name")) {
+          return Promise.resolve({ Err: { ConsentRequired: null } });
+        }
+        isEmailDeclined ||= declinedKeys.includes("email");
+        return Promise.resolve({
+          Ok: {
+            message: bytes(isEmailDeclined ? "without email" : "with email"),
+          },
+        });
+      },
+      get_icrc3_attributes: () =>
+        Promise.resolve({ Ok: { signature: bytes("signature") } }),
+      list_available_attributes: () => Promise.resolve({ Ok: fullyAvailable }),
+      identity_info: () =>
+        Promise.resolve({
+          Ok: {
+            email_recovery: [],
+            verified_emails: [],
+            openid_credentials: [],
+          },
+        }),
+    };
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      identity: new AnonymousIdentity(),
+      actor,
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    const signIn = receiveSignIn();
+    const channel = { origin: "https://app.example", send: vi.fn() };
+    const onError = vi.fn();
+    const handled = [["name", "email"], ["email"]].map((keys, index) =>
+      handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: index + 1,
+        method: "ii-icrc3-attributes",
+        params: { keys, nonce: btoa("n".repeat(32)) },
+      }),
+    );
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const { authorized } = await waitForStore(authorizedIdentityStore);
+    await vi.waitFor(() =>
+      expect(get(attributeConsentResolvedStore)).toBe(true),
+    );
+    attributeConsentStore.setConsent({ attributes: [], offeredAttributes: [] });
+    await signIn.waitForAnswers(authorized);
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+    await Promise.all(handled);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(channel.send).toHaveBeenCalledTimes(2);
+    expect(channel.send).toHaveBeenCalledWith({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { data: btoa("without email"), signature: btoa("signature") },
+    });
+  });
+
+  const oneClickSignIn = {
+    name: "a 1-click sign-in",
+    handleRequest: handleIcrc3OneClickOpenIdAttributes,
+    flow: { type: "1-click-openid", issuer: GOOGLE_ISSUER },
+  } as const;
+  const consentScreen = {
+    name: "the consent screen",
+    handleRequest: handleIcrc3ConsentAttributes,
+    flow: { type: "regular" },
+  } as const;
+  const signedCase = {
+    outcome: "is signed",
+    response: { Ok: { message: bytes("earlier") } },
+  };
+  const failedCase = {
+    outcome: "fails to be signed",
+    response: { Err: { AuthorizationError: Principal.anonymous() } },
+  };
+  it.each([
+    { ...oneClickSignIn, ...signedCase },
+    { ...oneClickSignIn, ...failedCase },
+    { ...consentScreen, ...signedCase },
+    { ...consentScreen, ...failedCase },
+  ])(
+    "asks the identity switched to at once where what $name shares $outcome after the switch",
+    async ({ handleRequest, flow, response }) => {
+      const signInAs = async (
+        identityNumber: bigint,
+        prepare: () => Promise<unknown>,
+        shouldShareAsBefore: boolean,
+      ) => {
+        const actor = {
+          prepare_icrc3_attributes: vi.fn(prepare),
+          get_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { signature: bytes("signature") } }),
+          list_available_attributes: () =>
+            Promise.resolve({ Ok: fullyAvailable }),
+          identity_info: () =>
+            Promise.resolve({
+              Ok: {
+                email_recovery: [],
+                verified_emails: [],
+                openid_credentials: [],
+              },
+            }),
+        };
+        (authenticationStore as unknown as Writable<unknown>).set({
+          identityNumber,
+          identity: new AnonymousIdentity(),
+          actor,
+        });
+        authorizationStore.authorize(
+          Promise.resolve(undefined),
+          "full-access",
+          undefined,
+          shouldShareAsBefore,
+        );
+        const { authorized } = await waitForStore(authorizedIdentityStore);
+        return { actor, authorized };
+      };
+      let finishSigning: () => void = () => {};
+      const signingResult = new Promise<unknown>((resolve) => {
+        finishSigning = () => resolve(response);
+      });
+      const earlierSignIn = await signInAs(
+        BigInt(10_000),
+        () => signingResult,
+        false,
+      );
+      authorizationStore.setFlow(flow);
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = handleRequest(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ii-icrc3-attributes",
+        params: {
+          keys: [`openid:${GOOGLE_ISSUER}:email`],
+          nonce: btoa("n".repeat(32)),
+        },
+      });
+
+      void signIn.waitForSettledAnswers(earlierSignIn.authorized);
+      await vi.waitFor(() => {
+        attributeConsentStore.setConsent({
+          attributes: [],
+          offeredAttributes: [],
+        });
+        expect(earlierSignIn.actor.prepare_icrc3_attributes).toHaveBeenCalled();
+      });
+      const latestSignIn = await signInAs(
+        BigInt(10_001),
+        () => Promise.resolve({ Ok: { message: bytes("latest") } }),
+        true,
+      );
+      await signIn.waitForSettledAnswers(latestSignIn.authorized);
+      expect(channel.send).not.toHaveBeenCalled();
+      finishSigning();
+      signIn.markSent();
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { data: btoa("latest"), signature: btoa("signature") },
+      });
+    },
+  );
+
+  describe("where the user switches identity", () => {
+    /** Signs in as `identityNumber`, whose earlier choices answer with its number. */
+    const signInAs = (identityNumber: bigint) => {
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber,
+        identity: new AnonymousIdentity(),
+        actor: {
+          prepare_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { message: bytes(`${identityNumber}`) } }),
+          get_icrc3_attributes: () =>
+            Promise.resolve({ Ok: { signature: bytes("signature") } }),
+          list_available_attributes: () =>
+            Promise.resolve({ Ok: fullyAvailable }),
+          identity_info: () =>
+            Promise.resolve({
+              Ok: {
+                email_recovery: [],
+                verified_emails: [],
+                openid_credentials: [],
+              },
+            }),
+        },
+      });
+    };
+    const authorizeIdentity = (shouldShareAsBefore: boolean) =>
+      authorizationStore.authorize(
+        Promise.resolve(undefined),
+        "full-access",
+        undefined,
+        shouldShareAsBefore,
+      );
+    const requestEmail = (
+      channel: { origin: string; send: () => Promise<void> },
+      onError: () => void,
+      id: number,
+    ) =>
+      handleIcrc3ConsentAttributes(
+        channel as unknown as Channel,
+        onError,
+      )({
+        jsonrpc: "2.0",
+        id,
+        method: "ii-icrc3-attributes",
+        params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+      });
+    const resultOf = (identityNumber: number) => ({
+      data: btoa(`${identityNumber}`),
+      signature: btoa("signature"),
+    });
+
+    it.each([oneClickSignIn, consentScreen])(
+      "drops an origin check that fails for the earlier identity in $name",
+      async ({ handleRequest, flow }) => {
+        let failOriginCheck = () => {};
+        vi.mocked(validateDerivationOrigin)
+          .mockClear()
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              failOriginCheck = () =>
+                resolve({ result: "invalid", message: "unreachable" });
+            }),
+          );
+        signInAs(BigInt(10_000));
+        authorizeIdentity(true);
+        authorizationStore.setFlow(flow);
+        const channel = { origin: "https://app.example", send: vi.fn() };
+        const onError = vi.fn();
+        const handledRequest = handleRequest(
+          channel as unknown as Channel,
+          onError,
+        )({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "ii-icrc3-attributes",
+          params: {
+            keys: [`openid:${GOOGLE_ISSUER}:email`],
+            nonce: btoa("n".repeat(32)),
+          },
+        });
+        await vi.waitFor(() =>
+          expect(validateDerivationOrigin).toHaveBeenCalled(),
+        );
+
+        signInAs(BigInt(10_001));
+        authorizeIdentity(true);
+        failOriginCheck();
+        await handledRequest;
+
+        expect(onError).not.toHaveBeenCalled();
+        expect(channel.send).toHaveBeenCalledExactlyOnceWith({
+          jsonrpc: "2.0",
+          id: 1,
+          result: resultOf(10_001),
+        });
+      },
+    );
+
+    it("shows a second question as loading until the new identity is authorized", async () => {
+      authorizationStore.setFlow({ type: "regular" });
+      signInAs(BigInt(10_000));
+      authorizeIdentity(false);
+      const signIn = receiveSignIn();
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handledRequests = [1, 2].map((id) =>
+        requestEmail(channel, onError, id),
+      );
+      const waitForQuestion = () =>
+        vi.waitFor(() => expect(get(attributeConsentResolvedStore)).toBe(true));
+      await waitForQuestion();
+      const firstContext = get(attributeConsentStore);
+      attributeConsentStore.setConsent({
+        attributes: [],
+        offeredAttributes: [],
+      });
+      await vi.waitFor(() =>
+        expect(get(attributeConsentStore)).not.toBe(firstContext),
+      );
+      await waitForQuestion();
+
+      signInAs(BigInt(10_001));
+      await new Promise((resolve) => setTimeout(resolve));
+      const isResolvedBeforeAuthorizing = get(attributeConsentResolvedStore);
+      const contextBeforeAuthorizing = get(attributeConsentStore);
+
+      authorizeIdentity(true);
+      const { authorized } = await waitForStore(authorizedIdentityStore);
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
+      await Promise.all(handledRequests);
+
+      expect(isResolvedBeforeAuthorizing).toBe(false);
+      expect(contextBeforeAuthorizing).toBeDefined();
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send.mock.calls.map(([response]) => response)).toEqual([
+        { jsonrpc: "2.0", id: 1, result: resultOf(10_001) },
+        { jsonrpc: "2.0", id: 2, result: resultOf(10_001) },
+      ]);
+    });
+  });
+
+  it("reports an answer that can't be sent", async () => {
+    (authenticationStore as unknown as Writable<unknown>).set({
+      identityNumber: BigInt(10_000),
+      identity: new AnonymousIdentity(),
+      actor: {
+        prepare_icrc3_attributes: () =>
+          Promise.resolve({ Ok: { message: bytes("message") } }),
+        get_icrc3_attributes: () =>
+          Promise.resolve({ Ok: { signature: bytes("signature") } }),
+      },
+    });
+    authorizationStore.setFlow({ type: "regular" });
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    const channel = {
+      origin: "https://app.example",
+      send: vi.fn(() => Promise.reject(new Error("closed"))),
+    };
+    const onError = vi.fn();
+
+    await handleIcrc3ConsentAttributes(
+      channel as unknown as Channel,
+      onError,
+    )({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ii-icrc3-attributes",
+      params: { keys: ["email"], nonce: btoa("n".repeat(32)) },
+    });
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith("attributes-failed");
   });
 });

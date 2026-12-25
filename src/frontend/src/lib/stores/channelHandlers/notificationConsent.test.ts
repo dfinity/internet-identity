@@ -3,6 +3,7 @@ import { METHOD_NOT_FOUND_ERROR_CODE } from "$lib/utils/transport/utils";
 import { get, type Writable } from "svelte/store";
 
 const ORIGIN = "https://app.example.com";
+const OTHER_ORIGIN = "https://other.example.com";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -129,11 +130,22 @@ const run = async ({
   if (settle) {
     void (async () => {
       await waitForStore(notificationConsentStore);
-      notificationConsentStore.settle(get(notificationConsentStore));
+      notificationConsentStore.settle(get(notificationConsentStore), false);
     })();
   }
   await running;
   return { sent, errors };
+};
+
+/** Answers the question about `origin` once it is asked. */
+const answerFor = async (
+  origin: string,
+  isDeclined: boolean,
+): Promise<void> => {
+  const context = await waitForStore(notificationConsentStore, (context) =>
+    context?.effectiveOrigin === origin ? context : undefined,
+  );
+  notificationConsentStore.settle(context, isDeclined);
 };
 
 beforeEach(async () => {
@@ -226,7 +238,7 @@ describe("handleNotificationConsentRequest", () => {
       context?.identityNumber === BigInt(20_000) ? context : undefined,
     );
     expect(reopened.identityNumber).toBe(BigInt(20_000));
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await running;
 
     // Read for the identity the user ended on, not the one the screen opened for.
@@ -285,7 +297,7 @@ describe("handleNotificationConsentRequest", () => {
 
   /** Allowing needs the browser that a session sign-in registers as it mints, so the
    *  screen waits for that, and the answer for the sign-in itself. */
-  it("asks once the sign-in it holds has minted, and answers once that goes out", async () => {
+  it("asks once the sign-in it holds has minted, and reads the answer before that goes out", async () => {
     const authorized = await waitForStore(authorizedStore);
     const consent = run({ settle: false });
     const signIn = receiveSignIn();
@@ -294,14 +306,55 @@ describe("handleNotificationConsentRequest", () => {
 
     signIn.letNotificationsAsk(authorized, undefined);
     const context = await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(context);
+    notificationConsentStore.settle(context, false);
     await signIn.waitForAnswers(authorized);
     expect(readGranted).not.toHaveBeenCalled();
 
-    signIn.commit();
-    signIn.close(true);
+    await signIn.waitForSettledAnswers(authorized);
+    expect(readGranted).toHaveBeenCalledTimes(1);
+
+    signIn.markSent();
     const { sent } = await consent;
     expect(sent[0].result).toEqual({ granted: true });
+  });
+
+  it("answers that the user declined where that can't be read back, and lets the sign-in go out", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, undefined);
+    const context = await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(context, true);
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("asks the identity switched to at once where the earlier one's answer then can't be read", async () => {
+    let failRead = () => {};
+    vi.mocked(readGranted).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failRead = () => reject(new Error("unreachable"));
+      }),
+    );
+    const consent = run();
+    await vi.waitFor(() => expect(readGranted).toHaveBeenCalledTimes(1));
+
+    await signInAs(BigInt(20_000), {});
+    const context = await waitForStore(notificationConsentStore);
+    failRead();
+    expect(context.identityNumber).toBe(BigInt(20_000));
+    notificationConsentStore.settle(context, false);
+
+    const { sent, errors } = await consent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
   });
 
   it("closes an open screen for a sign-in that arrives after it", async () => {
@@ -317,10 +370,10 @@ describe("handleNotificationConsentRequest", () => {
     signIn.letNotificationsAsk(authorized, undefined);
     notificationConsentStore.settle(
       await waitForStore(notificationConsentStore),
+      false,
     );
     await signIn.waitForAnswers(authorized);
-    signIn.commit();
-    signIn.close(true);
+    signIn.markSent();
     const { sent } = await consent;
     expect(sent).toHaveLength(1);
     expect(sent[0].result).toEqual({ granted: true });
@@ -335,15 +388,276 @@ describe("handleNotificationConsentRequest", () => {
       numOpened += context === undefined ? 0 : 1;
     });
 
-    signIn.letNotificationsAsk(authorized, ORIGIN);
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: false,
+    });
     await signIn.waitForAnswers(authorized);
-    signIn.commit();
-    signIn.close(true);
+    signIn.markSent();
     const { sent } = await consent;
     unsubscribe();
 
     expect(numOpened).toBe(0);
     expect(sent[0].result).toEqual({ granted: true });
+  });
+
+  it("answers that the user declined on the notification check where that can't be read back", async () => {
+    vi.mocked(readGranted).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check where the app may notify them already", async () => {
+    vi.mocked(resolveOptIn).mockResolvedValue({
+      screen: "skip",
+      granted: true,
+      state: { source: "app", subscribed: true, enabled: true },
+    });
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check where what to ask can't be read", async () => {
+    vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(resolveOptIn).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check where only the later read finds the app allowed", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await consent;
+    expect(readGranted).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check of a second sign-in after allowing under the first", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const consent = run();
+    const firstSignIn = receiveSignIn();
+    const secondSignIn = receiveSignIn();
+
+    firstSignIn.letNotificationsAsk(authorized, undefined);
+    await firstSignIn.waitForSettledAnswers(authorized);
+    firstSignIn.markSent();
+    secondSignIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    await secondSignIn.waitForSettledAnswers(authorized);
+    secondSignIn.markSent();
+
+    const { sent, errors } = await consent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers a second question that has nothing to ask with what the user declined on the first", async () => {
+    const firstConsent = run({ settle: false });
+    notificationConsentStore.settle(
+      await waitForStore(notificationConsentStore),
+      true,
+    );
+    const { sent: firstSent } = await firstConsent;
+    expect(firstSent.map(({ result }) => result)).toEqual([{ granted: false }]);
+
+    vi.mocked(resolveOptIn).mockResolvedValue({
+      screen: "skip",
+      granted: true,
+      state: { source: "app", subscribed: true, enabled: true },
+    });
+    const { sent, errors } = await run({ settle: false });
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the user declined on the notification check of a sign-in that arrives while the answer is read", async () => {
+    let finishReading: (granted: boolean) => void = () => {};
+    vi.mocked(readGranted).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishReading = resolve;
+      }),
+    );
+    const authorized = await waitForStore(authorizedStore);
+    const consent = run();
+    await vi.waitFor(() => expect(readGranted).toHaveBeenCalledTimes(1));
+
+    const signIn = receiveSignIn();
+    finishReading(true);
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent, errors } = await consent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers a question asked after the sign-in with what the user declined on its notification check", async () => {
+    vi.mocked(resolveOptIn).mockResolvedValue({
+      screen: "skip",
+      granted: true,
+      state: { source: "installed-app" },
+    });
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    signIn.markSent();
+
+    const { sent, errors } = await run({ settle: false });
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers that the app is allowed where the user allows it after declining before", async () => {
+    const firstConsent = run({ settle: false });
+    notificationConsentStore.settle(
+      await waitForStore(notificationConsentStore),
+      true,
+    );
+    const { sent: firstSent } = await firstConsent;
+    expect(firstSent.map(({ result }) => result)).toEqual([{ granted: false }]);
+
+    const { sent, errors } = await run();
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
+  });
+
+  it("answers that the user declined for one app where they allow another one afterwards", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const declinedConsent = run({ settle: false });
+    const allowedConsent = run({ settle: false, origin: OTHER_ORIGIN });
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, undefined);
+
+    await answerFor(ORIGIN, true);
+    await answerFor(OTHER_ORIGIN, false);
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent: declinedSent } = await declinedConsent;
+    const { sent: allowedSent } = await allowedConsent;
+    expect(declinedSent.map(({ result }) => result)).toEqual([
+      { granted: false },
+    ]);
+    expect(allowedSent.map(({ result }) => result)).toEqual([
+      { granted: true },
+    ]);
+  });
+
+  it("sends the sign-in where the answer for the app the user declined can't be read after they allow another one", async () => {
+    vi.mocked(readGranted).mockImplementation(({ origin }) =>
+      origin === ORIGIN
+        ? Promise.reject(new Error("unreachable"))
+        : Promise.resolve(true),
+    );
+    const authorized = await waitForStore(authorizedStore);
+    const declinedConsent = run({ settle: false });
+    const allowedConsent = run({ settle: false, origin: OTHER_ORIGIN });
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, undefined);
+
+    await answerFor(ORIGIN, true);
+    await answerFor(OTHER_ORIGIN, false);
+    void signIn.waitForSettledAnswers(authorized).then(signIn.markSent);
+
+    const { sent, errors } = await declinedConsent;
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+    const { sent: allowedSent } = await allowedConsent;
+    expect(allowedSent.map(({ result }) => result)).toEqual([
+      { granted: true },
+    ]);
+  });
+
+  it("does not ask after the sign-in what the user declined on its notification check", async () => {
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    signIn.markSent();
+    let numOpened = 0;
+    const unsubscribe = notificationConsentStore.subscribe((context) => {
+      numOpened += context === undefined ? 0 : 1;
+    });
+
+    const { sent, errors } = await run({ settle: false });
+    unsubscribe();
+
+    expect(numOpened).toBe(0);
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
+  it("answers a question asked after the sign-in with what the user declined on its notification check where what to ask can't be read", async () => {
+    vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: true,
+    });
+    signIn.markSent();
+
+    const { sent, errors } = await run({ settle: false });
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
   });
 
   /** The screen existed only to work out there was nothing to ask. Resolving that
@@ -421,7 +735,7 @@ describe("handleNotificationConsentRequest", () => {
     await waitForStore(notificationConsentStore);
     expect(get(pendingScreenStore)).toBe(true);
 
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await running;
 
     expect(get(pendingScreenStore)).toBe(false);
@@ -450,7 +764,7 @@ describe("handleNotificationConsentRequest", () => {
     } as unknown as JsonRequest);
 
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await vi.waitFor(() => expect(readGranted).toHaveBeenCalled());
 
     expect(get(pendingScreenStore)).toBe(false);
@@ -508,12 +822,12 @@ describe("handleNotificationConsentRequest", () => {
     // The first has its turn. It reused its own probe, taken a moment earlier.
     await waitForStore(notificationConsentStore);
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await first;
 
     // The second's turn, with its probe now predating a ceremony.
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await second;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
@@ -540,13 +854,13 @@ describe("handleNotificationConsentRequest", () => {
     const secondRequest = requestConsent(2);
 
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await firstRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(2);
 
     finishValidation();
     await waitForStore(notificationConsentStore);
-    notificationConsentStore.settle(get(notificationConsentStore));
+    notificationConsentStore.settle(get(notificationConsentStore), false);
     await secondRequest;
     expect(readBrowserPushState).toHaveBeenCalledTimes(3);
   });
