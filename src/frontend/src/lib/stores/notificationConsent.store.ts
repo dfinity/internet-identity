@@ -38,10 +38,11 @@ const contextInternal = writable<NotificationConsentContext | undefined>();
 const settledInternal = writable<true | undefined>();
 
 export const notificationConsentStore = {
-  /** Clears any previous outcome first, so a stale settle from an earlier
-   *  request cannot resolve this one before the user has seen anything. */
+  /** Clears the previous request first, so a stale settle from it cannot resolve this
+   *  one before the user has seen anything, and its answered question never reads as
+   *  open again. */
   setContext: (context: NotificationConsentContext): void => {
-    settledInternal.set(undefined);
+    notificationConsentStore.clear();
     contextInternal.set(context);
   },
   /** The screen opened for `context` is done — granted or not. What was actually

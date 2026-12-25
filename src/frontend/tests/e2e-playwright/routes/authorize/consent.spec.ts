@@ -487,6 +487,26 @@ test.describe("Authorize — explicit consent UI", () => {
       },
     );
 
+    // The consent screen shows only after the user has pressed the final
+    // "Continue", which authorizes the app.
+    test.beforeEach(
+      async ({
+        attributeConsentView,
+        authorizePage,
+        identities,
+        signInWithIdentity,
+      }) => {
+        await signInWithIdentity(
+          authorizePage.page,
+          identities[0].identityNumber,
+        );
+        await authorizePage.page
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+        await attributeConsentView(authorizePage.page).waitForVisible();
+      },
+    );
+
     test.afterEach(({ authorizedPrincipal, authorizedIcrc3Attributes }) => {
       expect(authorizedPrincipal?.isAnonymous()).toBe(false);
       expect(authorizedIcrc3Attributes).toBeDefined();
@@ -499,24 +519,19 @@ test.describe("Authorize — explicit consent UI", () => {
     test("should label rows with the issuer name", async ({
       attributeConsentView,
       authorizePage,
-      identities,
-      signInWithIdentity,
     }) => {
       const consent = attributeConsentView(authorizePage.page);
-      // Sign the passkey identity into the dapp's authorize popup, then
-      // hit the final "Continue" that triggers authorization — the consent
-      // handler only wakes up once the user has authorized.
-      await signInWithIdentity(
-        authorizePage.page,
-        identities[0].identityNumber,
-      );
-      await authorizePage.page
-        .getByRole("button", { name: "Continue", exact: true })
-        .click();
-      await consent.waitForVisible();
       await expect(consent.row(`${providerName} email:`)).toBeVisible();
       await expect(consent.row(`${providerName} name:`)).toBeVisible();
       await consent.continue();
+    });
+
+    test("should go from consent straight to the redirect without showing the account picker again", async ({
+      attributeConsentView,
+      authorizePage,
+    }) => {
+      const consent = attributeConsentView(authorizePage.page);
+      await consent.continueToRedirect();
     });
   });
 

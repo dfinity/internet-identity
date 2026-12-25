@@ -69,6 +69,8 @@ export interface TestAppOptions {
    * Always stated, so the app's own default never decides what a test exercises.
    */
   protocol?: "session" | "legacy";
+  /** `"redirect"` signs in within the app's own tab. Defaults to `"window"`. */
+  transport?: "window" | "redirect";
   derivationOrigin?: string;
   /** Announces the session across the siblings of this domain. */
   cookieDomain?: string;
@@ -145,6 +147,9 @@ export class TestApp {
       await this.page
         .getByRole("textbox", { name: "II canister id:" })
         .fill(II_CANISTER_ID);
+    }
+    if (options.transport !== undefined) {
+      await this.page.locator("#transport").selectOption(options.transport);
     }
     if (options.derivationOrigin !== undefined) {
       await this.page
@@ -340,6 +345,11 @@ export class TestApp {
     await authenticate(authPage);
     await authPage.waitForEvent("close", { timeout: 15_000 });
     await this.waitUntilSignedIn();
+  }
+
+  /** Starts a sign-in over the redirect transport, which goes on in this tab. */
+  async startSignInByRedirect(): Promise<void> {
+    await this.page.getByRole("button", { name: "Sign In" }).click();
   }
 
   /**

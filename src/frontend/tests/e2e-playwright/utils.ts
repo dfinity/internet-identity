@@ -1046,3 +1046,24 @@ export const readClipboard = async (page: Page): Promise<string> => {
     return text;
   }, textarea);
 };
+
+/**
+ * The dedicated upgrade panel on /authorize is gated by the GUIDED_UPGRADE feature flag,
+ * which only auto-enables when the page loads on a non-primary origin (legacy domain).
+ * Persisting the override in localStorage beats the domain-based default and gives every
+ * popup opened in this context a visible "Upgrade" entry.
+ */
+export const showUpgradePanel = async (
+  context: BrowserContext,
+): Promise<void> => {
+  await context.addInitScript(() => {
+    try {
+      window.localStorage.setItem(
+        "ii-localstorage-feature-flags__GUIDED_UPGRADE",
+        JSON.stringify(true),
+      );
+    } catch {
+      // localStorage may be locked in some test contexts.
+    }
+  });
+};

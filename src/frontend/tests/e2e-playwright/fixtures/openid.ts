@@ -21,6 +21,8 @@ export const test = base.extend<{
   openIdConfig: OpenIdConfig;
   openIdUsers: OpenIdUser[];
   signInWithOpenId: (page: Page, userId: string) => Promise<void>;
+  /** Cancels at the provider's sign-in page, which sends the user back without a token. */
+  cancelOpenIdSignIn: (page: Page) => Promise<void>;
   /**
    * Runs `press`, which opens the provider's pop-up, signs in there as
    * `userId`, and waits for the pop-up to close.
@@ -83,6 +85,15 @@ export const test = base.extend<{
         }),
       ).toBeVisible();
       await page.getByRole("button", { name: "Continue" }).click();
+    });
+  },
+  // eslint-disable-next-line no-empty-pattern
+  cancelOpenIdSignIn: async ({}, use) => {
+    await use(async (page) => {
+      await expect(
+        page.getByRole("heading", { name: "Sign-in" }),
+      ).toBeVisible();
+      await page.getByRole("link", { name: "Cancel" }).click();
     });
   },
   signInWithOpenIdPopup: async ({ signInWithOpenId }, use) => {

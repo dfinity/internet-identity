@@ -2,6 +2,8 @@ import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { IDL } from "@icp-sdk/core/candid";
 import { test } from "../../fixtures";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
+import { skipEmailButton } from "../../fixtures/authorizeScreens";
+import { attributesRequest, signInRequest } from "../../fixtures/scriptedApp";
 import {
   SSO_DISCOVERY_DOMAIN,
   SSO_GATING_DISCOVERY_DOMAIN,
@@ -17,8 +19,10 @@ import {
   II_URL,
   setTestAppProtocol,
   setTestAppProvider,
+  showUpgradePanel,
   TEST_APP_URL,
 } from "../../utils";
+import { continueAs } from "./app-sessions/helpers";
 
 // Attribute scope keys for SSO-sourced credentials are
 // `sso:<domain>:<name>`, distinct from the `openid:<issuer>:<name>` form
@@ -1106,6 +1110,74 @@ test.describe("Authorize with gated non-sub (Entra) SSO", () => {
     await configureSsoGating(gatingConfig);
     await setFreshOid(request, openIdUsers[0].id);
     await bridgeOnFirstLogin(page, signInWithOpenId, openIdUsers[0].id);
+  });
+
+  test("canceling the normal sign-in continues on the regular screens", async ({
+    request,
+    configureSsoGating,
+    signInWithOpenId,
+    openIdUsers,
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    await configureSsoGating(gatingConfig);
+    await setFreshOid(request, openIdUsers[0].id);
+    const authPage = await scriptedApp.open(
+      [signInRequest(), attributesRequest(["email"])],
+      {
+        query: { sso: SSO_ENTRA_DISCOVERY_DOMAIN },
+        signInAtProvider: (page) => signInWithOpenId(page, openIdUsers[0].id),
+      },
+    );
+    await authPage.getByRole("button", { name: "Cancel" }).click();
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "SSO connecting",
+      "redirect",
+      "first SSO sign-in",
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
+  test("offers the identity upgrade only after canceling the normal sign-in", async ({
+    context,
+    request,
+    configureSsoGating,
+    signInWithOpenId,
+    openIdUsers,
+    scriptedApp,
+  }) => {
+    await configureSsoGating(gatingConfig);
+    await setFreshOid(request, openIdUsers[0].id);
+    await showUpgradePanel(context);
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { sso: SSO_ENTRA_DISCOVERY_DOMAIN },
+      signInAtProvider: (page) => signInWithOpenId(page, openIdUsers[0].id),
+    });
+    await expect(
+      authPage.getByRole("heading", {
+        name: `First sign-in with ${SSO_ENTRA_NAME}`,
+      }),
+    ).toBeVisible({ timeout: 15_000 });
+    const upgradeButton = authPage.getByRole("button", {
+      name: "Upgrade your identity",
+    });
+    await expect(upgradeButton).toBeHidden();
+
+    await authPage.getByRole("button", { name: "Cancel" }).click();
+    await expect(upgradeButton).toBeVisible();
   });
 
   test("once bridged, a later gated 1-click resolves in one shot", async ({

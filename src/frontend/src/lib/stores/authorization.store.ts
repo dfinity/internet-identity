@@ -1,4 +1,6 @@
-import { derived, type Readable, writable } from "svelte/store";
+import type { Identity } from "@icp-sdk/core/agent";
+import { derived, get, type Readable, writable } from "svelte/store";
+import { authenticationStore } from "$lib/stores/authentication.store";
 import type { AccessLevel } from "$lib/utils/accessLevel";
 
 export type AuthorizationFlow =
@@ -17,6 +19,13 @@ export type AuthorizationContext = {
 };
 
 export type Authorized = {
+  /** The `identity` that was signed in when the user authorized, which every sign-in has
+   *  its own of. A switch replaces the signed-in identity first and the authorization
+   *  later, so in between this is not the one in `authenticationStore`, also where the
+   *  user switched back to the same identity number. */
+  identity: Identity | undefined;
+  /** Rejects where the account could not be read, which ends every request that needs
+   *  one. */
   accountNumberPromise: Promise<bigint | undefined>;
   /** The access level the user granted: "read-only" means the session
    *  delegation will carry `permissions = "queries"`, which makes the
@@ -45,6 +54,15 @@ export const authorizationPromptStore = writable<AuthorizationPromptContext>(
   {},
 );
 
+/** Continues on the regular flow where `identity` replaces another authorized one: a
+ *  1-click flow is about the identity that signed in with its provider only. */
+const leaveOneClickFlowOnSwitch = (identity: Identity | undefined): void => {
+  const authorized = get(authorizedInternal);
+  if (authorized !== undefined && authorized.identity !== identity) {
+    authorizationStore.setFlow({ type: "regular" });
+  }
+};
+
 export const authorizationStore = {
   /** Called by the channel handler once the delegation request is parsed.
    *  Sets the effective origin and the app's requested session duration in a
@@ -69,9 +87,10 @@ export const authorizationStore = {
   setRequestOrigin: (effectiveOrigin: string): void => {
     contextInternal.update((context) => ({ ...context, effectiveOrigin }));
   },
-  /** Called by the UI as soon as the auth method is chosen — lets consumers
-   *  react to the flow type (e.g. OpenID vs passkey) without waiting for
-   *  the whole authorization to complete. */
+  /** Called by the UI as soon as it knows how the user signs in: at once on the regular
+   *  screens, and for a 1-click sign-in once that has succeeded, or as regular once it
+   *  has failed. A switch of identity continues on the regular flow by itself. Requests
+   *  that depend on the flow wait for it. */
   setFlow: (flow: AuthorizationFlow): void => {
     contextInternal.update((context) => ({ ...context, flow }));
   },
@@ -87,11 +106,35 @@ export const authorizationStore = {
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
   ): void => {
+    const identity = get(authenticationStore)?.identity;
+    leaveOneClickFlowOnSwitch(identity);
     authorizedInternal.set({
+      identity,
       accountNumberPromise,
       accessLevel,
       maxTimeToLive,
     });
+  },
+  /** Called by the UI when the account of the identity the user switched to could not be
+   *  read. Replaces the earlier identity's authorization with one whose account rejects
+   *  with `error`, so a request that waits for the new identity ends rather than waits
+   *  on. Does nothing before the user has authorized: no request waits for an account
+   *  then, and the sign-in screens let the user continue. */
+  failAuthorization: (error: unknown): void => {
+    const accountNumberPromise = Promise.reject(error);
+    // Every request that needs the account handles this itself, and there may be none.
+    accountNumberPromise.catch(() => {});
+    const identity = get(authenticationStore)?.identity;
+    leaveOneClickFlowOnSwitch(identity);
+    authorizedInternal.update((authorized) =>
+      authorized === undefined
+        ? undefined
+        : {
+            ...authorized,
+            identity,
+            accountNumberPromise,
+          },
+    );
   },
   subscribe: contextInternal.subscribe,
 };

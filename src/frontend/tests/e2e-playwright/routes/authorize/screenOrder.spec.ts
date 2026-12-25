@@ -1,0 +1,724 @@
+import { expect } from "@playwright/test";
+import { test } from "../../fixtures";
+import {
+  declineNotificationsButton,
+  skipEmailButton,
+  type AuthorizeScreenName,
+} from "../../fixtures/authorizeScreens";
+import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
+import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
+import { armPushNotifications } from "../../fixtures/notifications";
+import {
+  attributesRequest,
+  notificationsRequest,
+  signInRequest,
+  standardsRequest,
+} from "../../fixtures/scriptedApp";
+import { continueAs } from "./app-sessions/helpers";
+
+/**
+ * Which screens `/authorize` shows, and in which order, for the requests an app can send
+ * around a sign-in.
+ *
+ * The identities here have no email address, so a request for one asks the user to verify
+ * or skip, and a request for a name has nothing to ask.
+ */
+
+test.beforeEach(({ context }) => armPushNotifications(context));
+
+test.describe("requests sent together", () => {
+  test("holds each screen until the next question is ready", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const reading = await holdCanisterCalls("list_available_attributes");
+    const minting = await holdCanisterCalls("prepare_account_delegation");
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+      notificationsRequest(),
+    ]);
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await authPage
+      .getByRole("switch", { name: "Show all options" })
+      .setChecked(true);
+    await expect(
+      authPage.getByRole("button", { name: "Add another account" }),
+    ).toBeEnabled();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+
+    await reading.waitForCall();
+    await authorizeScreens.expectHeld(authPage);
+    reading.release();
+
+    await skipEmailButton(authPage).click();
+    await minting.waitForCall();
+    await authorizeScreens.expectHeld(authPage);
+    await expect(skipEmailButton(authPage)).toBeVisible();
+    minting.release();
+
+    await declineNotificationsButton(authPage).click();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "notifications",
+      "redirect",
+    ]);
+  });
+
+  test("goes from the account picker to the redirect when no request has anything to ask", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["name"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+    ]);
+  });
+
+  const orders = [
+    ["sign-in", "notifications", "attributes"],
+    ["attributes", "sign-in", "notifications"],
+    ["attributes", "notifications", "sign-in"],
+    ["notifications", "sign-in", "attributes"],
+    ["notifications", "attributes", "sign-in"],
+  ] as const;
+  for (const order of orders) {
+    test(`shows the same screens for ${order.join(", then ")}`, async ({
+      identities,
+      signInWithIdentity,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const requests = {
+        "sign-in": signInRequest(),
+        attributes: attributesRequest(["email"]),
+        notifications: notificationsRequest(),
+      };
+      const authPage = await scriptedApp.open(
+        order.map((name) => requests[name]),
+      );
+      await continueAs(
+        identities[0].identityNumber,
+        signInWithIdentity,
+      )(authPage);
+      await skipEmailButton(authPage).click();
+      await declineNotificationsButton(authPage).click();
+
+      expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+      expect((await scriptedApp.response("attributes")).result).toBeDefined();
+      expect((await scriptedApp.response("notifications")).result).toEqual({
+        granted: false,
+      });
+      await authorizeScreens.expectShown(authPage, [
+        "sign-in methods",
+        "account picker",
+        "email prompt",
+        "notifications",
+        "redirect",
+      ]);
+    });
+  }
+});
+
+test.describe("requests sent later", () => {
+  test("asks from the redirect and returns to it", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open([signInRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await scriptedApp.response("sign-in");
+
+    await scriptedApp.send([attributesRequest(["email"])]);
+    await skipEmailButton(authPage).click();
+    await scriptedApp.response("attributes");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "email prompt",
+      "redirect",
+    ]);
+
+    await scriptedApp.send([notificationsRequest()]);
+    await declineNotificationsButton(authPage).click();
+    await scriptedApp.response("notifications");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "email prompt",
+      "redirect",
+      "notifications",
+      "redirect",
+    ]);
+  });
+
+  test("offers no way back to the app while a request may still ask something", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([signInRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    const returnToApp = authPage.getByRole("button", { name: "Return to app" });
+    await expect(returnToApp).toBeVisible({ timeout: 20_000 });
+
+    const reading = await holdCanisterCalls("list_available_attributes");
+    await scriptedApp.send([attributesRequest(["email"])]);
+    await reading.waitForCall();
+    await expect(returnToApp).toBeHidden();
+    reading.release();
+    await skipEmailButton(authPage).click();
+
+    await scriptedApp.response("attributes");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
+  test("leaves the notifications question up when attributes are asked for meanwhile", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+
+    const reading = await holdCanisterCalls("list_available_attributes");
+    await scriptedApp.send([attributesRequest(["email"])]);
+    await reading.waitForCall();
+    await declineNotificationsButton(authPage).click();
+    await authorizeScreens.expectHeld(authPage);
+    reading.release();
+    await skipEmailButton(authPage).click();
+
+    await scriptedApp.response("notifications");
+    await scriptedApp.response("attributes");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "notifications",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
+  test("holds the notifications question while a sign-in that came later goes first", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([notificationsRequest()]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+
+    const minting = await holdCanisterCalls("prepare_account_delegation");
+    await authPage.getByRole("button", { name: "Switch identity" }).click();
+    const addIdentity = authPage.getByRole("button", {
+      name: "Add identity",
+    });
+    await expect(addIdentity).toBeVisible();
+    await scriptedApp.send([signInRequest()]);
+    await minting.waitForCall();
+    await authorizeScreens.expectHeld(authPage);
+    await expect(addIdentity).toBeHidden();
+    minting.release();
+    await scriptedApp.response("sign-in");
+    await declineNotificationsButton(authPage).click();
+
+    await scriptedApp.response("notifications");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
+});
+
+test.describe("1-click sign-ins", () => {
+  test.use({
+    openIdConfig: {
+      createUsers: [
+        {
+          port: DEFAULT_OPENID_PORT,
+          claims: { name: "John Doe", email: "john.doe@example.com" },
+        },
+        {
+          port: SSO_OPENID_PORT,
+          claims: { name: "Jane Doe", email: "jane.doe@example.com" },
+        },
+      ],
+    },
+  });
+
+  const flows: {
+    name: string;
+    query: (issuer: string) => Record<string, string>;
+    userIndex: number;
+    /** What shows on the way to the provider. */
+    connectingScreens: AuthorizeScreenName[];
+    /** The email address of the provider signed in with, shared without asking. */
+    ownEmailKey: (issuer: string) => string;
+  }[] = [
+    {
+      name: "OpenID",
+      query: (issuer) => ({ openid: issuer }),
+      userIndex: 0,
+      connectingScreens: [],
+      ownEmailKey: (issuer) => `openid:${issuer}:email`,
+    },
+    {
+      name: "SSO",
+      query: () => ({ sso: SSO_DISCOVERY_DOMAIN }),
+      userIndex: 1,
+      connectingScreens: ["SSO connecting"],
+      ownEmailKey: () => `sso:${SSO_DISCOVERY_DOMAIN}:email`,
+    },
+  ];
+  for (const {
+    name,
+    query,
+    userIndex,
+    connectingScreens,
+    ownEmailKey,
+  } of flows) {
+    test(`holds each question of a 1-click ${name} sign-in until the next is ready`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      scriptedApp,
+      authorizeScreens,
+      holdCanisterCalls,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const minting = await holdCanisterCalls("prepare_account_delegation");
+      const authPage = await scriptedApp.open(
+        [signInRequest(), attributesRequest(["email"]), notificationsRequest()],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+
+      await authPage
+        .getByRole("button", { name: "Continue", exact: true })
+        .click();
+      await minting.waitForCall();
+      await authorizeScreens.expectHeld(authPage);
+      minting.release();
+      await declineNotificationsButton(authPage).click();
+
+      await scriptedApp.response("sign-in");
+      await scriptedApp.response("notifications");
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+        "attributes",
+        "notifications",
+        "redirect",
+      ]);
+    });
+
+    test(`does not hold a 1-click ${name} question for details shared by themselves`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      scriptedApp,
+      authorizeScreens,
+      holdCanisterCalls,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [
+          signInRequest(),
+          attributesRequest(["email"], "asked"),
+          attributesRequest([ownEmailKey(user.issuer.url)], "shared"),
+        ],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      const continueButton = authPage.getByRole("button", {
+        name: "Continue",
+        exact: true,
+      });
+      await expect(continueButton).toBeEnabled();
+      await scriptedApp.response("shared");
+
+      const sharing = await holdCanisterCalls("prepare_icrc3_attributes");
+      await continueButton.click();
+      await sharing.waitForCall();
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+        "attributes",
+        "redirect",
+      ]);
+      sharing.release();
+
+      expect((await scriptedApp.response("asked")).result).toBeDefined();
+    });
+
+    test(`asks for details after a canceled 1-click ${name} sign-in`, async ({
+      openIdUsers,
+      cancelOpenIdSignIn,
+      identities,
+      signInWithIdentity,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const authPage = await scriptedApp.open(
+        [signInRequest(), attributesRequest(["email"])],
+        {
+          query: query(openIdUsers[userIndex].issuer.url),
+          signInAtProvider: cancelOpenIdSignIn,
+        },
+      );
+      await continueAs(
+        identities[0].identityNumber,
+        signInWithIdentity,
+      )(authPage);
+      await skipEmailButton(authPage).click();
+
+      expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+      expect((await scriptedApp.response("attributes")).result).toBeDefined();
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+        "sign-in methods",
+        "account picker",
+        "email prompt",
+        "redirect",
+      ]);
+    });
+  }
+
+  test("offers other identities after a canceled 1-click sign-in", async ({
+    openIdUsers,
+    cancelOpenIdSignIn,
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+  }) => {
+    const authPage = await scriptedApp.open([signInRequest()], {
+      query: { openid: openIdUsers[0].issuer.url },
+      signInAtProvider: cancelOpenIdSignIn,
+    });
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+
+    const switchIdentity = authPage.getByRole("button", {
+      name: "Switch identity",
+    });
+    await expect(switchIdentity).toContainText(identities[0].name);
+    await switchIdentity.click();
+    await expect(
+      authPage.getByRole("button", { name: "Add identity" }),
+    ).toBeVisible();
+  });
+
+  test("continues on the regular screens after a failed 1-click sign-in", async ({
+    openIdUsers,
+    signInWithOpenId,
+    signInWithOpenIdPopup,
+    attributeConsentView,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const [user] = openIdUsers;
+    const signingIn = await holdCanisterCalls("openid_prepare_delegation");
+    const authPage = await scriptedApp.open(
+      [signInRequest(), attributesRequest([`openid:${user.issuer.url}:email`])],
+      {
+        query: { openid: user.issuer.url },
+        signInAtProvider: (page) => signInWithOpenId(page, user.id),
+      },
+    );
+    await signingIn.waitForCall();
+    signingIn.refuse();
+    const providerButton = authPage.getByRole("button", {
+      name: user.issuer.name,
+    });
+    await expect(providerButton).toBeVisible({ timeout: 15_000 });
+    signingIn.passLaterCalls();
+
+    await authPage.context().clearCookies();
+    await signInWithOpenIdPopup(
+      authPage,
+      () => providerButton.click(),
+      user.id,
+    );
+    await authPage
+      .getByRole("dialog")
+      .getByRole("button", { name: "Sign up", exact: true })
+      .click();
+    await authPage
+      .getByRole("button", { name: "Continue", exact: true })
+      .click();
+    const consent = attributeConsentView(authPage);
+    await consent.waitForVisible();
+    await consent.continue();
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "redirect",
+      "sign-in methods",
+      "account picker",
+      "attributes",
+      "redirect",
+    ]);
+  });
+});
+
+test.describe("requests that fail", () => {
+  test("shows the error instead of the held screen", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const minting = await holdCanisterCalls("prepare_account_delegation");
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await skipEmailButton(authPage).click();
+    await minting.waitForCall();
+    minting.refuse();
+
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "error",
+    ]);
+  });
+});
+
+test.describe("switching identity", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [
+        { name: "Test 1" },
+        { name: "Test 2" },
+        { name: "Test 3" },
+      ],
+    },
+  });
+
+  test("asks about attributes again without leaving the earlier identity's question up", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    const switching = await holdCanisterCalls("get_default_account");
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await switching.waitForCall();
+    await expect(authPage.getByLabel("Loading permissions")).toBeVisible();
+    await expect(skipEmailButton(authPage)).toBeHidden();
+    switching.release();
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await scriptedApp.response("sign-in");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+
+  test("asks about notifications again and takes no answer for the earlier identity", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(declineNotificationsButton(authPage)).toBeEnabled();
+
+    const reading = await holdCanisterCalls("notification_consent_granted");
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await reading.waitForCall();
+    await authorizeScreens.expectHeld(authPage);
+    reading.release();
+    await declineNotificationsButton(authPage).click();
+
+    await scriptedApp.response("notifications");
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "notifications",
+      "redirect",
+    ]);
+  });
+
+  test("shows an error when the account switched to on the attributes question can't be read", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    const accountReads = await holdCanisterCalls("get_default_account");
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await accountReads.waitForCall();
+    accountReads.refuse();
+
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "error",
+    ]);
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("attributes");
+  });
+
+  test("asks an identity switched back to only once it is authorized again", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+
+    const earlierAttributesRead = await holdCanisterCalls(
+      "list_available_attributes",
+    );
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await earlierAttributesRead.waitForCall();
+    earlierAttributesRead.passLaterCalls();
+    const accountReads = await holdCanisterCalls("get_default_account");
+    await signInWithIdentity(authPage, identities[2].identityNumber);
+    await accountReads.waitForCall();
+    await signInWithIdentity(authPage, identities[1].identityNumber);
+    await expect(
+      authPage.getByRole("button", { name: "Switch identity" }),
+    ).toContainText(identities[1].name);
+    earlierAttributesRead.release();
+    await earlierAttributesRead.waitForAnswer();
+    await scriptedApp.send([standardsRequest()]);
+    await scriptedApp.response("standards");
+    await expect(skipEmailButton(authPage)).toBeHidden();
+    accountReads.release();
+    await skipEmailButton(authPage).click();
+
+    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "attributes loading",
+      "email prompt",
+      "redirect",
+    ]);
+  });
+});

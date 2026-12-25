@@ -3,7 +3,6 @@
   import type { Snippet } from "svelte";
   import type { OpenIdConfig } from "$lib/globals";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
-  import { authorizedStore } from "$lib/stores/authorization.store";
   import { isAuthenticatedStore } from "$lib/stores/authentication.store";
   import {
     channelStore,
@@ -35,18 +34,13 @@
   import AttributeConsentView from "./views/AttributeConsentView.svelte";
   import NotifOptInView from "./views/NotifOptInView.svelte";
   import NotifProbingView from "./views/NotifProbingView.svelte";
+  import AttributeConsentLoadingView from "./views/AttributeConsentLoadingView.svelte";
   import {
     type AttributeConsent,
     attributeConsentStore,
-    attributeConsentResolvedStore,
-    attributeConsentResultStore,
   } from "$lib/stores/attributeConsent.store";
-  import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
-  import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
-  import {
-    notificationConsentSettledStore,
-    notificationConsentStore,
-  } from "$lib/stores/notificationConsent.store";
+  import { authorizeScreenStore } from "$lib/stores/authorizeScreen.store";
+  import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
 
   // --- OpenID resume imports ---
   import {
@@ -85,10 +79,6 @@
 
   // --- Local state ---
   let upgradeSuccess = $state(false);
-  // Whether a request was still working out its screen when the user authorized.
-  // Only then is there a screen of theirs worth keeping: the 1-click flows and an
-  // identity switch authorize without one, and their redirect animation stands.
-  let heldAtAuthorize = $state(false);
   // The 1-click OpenID resume load shows the redirect animation from its very
   // first frame. `resumeOpenId` runs in `onMount`, i.e. *after* that first
   // render, so starting at `false` renders the returning-user account picker
@@ -96,7 +86,8 @@
   // work, which throws "Authorization context is not available yet": the
   // dapp's authorize request cannot have arrived yet on a freshly resumed
   // channel. The early exits below (and a failure in `resumeOpenId`) set this
-  // back to `false`, which is what surfaces the regular fall-back UI.
+  // back to `false`, which surfaces the regular fall-back UI once that request
+  // has arrived.
   let openIdResumeProcessing = $state(data.flow === "openid-resume");
   // The redirect to Apple is waiting behind the native Sign in with Apple
   // sheet, which keeps this page on screen.
@@ -144,9 +135,20 @@
 
   // --- View selection ---
   const selectedIdentity = $derived($lastUsedIdentitiesStore.selected);
-  // Keeps the screen the user authorized from until the request that owes us one
-  // has it, so the flow never passes through a half-built screen to get there.
-  const holdingScreen = $derived(heldAtAuthorize && $pendingScreenStore);
+  const screen = $derived($authorizeScreenStore);
+  const isResumingOpenId = $derived(
+    data.flow === "openid-resume" &&
+      (openIdResumeProcessing ||
+        $authorizationStore?.effectiveOrigin === undefined),
+  );
+  // Upgrading signs in as the upgraded identity, so it is offered only until the user has
+  // authorized: a question asked after that is about the identity they authorized as. The
+  // first sign-in with an organization continues as the identity from there.
+  const isUpgradeOffered = $derived(
+    ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
+      screen.type === "sign-in" &&
+      ssoNormalLogin === undefined,
+  );
 
   // --- Handlers ---
   const handleAuthWizardSignIn = (identityNumber: bigint): Promise<void> => {
@@ -210,22 +212,20 @@
         return;
       }
       ssoNormalLogin = undefined;
+      fallBackToRegularFlow();
       handleError(e);
     }
   };
 
   const handleSsoNormalLoginCancel = () => {
     ssoNormalLogin = undefined;
+    fallBackToRegularFlow();
   };
   const handleAuthorize = (
     accountNumber: Promise<bigint | undefined>,
     accessLevel: AccessLevel,
     maxTimeToLive?: bigint,
   ) => {
-    // Read before authorizing, because authorizing is what would otherwise replace
-    // this screen: a request that already owed us one gets to keep it, and one that
-    // arrives after this point has nothing of the user's to keep.
-    heldAtAuthorize = get(pendingScreenStore);
     authorizationStore.authorize(accountNumber, accessLevel, maxTimeToLive);
   };
 
@@ -361,6 +361,13 @@
     initiateOpenId(syntheticConfig);
   };
 
+  /** Ends a 1-click sign-in that can't go on: the user signs in on the regular
+   *  screens, and requests that wait for the flow are answered for that one. */
+  const fallBackToRegularFlow = () => {
+    openIdResumeProcessing = false;
+    authorizationStore.setFlow({ type: "regular" });
+  };
+
   /** Process the OpenID callback and authorize. */
   const resumeOpenId = async () => {
     // The canister's POST /callback landing page stashes the payload here
@@ -382,7 +389,7 @@
     // popup sign-in from this tab.
     sessionStorage.removeItem("ii-openid-authorize-state");
     if (storedPayload === null || openIdAuthorizeState === null) {
-      openIdResumeProcessing = false;
+      fallBackToRegularFlow();
       return;
     }
     let jwt: string;
@@ -395,15 +402,14 @@
       // A state mismatch, an IdP error report or a missing token is not
       // recoverable here; fall back to the regular flow so the user can
       // start sign-in again.
-      openIdResumeProcessing = false;
+      fallBackToRegularFlow();
       return;
     }
     const { iss, aud, ...metadata } = decodeJWT(jwt);
     // The marker is set by `initiateSso` for the `?sso=<domain>` path.
     // If present, treat the returning JWT as a 1-click SSO flow so the
     // attribute consent handler auto-approves `sso:<domain>:<key>` keys
-    // instead of `openid:<issuer>:<key>` ones. Clear it so a stale
-    // marker can't leak into a subsequent direct-OpenID round-trip.
+    // instead of `openid:<issuer>:<key>` ones.
     const ssoDomain = sessionStorage.getItem("ii-sso-1-click-domain");
     sessionStorage.removeItem("ii-sso-1-click-domain");
     // SSO is never tracked as a last-used identity.
@@ -436,7 +442,6 @@
         client_id: aud ?? "",
         seed_jwks: [],
       };
-      authorizationStore.setFlow({ type: "1-click-sso", domain: ssoDomain });
     } else {
       config = findConfig(
         iss,
@@ -447,13 +452,9 @@
         ]),
       );
       if (config === undefined) {
-        openIdResumeProcessing = false;
+        fallBackToRegularFlow();
         return;
       }
-      authorizationStore.setFlow({
-        type: "1-click-openid",
-        issuer: config.issuer,
-      });
     }
 
     directOpenIdFunnel.addProperties({ openid_issuer: config.issuer });
@@ -513,6 +514,11 @@
         throw e;
       }
     }
+    authorizationStore.setFlow(
+      ssoDomain !== null
+        ? { type: "1-click-sso", domain: ssoDomain }
+        : { type: "1-click-openid", issuer: config.issuer },
+    );
     // 1-click OpenID flow: no access-level toggle, always full access.
     authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     directOpenIdFunnel.trigger(DirectOpenIdEvents.RedirectToApp);
@@ -528,16 +534,18 @@
 
   onMount(() => {
     if (data.flow === "openid-init") {
+      // An SSO sign-in the user left at the provider keeps its marker, and this
+      // one would come back as that sign-in.
+      sessionStorage.removeItem("ii-sso-1-click-domain");
       initiateOpenId(data.config);
     } else if (data.flow === "sso-init") {
       startSso(data.domain, data.derivationOrigin);
     } else if (data.flow === "openid-resume") {
-      // resumeOpenId sets the flow once the JWT (and thus the issuer)
-      // has been decoded.
+      // resumeOpenId sets the flow once its sign-in has succeeded or failed.
       resumeOpenId().catch((error) => {
         // Bring the regular UI back rather than leaving the redirect animation
         // up for a resume that has already failed.
-        openIdResumeProcessing = false;
+        fallBackToRegularFlow();
         handleError(error);
       });
     } else {
@@ -554,6 +562,7 @@
      shows the effective/derivation origin) get the generic copy instead. -->
 {#snippet upgradePanel(showsAppOrigin: boolean)}
   <div
+    inert={screen.isHeld}
     class={[
       "relative overflow-hidden rounded-xl border-1 transition-all duration-200 max-sm:mx-4",
       "border-[#d3d8e6] bg-[#e8e9f2]",
@@ -644,15 +653,14 @@
     class="grid w-full flex-1 items-center max-sm:items-stretch sm:w-100 sm:max-w-100"
   >
     <div class="relative col-start-1 row-start-1 flex min-w-0 flex-col gap-5">
-      {#if $GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE}
+      {#if isUpgradeOffered}
         {@render upgradePanel(showsAppOrigin)}
       {/if}
       <AuthPanel
+        aria-busy={screen.isHeld}
         class={[
           "z-1",
-          ($GUIDED_UPGRADE || $MIN_GUIDED_UPGRADE) &&
-            isUpgradeCollapsed &&
-            "rounded-t-none",
+          isUpgradeOffered && isUpgradeCollapsed && "rounded-t-none",
         ]}
       >
         {@render content()}
@@ -676,18 +684,16 @@
   {:else}
     <SsoConnectingView />
   {/if}
-{:else if $attributeConsentStore !== undefined && $attributeConsentResolvedStore && $attributeConsentResultStore === undefined && ($authorizedStore !== undefined || data.flow === "openid-resume")}
-  <!-- Consent needed — what it asks about has been read, so it paints in full. -->
+{:else if screen.type === "attributes"}
   {@render panelWrapper(attributeConsentContent)}
-{:else if $notificationConsentStore !== undefined && $notificationConsentSettledStore === undefined}
-  <!-- Notification consent — runs after authorize, before the redirect. -->
+{:else if screen.type === "notifications"}
   {@render panelWrapper(notificationConsentContent)}
-{:else if $notificationProbeStore && $authorizedStore !== undefined}
-  <!-- The sign-in is probing this device's notification path before it answers. -->
+{:else if screen.type === "notification-check"}
   {@render panelWrapper(notificationProbeContent)}
-{:else if (!holdingScreen && $authorizedStore !== undefined) || (data.flow === "openid-resume" && openIdResumeProcessing)}
-  <!-- Authorized or OpenID callback processing — show redirect animation. -->
-  <RedirectAnimationView />
+{:else if screen.type === "redirect" || isResumingOpenId}
+  <RedirectAnimationView isHeld={screen.isHeld || screen.type === "sign-in"} />
+  <!-- The sign-in screens. Which one is this page's own choice, and it stays while the
+       screen is held. -->
 {:else if upgradeSuccess && $isAuthenticatedStore}
   <!-- Migration wizard completed — show success countdown before authorizing. -->
   {@render panelWrapper(upgradeSuccessContent)}
@@ -706,33 +712,39 @@
 {/if}
 
 {#snippet attributeConsentContent()}
-  {#if $attributeConsentStore !== undefined}
-    {#key $attributeConsentStore}
-      <AttributeConsentView
-        context={$attributeConsentStore}
-        variant={data.flow === "openid-resume" ? "openid" : "normal"}
-        onConsent={handleAttributeConsent}
-      />
-    {/key}
+  {#if screen.type === "attributes"}
+    {#if screen.isLoading}
+      <AttributeConsentLoadingView />
+    {:else}
+      {#key screen.context}
+        <AttributeConsentView
+          context={screen.context}
+          variant={data.flow === "openid-resume" ? "openid" : "normal"}
+          isHeld={screen.isHeld}
+          onConsent={handleAttributeConsent}
+        />
+      {/key}
+    {/if}
   {/if}
 {/snippet}
 
 {#snippet notificationConsentContent()}
-  {#if $notificationConsentStore !== undefined}
-    {#key $notificationConsentStore}
-      {@const context = $notificationConsentStore}
+  {#if screen.type === "notifications"}
+    {#key screen.context}
+      {@const context = screen.context}
       <NotifOptInView
         appName={dapp.name}
         appLogo={dapp.logo}
-        identityNumber={$notificationConsentStore.identityNumber}
-        origin={$notificationConsentStore.effectiveOrigin}
-        actor={$notificationConsentStore.actor}
-        device={$notificationConsentStore.device}
-        consented={$notificationConsentStore.consented}
-        installFirst={$notificationConsentStore.installFirst}
-        isRepair={$notificationConsentStore.isRepair}
-        disabledInstalledApps={$notificationConsentStore.disabledInstalledApps}
-        isTurnedOn={$notificationConsentStore.isTurnedOn}
+        identityNumber={context.identityNumber}
+        origin={context.effectiveOrigin}
+        actor={context.actor}
+        device={context.device}
+        consented={context.consented}
+        installFirst={context.installFirst}
+        isRepair={context.isRepair}
+        disabledInstalledApps={context.disabledInstalledApps}
+        isTurnedOn={context.isTurnedOn}
+        isHeld={screen.isHeld}
         onDone={() => notificationConsentStore.settle(context)}
       />
     {/key}
@@ -744,7 +756,7 @@
 {/snippet}
 
 {#snippet upgradeSuccessContent()}
-  <UpgradeSuccessView onAuthorize={handleAuthorize} />
+  <UpgradeSuccessView onAuthorize={handleAuthorize} isHeld={screen.isHeld} />
 {/snippet}
 
 {#snippet continueContent()}
@@ -752,6 +764,7 @@
     effectiveOrigin={$authorizationContextStore.effectiveOrigin}
     displayOrigin={$establishedChannelStore.origin}
     requestedMaxTimeToLive={$requestedMaxTimeToLiveStore}
+    isHeld={screen.isHeld}
     onAuthorize={handleAuthorize}
   />
 {/snippet}

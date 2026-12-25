@@ -15,6 +15,13 @@
   import { waitFor } from "$lib/utils/utils";
   import BreatheSparkleCanvas from "$lib/components/backgrounds/BreatheSparkleCanvas.svelte";
 
+  interface Props {
+    /** A request is still working out what to show, so the user is not done here yet. */
+    isHeld: boolean;
+  }
+
+  const { isHeld }: Props = $props();
+
   // Metadata from the origin the identity is derived for; the badge below
   // keeps showing the origin the user signed in from.
   const metadataStore = $derived(
@@ -121,21 +128,23 @@
     </a>
   </div>
   {#await waitFor(10000) then _}
-    <Dialog>
-      <FeaturedIcon size="lg" class="mb-4 self-start">
-        <CircleAlertIcon class="size-6" />
-      </FeaturedIcon>
-      <h1 class="text-text-primary mb-3 text-2xl font-medium">
-        {$t`Authentication successful`}
-      </h1>
-      <p class="text-text-tertiary mb-6 text-base font-medium">
-        {$t`You may close this page.`}
-      </p>
-      <button class="btn btn-secondary" onclick={() => window.close()}>
-        <RotateCcwIcon class="size-4" />
-        <span>{$t`Return to app`}</span>
-      </button>
-    </Dialog>
+    {#if !isHeld}
+      <Dialog>
+        <FeaturedIcon size="lg" class="mb-4 self-start">
+          <CircleAlertIcon class="size-6" />
+        </FeaturedIcon>
+        <h1 class="text-text-primary mb-3 text-2xl font-medium">
+          {$t`Authentication successful`}
+        </h1>
+        <p class="text-text-tertiary mb-6 text-base font-medium">
+          {$t`You may close this page.`}
+        </p>
+        <button class="btn btn-secondary" onclick={() => window.close()}>
+          <RotateCcwIcon class="size-4" />
+          <span>{$t`Return to app`}</span>
+        </button>
+      </Dialog>
+    {/if}
   {/await}
 </div>
 

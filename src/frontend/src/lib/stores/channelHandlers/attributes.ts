@@ -5,7 +5,7 @@ import {
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
-import { get } from "svelte/store";
+import { derived, get } from "svelte/store";
 import { SHARE_PRIVATE_RELAY_EMAILS } from "$lib/state/featureFlags";
 import { promiseQueue } from "$lib/utils/promiseQueue";
 import { getDapps } from "$lib/legacy/flows/dappsExplorer/dapps";
@@ -16,6 +16,7 @@ import {
   authenticationStore,
 } from "$lib/stores/authentication.store";
 import {
+  type AuthorizationFlow,
   type Authorized,
   authorizationStore,
   authorizedStore,
@@ -332,26 +333,86 @@ type ConsentPipeline = {
   openidAddresses: string[];
 };
 
+/** A sign-in, and the authorization the user gave with it. */
+interface AuthorizedIdentity {
+  authenticated: Authenticated;
+  authorized: Authorized;
+}
+
+/**
+ * Resolves once the user has authorized with the sign-in that stands. A switch replaces
+ * the sign-in first and the authorization once the account of the identity is read, so in
+ * between the two don't belong together, also where the user switches back to an
+ * identity they had authorized with. `previousAuthorized` is an authorization to wait
+ * past, `undefined` to take the one that stands.
+ */
+const waitForAuthorizedIdentity = (
+  previousAuthorized: Authorized | undefined,
+): Promise<AuthorizedIdentity> =>
+  waitForStore(
+    derived([authenticationStore, authorizedStore], (stores) => stores),
+    ([authenticated, authorized]) =>
+      authenticated !== undefined &&
+      authorized !== undefined &&
+      authorized !== previousAuthorized &&
+      authorized.identity === authenticated.identity
+        ? { authenticated, authorized }
+        : undefined,
+  );
+
+/**
+ * Resolves with the flow of the sign-in that stands. Between a switch of identity and
+ * its authorization the flow is still the earlier identity's, so it is waited past.
+ */
+const waitForSettledFlow = (): Promise<AuthorizationFlow> =>
+  waitForStore(
+    derived(
+      [authorizationStore, authenticationStore, authorizedStore],
+      (stores) => stores,
+    ),
+    ([context, authenticated, authorized]) =>
+      authorized !== undefined &&
+      authorized.identity !== authenticated?.identity
+        ? undefined
+        : context?.flow,
+  );
+
+/** Whether the user has signed in or authorized again since, also as the same identity:
+ *  each sign-in has an `identity` of its own. */
+const isSuperseded = ({
+  authenticated,
+  authorized,
+}: AuthorizedIdentity): boolean =>
+  get(authorizedStore) !== authorized ||
+  get(authenticationStore)?.identity !== authenticated.identity;
+
 /**
  * Resolve everything the consent handler needs before it can either show
- * the consent UI or certify an empty set: wait for auth, validate the
- * derivation origin, ask the canister for available attributes, and shape
- * the groups for the UI. Errors are swallowed and reported via `onError`
- * — returning `null` tells the caller to give up without throwing (Svelte's
- * `{#await}` doesn't render rejected promises).
+ * the consent UI or certify an empty set: validate the derivation origin, ask
+ * the canister for available attributes, and shape the groups for the UI.
+ * Errors are swallowed and reported via `onError` — returning `null` tells the
+ * caller to give up without throwing (Svelte's `{#await}` doesn't render
+ * rejected promises). Returns `"restart"`, and reports nothing, when the user
+ * switched identity meanwhile: what was read, or failed to be, is then about
+ * the earlier one.
  */
 const resolveConsentPipeline = async (params: {
   channel: Channel;
   onError: (error: ChannelError) => void;
   derivationOrigin: string | undefined;
   requestedKeys: string[];
-}): Promise<ConsentPipeline | null> => {
-  const { channel, onError, derivationOrigin, requestedKeys } = params;
+  authorizedIdentity: AuthorizedIdentity;
+}): Promise<ConsentPipeline | "restart" | null> => {
+  const {
+    channel,
+    onError,
+    derivationOrigin,
+    requestedKeys,
+    authorizedIdentity,
+  } = params;
+  const { authenticated, authorized } = authorizedIdentity;
+  const { accountNumberPromise } = authorized;
   try {
-    const authorized = await waitForStore(authorizedStore);
-    const { accountNumberPromise } = authorized;
-    const authenticated = await waitForStore(authenticationStore);
-
     const validationResult = await validateDerivationOrigin({
       requestOrigin: channel.origin,
       derivationOrigin,
@@ -384,6 +445,9 @@ const resolveConsentPipeline = async (params: {
     const [available, identityInfo] = await Promise.all([
       availablePromise,
       identityInfoPromise,
+      // Read with the rest, so an account that can't be read ends the request here and
+      // not after the user has answered.
+      accountNumberPromise,
     ]);
     const recoveryAddresses = (identityInfo.email_recovery[0] ?? []).map(
       (c: { address: string }) => c.address,
@@ -396,6 +460,10 @@ const resolveConsentPipeline = async (params: {
       .filter((e): e is string => e !== undefined);
 
     const groups = resolveAttributeGroups(requestedKeys, available);
+    const ssoNames = await discoverSsoNames(groups);
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     return {
       accountNumberPromise,
       authenticated,
@@ -403,12 +471,15 @@ const resolveConsentPipeline = async (params: {
       origin,
       unmappedOrigin,
       groups,
-      ssoNames: await discoverSsoNames(groups),
+      ssoNames,
       recoveryAddresses,
       verifiedAddresses,
       openidAddresses,
     };
   } catch (error) {
+    if (isSuperseded(authorizedIdentity)) {
+      return "restart";
+    }
     console.error(error);
     onError("attributes-failed");
     return null;
@@ -490,7 +561,8 @@ const certifyAndSend = async (params: {
  * 1-click OpenID flow and every requested key is in that issuer's
  * auto-approve allowlist (no consent UI needed).
  *
- * Waits for the authorization flow — set eagerly by the authorize page.
+ * Waits for the authorization flow, which the authorize page sets once it knows how the
+ * user signs in.
  * Returns early for non-OpenID flows; the consent handler takes those.
  */
 export const handleIcrc3OneClickOpenIdAttributes =
@@ -514,7 +586,7 @@ export const handleIcrc3OneClickOpenIdAttributes =
       return;
     }
 
-    const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+    const flow = await waitForSettledFlow();
     if (flow.type !== "1-click-openid") {
       return;
     }
@@ -524,8 +596,10 @@ export const handleIcrc3OneClickOpenIdAttributes =
     }
 
     try {
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
-      const authenticated = await waitForStore(authenticationStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -606,7 +680,7 @@ export const handleIcrc3OneClickSsoAttributes =
     }
 
     try {
-      const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
+      const flow = await waitForSettledFlow();
       // Auto-approve only the `?sso=<domain>` 1-click entry, not the manual wizard or a passkey/OpenID session.
       if (flow.type !== "1-click-sso") {
         return;
@@ -614,8 +688,10 @@ export const handleIcrc3OneClickSsoAttributes =
       if (!requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))) {
         return;
       }
-      const authenticated = await waitForStore(authenticationStore);
-      const { accountNumberPromise } = await waitForStore(authorizedStore);
+      const {
+        authenticated,
+        authorized: { accountNumberPromise },
+      } = await waitForAuthorizedIdentity(undefined);
 
       const validationResult = await validateDerivationOrigin({
         requestOrigin: channel.origin,
@@ -698,30 +774,26 @@ export const handleIcrc3ConsentAttributes =
 
     const requestedKeys = paramsResult.data.keys;
 
-    let releaseScreen: (() => void) | undefined;
+    // Held from here until this request knows its answer, its wait behind another
+    // consent request included, so neither authorizing nor answering that one takes the
+    // screen the user is on while this one may still have something to ask.
+    const releaseScreen = claimScreen();
+    // A request one of the 1-click handlers takes asks nothing, so it leaves before it
+    // would wait behind another request's question.
+    const flow = await waitForSettledFlow();
+    const oneClickHandlerWillHandle =
+      requestedKeys.length > 0 &&
+      ((flow.type === "1-click-openid" &&
+        requestedKeys.every((key) => isOneClickOpenIdKey(key, flow.issuer))) ||
+        (flow.type === "1-click-sso" &&
+          requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
+    if (oneClickHandlerWillHandle) {
+      releaseScreen();
+      return;
+    }
+
     await serializeConsentRequest(async () => {
       try {
-        // Bail out as soon as we know one of the 1-click handlers will take this request.
-        const flow = await waitForStore(authorizationStore, (ctx) => ctx?.flow);
-        const oneClickHandlerWillHandle =
-          requestedKeys.length > 0 &&
-          ((flow.type === "1-click-openid" &&
-            requestedKeys.every((key) =>
-              isOneClickOpenIdKey(key, flow.issuer),
-            )) ||
-            (flow.type === "1-click-sso" &&
-              requestedKeys.every((key) =>
-                isOneClickSsoKey(key, flow.domain),
-              )));
-        if (oneClickHandlerWillHandle) {
-          return;
-        }
-
-        // Held until this request has a screen of its own or nothing to show, so
-        // authorizing does not take the screen the user is on while the pipeline
-        // is still reading what this app may ask for.
-        releaseScreen = claimScreen();
-
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
         const emailRequested = requestedKeys.some((key) => {
@@ -730,31 +802,48 @@ export const handleIcrc3ConsentAttributes =
           return name === "email" || name === "verified_email";
         });
 
+        // The authorization the previous pass asked with. Switching back to its
+        // identity authorizes again, and this is not that authorization.
+        let previousAuthorized: Authorized | undefined;
         for (;;) {
           // Kick off the pipeline but don't await it yet — we want to set the
           // consent context synchronously from the (still-pending) promise so
           // the consent view can paint its loading skeleton while auth
           // resolves and `list_available_attributes` runs in the background.
-          const pipelinePromise = resolveConsentPipeline({
-            channel,
-            onError,
-            derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
-            requestedKeys,
+          const pipelinePromise = waitForAuthorizedIdentity(
+            previousAuthorized,
+          ).then((authorizedIdentity) => {
+            previousAuthorized = authorizedIdentity.authorized;
+            return resolveConsentPipeline({
+              channel,
+              onError,
+              derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+              requestedKeys,
+              authorizedIdentity,
+            });
           });
 
           attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) => ({
-              groups: pipeline?.groups ?? [],
-              ssoNames: pipeline?.ssoNames ?? {},
-              effectiveOrigin: pipeline?.origin ?? "",
-              requestedKeys,
-              recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-              verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-              openidAddresses: pipeline?.openidAddresses ?? [],
-            })),
+            pipelinePromise.then((pipeline) =>
+              pipeline === "restart"
+                ? // Never settles, so it stays loading until the next pass replaces it.
+                  new Promise<never>(() => {})
+                : {
+                    groups: pipeline?.groups ?? [],
+                    ssoNames: pipeline?.ssoNames ?? {},
+                    effectiveOrigin: pipeline?.origin ?? "",
+                    requestedKeys,
+                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                    openidAddresses: pipeline?.openidAddresses ?? [],
+                  },
+            ),
           );
 
           const pipeline = await pipelinePromise;
+          if (pipeline === "restart") {
+            continue;
+          }
           if (pipeline === null) {
             // Error (or invalid origin) already reported — resolve the consent
             // result so the UI transitions away from the loading state instead
@@ -775,17 +864,30 @@ export const handleIcrc3ConsentAttributes =
             attributeSpecs = [];
             attributeConsentStore.setConsent({ attributes: [] });
           } else {
-            const outcome = await Promise.race([
-              waitForStore(attributeConsentResultStore).then((consent) => ({
-                type: "consent" as const,
-                consent,
-              })),
-              waitForStore(authorizedStore, (authorized) =>
-                authorized !== pipeline.authorized
-                  ? { type: "restart" as const }
-                  : undefined,
+            const outcome = await waitForStore(
+              derived(
+                [
+                  attributeConsentResultStore,
+                  authorizedStore,
+                  authenticationStore,
+                ],
+                (stores) => stores,
               ),
-            ]);
+              ([consent, authorized, authenticated]) => {
+                if (consent !== undefined) {
+                  return { type: "consent" as const, consent };
+                }
+                // The identity changes before the new one is authorized, and the
+                // question about the earlier one can't be answered in between.
+                if (
+                  authorized !== pipeline.authorized ||
+                  authenticated?.identity !== pipeline.authenticated.identity
+                ) {
+                  return { type: "restart" as const };
+                }
+                return undefined;
+              },
+            );
             if (outcome.type === "restart") {
               continue;
             }
@@ -795,6 +897,8 @@ export const handleIcrc3ConsentAttributes =
               omit_scope: attr.omitScope,
             }));
           }
+
+          releaseScreen();
 
           const accountNumber = await pipeline.accountNumberPromise;
           await certifyAndSend({
@@ -811,7 +915,7 @@ export const handleIcrc3ConsentAttributes =
           return;
         }
       } finally {
-        releaseScreen?.();
+        releaseScreen();
         // Always reset consent state so the next request on this channel
         // starts from a clean slate (no leftover context/result from us).
         attributeConsentStore.clear();

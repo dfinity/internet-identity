@@ -31,6 +31,8 @@
     verifiedEmailConsentFunnel,
     VerifiedEmailConsentEvents,
   } from "$lib/utils/analytics/verifiedEmailConsentFunnel";
+  import ProgressRing from "$lib/components/ui/ProgressRing.svelte";
+  import AttributeConsentLoadingView from "./AttributeConsentLoadingView.svelte";
   import AttributePicker from "./AttributePicker.svelte";
   import {
     type MergedGroup,
@@ -41,10 +43,12 @@
   interface Props {
     context: Promise<AttributeConsentContext>;
     variant: "openid" | "normal";
+    /** Answered, and only up until the next screen is known: takes no input. */
+    isHeld: boolean;
     onConsent: (consent: AttributeConsent) => void;
   }
 
-  const { context, variant, onConsent }: Props = $props();
+  const { context, variant, isHeld, onConsent }: Props = $props();
 
   // Unscoped email/verified_email only; scoped keys are pinned to a
   // source that the inline verify wizard can't satisfy.
@@ -414,25 +418,15 @@
 </script>
 
 {#await prepared}
-  <div
-    class="flex min-w-0 flex-1 flex-col"
-    aria-busy="true"
-    aria-label={$t`Loading permissions`}
-  >
-    <div class="flex flex-col items-center gap-6 py-5">
-      <div class="skeleton size-20 rounded-2xl"></div>
-      <div class="skeleton h-6 w-40 rounded-full"></div>
-    </div>
-    <div class="skeleton mb-2 h-8 w-52"></div>
-    <div class="skeleton mb-6 h-5 w-60"></div>
-    <div class="mb-4 flex flex-col gap-1">
-      <div class="skeleton h-12 w-full rounded-lg"></div>
-    </div>
-    <div class="skeleton mb-6 h-4 w-16"></div>
-    <div class="skeleton h-12 w-full rounded-lg"></div>
-  </div>
+  <AttributeConsentLoadingView />
 {:then data}
-  <div class="flex min-w-0 flex-1 flex-col">
+  <!-- Disables every control in it at once. Not a group of its own to assistive
+       technology, which would announce it around the rows' groups. -->
+  <fieldset
+    role="presentation"
+    disabled={isHeld}
+    class="flex min-w-0 flex-1 flex-col"
+  >
     <AuthorizeHeader origin={data.effectiveOrigin} />
     {#if displayGroups.length === 0 && data.emailRequested}
       <div
@@ -456,7 +450,10 @@
         {$t`Verify an email address`}
       </button>
       <button class="btn btn-tertiary btn-xl w-full" onclick={handleSkip}>
-        {$t`Skip for now`}
+        {#if isHeld}
+          <ProgressRing />
+        {/if}
+        <span>{$t`Skip for now`}</span>
       </button>
     {:else}
       <h1 class="text-text-primary mb-2 self-start text-2xl font-medium">
@@ -545,10 +542,13 @@
         class="btn btn-primary btn-xl w-full"
         onclick={() => handleContinue(displayGroups)}
       >
-        {$t`Continue`}
+        {#if isHeld}
+          <ProgressRing />
+        {/if}
+        <span>{$t`Continue`}</span>
       </button>
     {/if}
-  </div>
+  </fieldset>
 
   {#if showVerifyWizard}
     <Dialog

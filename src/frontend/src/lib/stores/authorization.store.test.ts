@@ -6,7 +6,25 @@ import {
   requestedMaxTimeToLiveStore,
 } from "./authorization.store";
 
+/** Stands in for what a sign-in leaves there. */
+const signedIn = vi.hoisted(() => ({
+  identityNumber: BigInt(10_000),
+  identity: {},
+}));
+beforeEach(() => {
+  signedIn.identity = {};
+});
+vi.mock("./authentication.store", async () => {
+  const { readable } = await import("svelte/store");
+  return { authenticationStore: readable(signedIn) };
+});
+
 describe("authorizationStore.authorize", () => {
+  it("records the sign-in the user authorized with", () => {
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    expect(get(authorizedStore)?.identity).toBe(signedIn.identity);
+  });
+
   it("records the granted access level alongside the account", async () => {
     const accountNumberPromise = Promise.resolve<bigint | undefined>(
       BigInt(42),
@@ -41,6 +59,36 @@ describe("authorizationStore.authorize", () => {
   });
 });
 
+describe("the flow after a switch of identity", () => {
+  const oneClickFlow = {
+    type: "1-click-openid",
+    issuer: "https://issuer.example",
+  } as const;
+
+  beforeEach(() => {
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    authorizationStore.setFlow(oneClickFlow);
+  });
+
+  it("stays as it is while the same sign-in authorizes", () => {
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    expect(get(authorizationStore)?.flow).toEqual(oneClickFlow);
+  });
+
+  it("is regular once another sign-in is authorized", () => {
+    signedIn.identity = {};
+    expect(get(authorizationStore)?.flow).toEqual(oneClickFlow);
+    authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+    expect(get(authorizationStore)?.flow).toEqual({ type: "regular" });
+  });
+
+  it("is regular once the account of another sign-in can't be read", () => {
+    signedIn.identity = {};
+    authorizationStore.failAuthorization(new Error("unreadable account"));
+    expect(get(authorizationStore)?.flow).toEqual({ type: "regular" });
+  });
+});
+
 describe("requestedMaxTimeToLiveStore", () => {
   // Reading the requested duration must never throw the way
   // `authorizationContextStore` does before the effective origin is set —
@@ -71,5 +119,30 @@ describe("requestedMaxTimeToLiveStore", () => {
     authorizationStore.setRequestContext("https://example.com", maxTimeToLive);
     authorizationStore.setRequestOrigin("https://other.example");
     expect(get(requestedMaxTimeToLiveStore)).toBe(maxTimeToLive);
+  });
+});
+
+describe("authorizationStore.failAuthorization", () => {
+  it("replaces the authorization with one whose account can't be read", async () => {
+    authorizationStore.authorize(Promise.resolve(BigInt(42)), "read-only");
+    const earlierAuthorized = get(authorizedStore);
+    const error = new Error("unreadable account");
+
+    authorizationStore.failAuthorization(error);
+
+    const authorized = get(authorizedStore);
+    expect(authorized).not.toBe(earlierAuthorized);
+    expect(authorized?.accessLevel).toBe("read-only");
+    await expect(authorized?.accountNumberPromise).rejects.toBe(error);
+  });
+
+  it("authorizes nothing before the user has", async () => {
+    vi.resetModules();
+    const { authorizationStore, authorizedStore } =
+      await import("./authorization.store");
+
+    authorizationStore.failAuthorization(new Error("unreadable account"));
+
+    expect(get(authorizedStore)).toBeUndefined();
   });
 });
