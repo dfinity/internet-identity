@@ -105,6 +105,9 @@ pub struct OpenIdCredential {
     pub sub: Sub,
     pub aud: Aud,
     pub last_usage_timestamp: Option<Timestamp>,
+    /// When the credential was linked to the anchor. `None` for credentials linked
+    /// before II recorded it.
+    pub created_at_ns: Option<Timestamp>,
     pub metadata: HashMap<String, MetadataEntryV2>,
     /// SSO discovery domain this credential was verified through, stamped at
     /// verification time. `None` for direct-provider credentials (Google /

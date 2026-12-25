@@ -198,6 +198,7 @@ fn should_keep_stats_across_upgrades() -> Result<(), RejectResponse> {
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     // ensure stats are initially absent
@@ -305,6 +306,7 @@ fn authn_methods_all_types() -> Vec<(String, AuthnMethodData)> {
                     purpose: AuthnMethodPurpose::Authentication,
                 },
                 last_authentication: None,
+                created_at: None,
             },
         ),
         (
@@ -322,6 +324,7 @@ fn authn_methods_all_types() -> Vec<(String, AuthnMethodData)> {
                     purpose: AuthnMethodPurpose::Recovery,
                 },
                 last_authentication: None,
+                created_at: None,
             },
         ),
     ]

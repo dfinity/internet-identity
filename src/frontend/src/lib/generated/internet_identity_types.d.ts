@@ -503,6 +503,11 @@ export interface AuthnMethodData {
    * must be of the `String` variant. This restriction may be lifted in the future.
    */
   'metadata' : MetadataMapV2,
+  /**
+   * When the method was added. Absent if it was added before II recorded it.
+   * Ignored on write: the canister sets it when the method is added.
+   */
+  'created_at' : [] | [Timestamp],
   'last_authentication' : [] | [Timestamp],
   'authn_method' : AuthnMethod,
 }
@@ -2154,6 +2159,10 @@ export interface OpenIdCredential {
   'sub' : Sub,
   'metadata' : MetadataMapV2,
   /**
+   * When the account was linked. Absent if it was linked before II recorded it.
+   */
+  'created_at' : [] | [Timestamp],
+  /**
    * SSO discovery domain this credential was verified through. `None` for
    * direct-provider credentials (Google / Apple / Microsoft).
    */
@@ -3046,6 +3055,9 @@ export interface SubscriptionDeliveryStatus {
    */
   'probe_sent_at_ns' : [] | [Timestamp],
 }
+/**
+ * Nanoseconds since the Unix epoch.
+ */
 export type Timestamp = bigint;
 export type Token = {};
 /**

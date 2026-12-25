@@ -184,6 +184,7 @@ impl From<DeviceWithUsage> for AuthnMethodData {
                 purpose: AuthnMethodPurpose::from(device_data.purpose),
             },
             last_authentication: device_data.last_usage,
+            created_at: None,
         }
     }
 }

@@ -34,7 +34,7 @@ See also `candid-api.md`, `stable-memory.md` and `security.md`.
 - `be/no-check-await-write` Don't check, await, then write (get-or-create with `raw_rand`). An install hook can't await, so initialize from a zero-delay timer scheduled at install that re-checks after its await (`set_salt_if_unset`), and refuse dependent calls until it has run.
 - `be/never-drop-result` Never drop a result: no `let _ =` on a `Result`, check what `.remove()`/`.insert()` return, and use `#[must_use]` where a value must be consumed.
 - `be/insert-detects-collision` A map insert must not silently overwrite an existing binding: detect the collision and return an error.
-- `be/time-once` Call `time()` once at the endpoint and pass `now: Timestamp` (nanoseconds) down.
+- `be/time-once` Call `time()` once at the endpoint and pass `now_ns: Timestamp` down.
 - `be/log-invariant-violations` Log internal-invariant violations with `ic_cdk::println!("ERROR: ...")`, at the call site that handles the error, never inside an error conversion (`map_err` target, `From` impl): a conversion only maps.
 
 ## Layering

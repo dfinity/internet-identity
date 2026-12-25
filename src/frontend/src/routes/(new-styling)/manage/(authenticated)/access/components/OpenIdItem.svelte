@@ -9,6 +9,7 @@
   import Select from "$lib/components/ui/Select.svelte";
   import SsoIcon from "$lib/components/icons/SsoIcon.svelte";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
+  import TimestampField from "$lib/components/ui/TimestampField.svelte";
   import type { OpenIdCredential } from "$lib/generated/internet_identity_types";
   import { formatDate, formatRelative, t } from "$lib/stores/locale.store";
   import Badge from "$lib/components/ui/Badge.svelte";
@@ -163,6 +164,12 @@
       {/if}
     </div>
   </div>
+  {#if openid.created_at[0] !== undefined}
+    <TimestampField
+      label={$t`Added`}
+      date={new Date(nanosToMillis(openid.created_at[0]))}
+    />
+  {/if}
 </div>
 <div class="text-text-primary text-xs">
   {$t`Sign in with your ${displayName} account from any device.`}

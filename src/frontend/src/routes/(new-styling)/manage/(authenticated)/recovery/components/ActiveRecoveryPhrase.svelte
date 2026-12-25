@@ -5,6 +5,7 @@
   import type { SvelteHTMLElements } from "svelte/elements";
   import { nanosToMillis } from "$lib/utils/time";
   import Tooltip from "$lib/components/ui/Tooltip.svelte";
+  import TimestampField from "$lib/components/ui/TimestampField.svelte";
   import type { AuthnMethodData } from "$lib/generated/internet_identity_types";
   import Badge from "$lib/components/ui/Badge.svelte";
 
@@ -109,6 +110,12 @@
         {/if}
       </div>
     </div>
+    {#if recoveryPhrase.created_at[0] !== undefined}
+      <TimestampField
+        label={$t`Added`}
+        date={new Date(nanosToMillis(recoveryPhrase.created_at[0]))}
+      />
+    {/if}
   </div>
   <div class="text-text-primary text-xs">
     <Trans>A 24-word phrase you write down and keep offline.</Trans>

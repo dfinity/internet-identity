@@ -7,6 +7,7 @@ type DeviceKey = PublicKey;
 type UserKey = PublicKey;
 type SessionKey = PublicKey;
 type FrontendHostname = text;
+// Nanoseconds since the Unix epoch.
 type Timestamp = nat64;
 
 type HeaderField = record {
@@ -544,6 +545,8 @@ type OpenIdCredential = record {
     sub : Sub;
     aud : Aud;
     last_usage_timestamp : opt Timestamp;
+    // When the account was linked. Absent if it was linked before II recorded it.
+    created_at : opt Timestamp;
     metadata : MetadataMapV2;
     // SSO discovery domain this credential was verified through. `None` for
     // direct-provider credentials (Google / Apple / Microsoft).
@@ -960,6 +963,9 @@ type AuthnMethodData = record {
     // must be of the `String` variant. This restriction may be lifted in the future.
     metadata : MetadataMapV2;
     last_authentication : opt Timestamp;
+    // When the method was added. Absent if it was added before II recorded it.
+    // Ignored on write: the canister sets it when the method is added.
+    created_at : opt Timestamp;
 };
 
 type OpenIDRegFinishArg = record {

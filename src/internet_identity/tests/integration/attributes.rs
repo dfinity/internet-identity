@@ -1347,6 +1347,7 @@ fn setup_icrc3_test_env_with_fake_openid() -> (
             purpose: AuthnMethodPurpose::Authentication,
         },
         last_authentication: None,
+        created_at: None,
     };
 
     // Pick a test time around 2027-01-15T00:00:00Z. The JWT `iat` is this time minus 5

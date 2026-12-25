@@ -812,6 +812,7 @@ mod tests {
             sub: SUBJECT.to_string(),
             aud: "https://audience.example".to_string(),
             last_usage_timestamp: None,
+            created_at_ns: None,
             metadata,
             sso_domain: None,
             sso_name: None,
@@ -831,6 +832,7 @@ mod tests {
                 sub,
                 aud: "https://audience.example".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -1362,6 +1364,7 @@ mod tests {
                 sub: "google-user-123".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -1377,6 +1380,7 @@ mod tests {
                 sub: "ms-user-456".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -1669,6 +1673,7 @@ mod tests {
                 sub: "enterprise-user".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -1708,6 +1713,7 @@ mod tests {
                 sub: "ms-user-456".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -1904,6 +1910,7 @@ mod tests {
                 sub: "001234.apple-user.0789".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: metadata
                     .iter()
                     .map(|(key, value)| {
@@ -1993,6 +2000,7 @@ mod tests {
                 sub: "unknown-user".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 sso_domain: None,
                 sso_name: None,
@@ -2078,6 +2086,7 @@ mod tests {
                 sub: "ms-user-456".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: HashMap::from([
                     (
                         "email".to_string(),
@@ -2164,6 +2173,7 @@ mod tests {
                 sub: "google-user-123".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: HashMap::from([
                     (
                         "email".to_string(),
@@ -2453,6 +2463,7 @@ mod tests {
                 sub: "google-user-123".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: HashMap::from([
                     (
                         "email".to_string(),
@@ -2605,6 +2616,7 @@ mod tests {
                 sub: SUB.to_string(),
                 aud: SSO_CLIENT_ID.to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata,
                 // Stamped SSO credential — `discovery_domain()` /
                 // `matched_attribute_scope()` read this directly.
@@ -2899,6 +2911,7 @@ mod tests {
                 sub: "google-user-123".to_string(),
                 aud: "test-client-id".to_string(),
                 last_usage_timestamp: None,
+                created_at_ns: None,
                 metadata: HashMap::from([
                     (
                         "email".to_string(),

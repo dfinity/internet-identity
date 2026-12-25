@@ -327,6 +327,7 @@ pub(super) fn verify_and_build(
         // `aud` is verified against `client_id` above; store the canonical value.
         aud: descriptor.client_id.clone(),
         last_usage_timestamp: None,
+        created_at_ns: None,
         metadata,
         sso_domain,
         sso_name,

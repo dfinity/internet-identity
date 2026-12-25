@@ -182,6 +182,7 @@ test.describe("Access methods", () => {
           purpose: { Authentication: null },
         },
         last_authentication: [],
+        created_at: [],
       });
     }
 
@@ -293,6 +294,7 @@ test.describe("Access methods", () => {
             purpose: { Authentication: null },
           },
           last_authentication: [],
+          created_at: [],
         });
 
         // Sign back in and assert the legacy passkey is present and labeled as legacy

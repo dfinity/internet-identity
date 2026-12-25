@@ -290,7 +290,7 @@ fn apply_identity_data(
             name: _,
         }) => {
             let device = DeviceWithUsage::try_from(authn_method)
-                .map(|device| Device::from(DeviceData::from(device)))
+                .map(|device| Device::new(DeviceData::from(device), now_ns))
                 .map_err(|err| IdRegFinishError::InvalidAuthnMethod(err.to_string()))?;
             identity
                 .add_device(device.clone())

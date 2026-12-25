@@ -379,6 +379,7 @@ export const idlFactory = ({ IDL }) => {
   const AuthnMethodData = IDL.Record({
     'security_settings' : AuthnMethodSecuritySettings,
     'metadata' : MetadataMapV2,
+    'created_at' : IDL.Opt(Timestamp),
     'last_authentication' : IDL.Opt(Timestamp),
     'authn_method' : AuthnMethod,
   });
@@ -713,6 +714,7 @@ export const idlFactory = ({ IDL }) => {
     'iss' : Iss,
     'sub' : Sub,
     'metadata' : MetadataMapV2,
+    'created_at' : IDL.Opt(Timestamp),
     'sso_domain' : IDL.Opt(IDL.Text),
     'sso_name' : IDL.Opt(IDL.Text),
     'last_usage_timestamp' : IDL.Opt(Timestamp),

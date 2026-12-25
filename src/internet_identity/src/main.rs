@@ -193,7 +193,8 @@ fn verify_tentative_device(
                 // drop is reserved for remove/replace paths — same as
                 // authn_method_add / OpenID add.)
                 anchor_management::activity_bookkeeping(&mut anchor, &authorization_key);
-                let operation = anchor_management::add_device(&mut anchor, confirmed_device);
+                let operation =
+                    anchor_management::add_device(&mut anchor, confirmed_device, time());
                 if let Err(err) = state::storage_borrow_mut(|storage| storage.write(anchor)) {
                     trap(&format!("{err}"));
                 }
@@ -241,7 +242,10 @@ fn add(anchor_number: AnchorNumber, device_data: DeviceData) {
     anchor_operation_with_authz_check(anchor_number, |anchor| {
         anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey)?;
 
-        Ok::<_, String>(((), anchor_management::add_device(anchor, device_data)))
+        Ok::<_, String>((
+            (),
+            anchor_management::add_device(anchor, device_data, time()),
+        ))
     })
     .unwrap_or_else(|err| trap(err.as_str()))
 }
@@ -268,8 +272,13 @@ fn replace(anchor_number: AnchorNumber, device_key: DeviceKey, device_data: Devi
             anchor_management::check_passkey_pubkey_is_not_used(&device_data.pubkey)?;
         }
 
-        let operation =
-            anchor_management::replace_device(anchor_number, anchor, device_key, device_data);
+        let operation = anchor_management::replace_device(
+            anchor_number,
+            anchor,
+            device_key,
+            device_data,
+            time(),
+        );
         Ok::<_, String>(((), operation))
     })
     .unwrap_or_else(|err| trap(err.as_str()))
@@ -2561,9 +2570,10 @@ mod v2_api {
         let browsers = anchor.browsers_info(notifications::installed_app::record);
 
         let identity_info = IdentityInfo {
-            authn_methods: anchor_info
-                .devices
-                .into_iter()
+            authn_methods: anchor
+                .devices()
+                .iter()
+                .cloned()
                 .map(AuthnMethodData::from)
                 .collect(),
             authn_method_registration: anchor_info
@@ -2742,7 +2752,7 @@ mod v2_api {
 
             // Add device to anchor with bookkeeping
             let mut anchor = state::anchor(identity_number);
-            let operation = anchor_management::add_device(&mut anchor, device_data.clone());
+            let operation = anchor_management::add_device(&mut anchor, device_data.clone(), time());
             state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
                 AuthnMethodRegistrationModeExitError::InternalCanisterError(err.to_string())
             })?;
@@ -2827,7 +2837,7 @@ mod v2_api {
             // AuthorizationKey (see verify_tentative_device). No pending
             // email-challenge drop here — match authn_method_add / OpenID add.
             anchor_management::activity_bookkeeping(&mut anchor, &authorization_key);
-            let operation = anchor_management::add_device(&mut anchor, confirmed_device);
+            let operation = anchor_management::add_device(&mut anchor, confirmed_device, time());
             state::storage_borrow_mut(|storage| storage.write(anchor)).map_err(|err| {
                 AuthnMethodConfirmationError::InternalCanisterError(err.to_string())
             })?;

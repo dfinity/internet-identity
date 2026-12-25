@@ -329,6 +329,7 @@ test.describe("Recovery phrase", () => {
               purpose: { Recovery: null },
             },
             last_authentication: [],
+            created_at: [],
           });
           // Revisit the page to see the changes
           await managePage.signOut();
