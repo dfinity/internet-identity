@@ -15,9 +15,9 @@ use ic_response_verification::verify_request_response_pair;
 use internet_identity_interface::http_gateway::{HttpRequest, HttpResponse};
 use internet_identity_interface::internet_identity::types::vc_mvp::PrepareIdAliasRequest;
 use internet_identity_interface::internet_identity::types::{
-    AuthnMethod, AuthnMethodData, CaptchaConfig, CaptchaTrigger, ChallengeAttempt, DeviceData,
-    FrontendHostname, InternetIdentityInit, InternetIdentitySynchronizedConfig, MetadataEntryV2,
-    OpenIdConfig,
+    AuthnMethod, AuthnMethodData, AuthnMethodRegisterError, CaptchaConfig, CaptchaTrigger,
+    ChallengeAttempt, DeviceData, FrontendHostname, InternetIdentityInit,
+    InternetIdentitySynchronizedConfig, MetadataEntryV2, OpenIdConfig,
 };
 use pocket_ic::{PocketIc, RejectResponse};
 use serde_bytes::ByteBuf;
@@ -446,15 +446,38 @@ fn metrics_device_registration_mode() -> Result<(), RejectResponse> {
         parse_metric(&metrics, "internet_identity_users_in_registration_mode");
     assert_eq!(challenge_count, 0f64);
 
-    api::enter_device_registration_mode(&env, canister_id, principal_1(), user_number_1)?;
-    api::enter_device_registration_mode(&env, canister_id, device_2.principal(), user_number_2)?;
+    let [registration_mode_id_1, registration_mode_id_2] =
+        ["abc12".to_string(), "def34".to_string()];
+    api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        principal_1(),
+        user_number_1,
+        Some(registration_mode_id_1),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
+    api_v2::authn_method_registration_mode_enter(
+        &env,
+        canister_id,
+        device_2.principal(),
+        user_number_2,
+        Some(registration_mode_id_2.clone()),
+    )?
+    .expect("authn_method_registration_mode_enter failed");
 
     let metrics = get_metrics(&env, canister_id);
     let (challenge_count, _) =
         parse_metric(&metrics, "internet_identity_users_in_registration_mode");
     assert_eq!(challenge_count, 2f64);
 
-    api::exit_device_registration_mode(&env, canister_id, principal_1(), user_number_1)?;
+    api_v2::authn_method_registration_mode_exit(
+        &env,
+        canister_id,
+        principal_1(),
+        user_number_1,
+        None,
+    )?
+    .expect("authn_method_registration_mode_exit failed");
 
     let metrics = get_metrics(&env, canister_id);
     let (challenge_count, _) =
@@ -464,7 +487,14 @@ fn metrics_device_registration_mode() -> Result<(), RejectResponse> {
     // long after expiry (we don't want this test to break, if we change the registration mode expiration)
     env.advance_time(Duration::from_secs(365 * 24 * 60 * 60));
     // make an update call related to tentative devices so that registration mode expiry gets checked
-    api::add_tentative_device(&env, canister_id, user_number_2, &device_data_2())?;
+    let result = api_v2::authn_method_register(
+        &env,
+        canister_id,
+        user_number_2,
+        &AuthnMethodData::from(device_data_2()),
+        Some(registration_mode_id_2),
+    )?;
+    assert_eq!(result, Err(AuthnMethodRegisterError::RegistrationModeOff));
 
     let metrics = get_metrics(&env, canister_id);
     let (challenge_count, _) =
