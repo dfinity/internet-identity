@@ -187,7 +187,7 @@ const refusing = (...anchors: bigint[]) =>
       : Promise.resolve({ Ok: null }),
   );
 
-const notAborted = new AbortController().signal;
+const unabortedSignal = new AbortController().signal;
 
 describe("registerForAnyAnchor", () => {
   beforeEach(() => {
@@ -208,7 +208,7 @@ describe("registerForAnyAnchor", () => {
     );
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).resolves.toBe(true);
 
     expect(appCalls).not.toHaveBeenCalled();
@@ -217,7 +217,7 @@ describe("registerForAnyAnchor", () => {
 
   it("registers under the first identity the canister accepts", async () => {
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).resolves.toBe(true);
 
     expect(appCalls).toHaveBeenCalledOnce();
@@ -230,7 +230,7 @@ describe("registerForAnyAnchor", () => {
     refusing(IDENTITY);
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).resolves.toBe(true);
 
     expect(appCalls.mock.calls[1][0]).toMatchObject({ anchor_number: OTHER });
@@ -240,7 +240,7 @@ describe("registerForAnyAnchor", () => {
     live.mockResolvedValue(undefined);
     refusing(IDENTITY);
 
-    await registerForAnyAnchor([IDENTITY, OTHER], app, notAborted);
+    await registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal);
 
     expect(subscribe).toHaveBeenCalledOnce();
     expect(appCalls.mock.calls[0][0]).toMatchObject({ endpoint: FRESH });
@@ -251,34 +251,36 @@ describe("registerForAnyAnchor", () => {
     refusing(IDENTITY, OTHER);
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).resolves.toBe(false);
   });
 
-  it("stops once aborted, without taking the endpoint the canister holds", async () => {
-    live.mockResolvedValue(undefined);
+  it("asks for no keys once aborted", async () => {
+    live.mockResolvedValue(held());
     const controller = new AbortController();
-    prepare.mockImplementationOnce(() => {
+    appStatus.mockImplementation(() => {
       controller.abort();
-      return Promise.resolve(subscriptionKeys);
+      return Promise.resolve([]);
     });
 
     await expect(
       registerForAnyAnchor([IDENTITY, OTHER], app, controller.signal),
     ).rejects.toThrow(controller.signal.reason);
 
-    expect(prepare).toHaveBeenCalledOnce();
+    expect(prepare).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
     expect(appCalls).not.toHaveBeenCalled();
   });
 
-  it("registers a subscription it made already when aborted", async () => {
+  // Asking for the keys already replaced the registration the canister holds, so stopping
+  // there would leave the app with none.
+  it("finishes a registration it asked the keys for when aborted", async () => {
     live.mockResolvedValue(undefined);
     refusing(IDENTITY);
     const controller = new AbortController();
-    subscribe.mockImplementationOnce(() => {
+    prepare.mockImplementationOnce(() => {
       controller.abort();
-      return Promise.resolve({ endpoint: FRESH } as PushSubscription);
+      return Promise.resolve(subscriptionKeys);
     });
 
     await expect(
@@ -295,7 +297,7 @@ describe("registerForAnyAnchor", () => {
     appCalls.mockResolvedValue({ Err: { InternalCanisterError: "no room" } });
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).rejects.toThrow();
     expect(appCalls).toHaveBeenCalledOnce();
   });
@@ -304,7 +306,7 @@ describe("registerForAnyAnchor", () => {
     appCalls.mockRejectedValue(new Error("offline"));
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app, notAborted),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).rejects.toThrow("offline");
     expect(appCalls).toHaveBeenCalledOnce();
   });

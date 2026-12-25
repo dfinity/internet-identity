@@ -201,7 +201,7 @@ const anotherAnchorMayAnswer = (error: unknown): boolean => {
 
 /** Taking the first anchor alone would let a single identity whose reference is switched off end every launch.
  * One subscription for the whole walk: minting per anchor would hand out a new endpoint for each one.
- * Rejects once `signal` is aborted, except where it subscribed already: that dropped the endpoint the canister holds. */
+ * Rejects where `signal` is aborted before the first key fetch. That fetch already replaces the registration the canister holds, so the walk finishes from there. */
 export const registerForAnyAnchor = async (
   anchors: bigint[],
   caller: ActorSubclass<_SERVICE>,
@@ -229,9 +229,6 @@ export const registerForAnyAnchor = async (
   for (const anchor of anchors) {
     try {
       const keys = await prepareSubscription(anchor, caller);
-      if (live === undefined) {
-        signal.throwIfAborted();
-      }
       // Once for the whole walk. Subscribing again would hand out a new endpoint and
       // drop the one the anchors already refused through.
       live ??= (await usableSubscription(keys)).subscription;
