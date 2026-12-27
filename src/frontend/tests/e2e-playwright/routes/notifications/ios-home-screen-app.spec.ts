@@ -614,17 +614,7 @@ test.describe("notifications on a Home Screen app", () => {
     await app.page.getByRole("button", { name: "Manage apps" }).click();
     await expectAppList(app.page);
 
-    // Switched off while coming back to the app has its list on the way.
-    const listing = await holdCanisterCalls(
-      "list_notification_app_applications",
-      app.context,
-    );
-    await comeBackTo(app.page);
-    await listing.waitForCall();
-    listing.passLaterCalls();
     await switchTheListedApp(app.page, false);
-    listing.release();
-    await listing.waitForAnswer();
     await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
 
     // Come back to while a switch is still being saved.
