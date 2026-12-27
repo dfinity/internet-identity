@@ -74,6 +74,8 @@ const SECOND_ACCOUNT_NUMBER = BigInt(7);
 const CALLBACK = `${APP_ORIGIN}/callback`;
 /** The principal the app knows the user by. */
 const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
+/** The principal of the first account, where `HINT` is that of the second one. */
+const FIRST_ACCOUNT_PRINCIPAL = "rrkah-fqaaa-aaaaa-aaaaq-cai";
 const NONCE = btoa("n".repeat(32));
 
 const REGULAR: AuthorizationFlow = { type: "regular" };
@@ -369,6 +371,13 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
         accessLevel: "full-access",
       });
     },
+    /** Records the first account of `IDENTITY_NUMBER` at the app without a number, as a
+     *  sign-in before it got its name does. */
+    rememberFirstAccount: (accountPrincipal: string) =>
+      rememberAppAccount(
+        { identityNumber: IDENTITY_NUMBER, origin: APP_ORIGIN },
+        { accountPrincipal },
+      ),
     /** Gives the first account of `IDENTITY_NUMBER` at the app `accountNumber`, as naming
      *  it does. */
     nameFirstAccount: (accountNumber: bigint) =>
@@ -1370,6 +1379,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
     it("gets no session of another account than the details before it", async () => {
       const page = await openPage();
       await page.keepSession(IDENTITY_NUMBER, SECOND_ACCOUNT_NUMBER);
+      await page.rememberFirstAccount(FIRST_ACCOUNT_PRINCIPAL);
       page.askSilentOneClick();
       page.connect();
       await page.continueToApp(flow);
@@ -1399,6 +1409,24 @@ describe("a silent 1-click window of an app with a kept session", () => {
         expect(page.responses).toEqual([answered, answered]),
       );
       expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
+    });
+
+    it("gets the session after the details where the account got its name before both", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER, SECOND_ACCOUNT_NUMBER);
+      await page.rememberFirstAccount(HINT);
+      page.askSilentOneClick();
+      page.connect();
+      page.send(details);
+      await page.continueToApp(flow);
+      await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+      page.send(SESSION);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answered, answered]),
+      );
+      expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
+      expect(page.errors).toEqual([]);
     });
 
     it("gets the details of the account of the session before them", async () => {

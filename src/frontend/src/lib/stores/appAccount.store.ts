@@ -40,7 +40,8 @@ export interface AppAccount {
   accountNumber: bigint | undefined;
 }
 
-/** How long a question still belongs to the sign-in before it: as long as the flows of
+/** How long a question still belongs to the sign-in before it, and how long the answers of
+ *  silent 1-click windows are compared with the last one: as long as the flows of
  *  `@icp-sdk/signer`'s URL transport last, after which a client starts another one. */
 const ANSWER_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -453,14 +454,16 @@ export const refreshAppAccount = async (
 };
 
 /** Authorizes the identity a 1-click sign-in signed in, with the account the app is
- *  using where that is one of this identity. */
+ *  using where that is one of this identity, and with its primary account otherwise. */
 export const authorizeOneClick = (flow: AuthorizationFlow): void => {
   const accountNumberPromise = Promise.all([
     waitForStore(authenticationStore),
     waitForStore(authorizationStore, (context) => context?.effectiveOrigin),
-  ])
-    .then(([authenticated, origin]) => refreshAppAccount(authenticated, origin))
-    .then((account) => account?.accountNumber);
+  ]).then(
+    async ([authenticated, origin]) =>
+      (await refreshAppAccount(authenticated, origin))?.accountNumber ??
+      (await findPrimaryAccountNumber(authenticated.identityNumber, origin)),
+  );
   authorizationStore.setFlow(flow);
   // 1-click flow: no access-level toggle, always full access.
   authorizationStore.authorize(accountNumberPromise, "full-access");
