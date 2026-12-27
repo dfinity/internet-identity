@@ -82,7 +82,7 @@ pub(crate) fn set_application_muted(
         )
     })
     .map_err(|err| match err {
-        StorageError::ApplicationConfigNotFound { .. } => {
+        StorageError::NotificationsNotAllowed { .. } => {
             SwitchApplicationError::NotificationsNotAllowed
         }
         err => SwitchApplicationError::StorageError(err),

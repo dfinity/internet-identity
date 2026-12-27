@@ -1734,11 +1734,17 @@ impl<M: Memory + Clone> Storage<M> {
                 .iter()
                 .any(|browser| browser.is_pointing_at(app_id));
             if !is_pointing_at_install {
-                return Err(StorageError::NotificationAppNotFound { app_id });
+                return Err(StorageError::NotificationAppNotLinked {
+                    anchor_number,
+                    app_id,
+                });
             }
             let config = self.anchor_application_config(anchor_number, application_number);
             if !is_notifying_allowed(config.as_ref()) {
-                return Err(StorageError::ApplicationConfigNotFound { anchor_number });
+                return Err(StorageError::NotificationsNotAllowed {
+                    anchor_number,
+                    application_number,
+                });
             }
         }
 
@@ -5899,6 +5905,17 @@ pub enum StorageError {
     NotificationAppNotFound {
         app_id: NotificationAppId,
     },
+    /// No browser of the identity points at the ICP Alerts install `app_id` names.
+    NotificationAppNotLinked {
+        anchor_number: AnchorNumber,
+        app_id: NotificationAppId,
+    },
+    /// The identity does not allow the app numbered `application_number` to notify it: it
+    /// never did, or withdrew the permission.
+    NotificationsNotAllowed {
+        anchor_number: AnchorNumber,
+        application_number: ApplicationNumber,
+    },
     /// Refused rather than saturated, so an id is never reissued.
     NotificationAppIdOverflow,
     ErrorUpdatingNotificationAppIdAllocator,
@@ -6025,6 +6042,21 @@ impl fmt::Display for StorageError {
             Self::NotificationAppNotFound { app_id } => {
                 write!(f, "no notification app record {app_id}")
             }
+            Self::NotificationAppNotLinked {
+                anchor_number,
+                app_id,
+            } => write!(
+                f,
+                "no browser of Identity Anchor {anchor_number} points at notification app {app_id}"
+            ),
+            Self::NotificationsNotAllowed {
+                anchor_number,
+                application_number,
+            } => write!(
+                f,
+                "Identity Anchor {anchor_number} does not allow application {application_number} \
+                 to notify it"
+            ),
             Self::NotificationAppIdOverflow => {
                 write!(f, "No notification app ids left to allocate")
             }
