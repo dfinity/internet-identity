@@ -63,6 +63,14 @@ const comparableName = (name: string): string =>
     .toLowerCase()
     .toUpperCase();
 
+/** What to call an app at `hostname` whose own name is `name`: its hostname where it has no
+ *  name, or one without a visible character. */
+export const nameOrHostname = (
+  name: string | undefined,
+  hostname: string,
+): string =>
+  name === undefined || comparableName(name) === "" ? hostname : name;
+
 /** The origins of the `apps` whose name another one also goes by. An app chooses its own
  *  name, so capitals, spaces and invisible characters tell none apart. */
 export const originsSharingAName = (

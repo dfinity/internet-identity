@@ -6,6 +6,7 @@ import type {
 } from "$lib/generated/internet_identity_types";
 import {
   identityFrom,
+  nameOrHostname,
   originsSharingAName,
   readAlertsApps,
   sortIdentities,
@@ -364,6 +365,16 @@ describe("readAlertsApps", () => {
 
     expect(apps.map(({ isMuted }) => isMuted)).toEqual([false]);
     expect(numReads).toBe(4);
+  });
+});
+
+describe("nameOrHostname", () => {
+  it.each([
+    { name: "Wallet", shownName: "Wallet" },
+    { name: undefined, shownName: "wallet.example" },
+    { name: "\u2060", shownName: "wallet.example" },
+  ])("calls an app named $name $shownName", ({ name, shownName }) => {
+    expect(nameOrHostname(name, "wallet.example")).toBe(shownName);
   });
 });
 

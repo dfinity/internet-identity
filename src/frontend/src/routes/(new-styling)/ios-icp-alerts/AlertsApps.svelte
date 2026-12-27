@@ -11,6 +11,7 @@
   import { derived } from "svelte/store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import {
+    nameOrHostname,
     originsSharingAName,
     type AlertsIdentity,
   } from "$lib/utils/notifications/alertsApps";
@@ -46,7 +47,10 @@
         originsSharingAName(
           origins.map((origin, index) => ({
             origin,
-            name: metadata[index].name ?? originLabel(appUrl(origin)),
+            name: nameOrHostname(
+              metadata[index].name,
+              originLabel(appUrl(origin)),
+            ),
           })),
         ),
     ),

@@ -5,7 +5,10 @@
   import AppLogo from "$lib/components/ui/AppLogo.svelte";
   import Toggle from "$lib/components/ui/Toggle.svelte";
   import { NOTIFICATION_APP_NAME } from "./appName";
-  import type { AlertsApp } from "$lib/utils/notifications/alertsApps";
+  import {
+    nameOrHostname,
+    type AlertsApp,
+  } from "$lib/utils/notifications/alertsApps";
 
   interface Props {
     app: AlertsApp;
@@ -22,7 +25,7 @@
 
   const metadataStore = $derived(getAppMetadataStore(app.origin));
   const hostname = $derived(originLabel(appUrl(app.origin)));
-  const name = $derived($metadataStore.name ?? hostname);
+  const name = $derived(nameOrHostname($metadataStore.name, hostname));
   const isOff = $derived(app.isMuted || app.delivery === "own-app-off");
   const isDuplicate = $derived(app.maybeNotifiesTwice && !app.isMuted);
 
