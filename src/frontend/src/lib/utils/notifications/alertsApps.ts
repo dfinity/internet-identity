@@ -53,16 +53,21 @@ export interface AppSwitch {
   isMuted: boolean;
 }
 
+/** `name` in the form that is the same for every name that differs from it only in capitals,
+ *  spaces or invisible characters. Empty where `name` has no visible character. Lowercased
+ *  before it is uppercased, as "ẞ" only becomes the "SS" that "ß" does by way of "ß". */
+const comparableName = (name: string): string =>
+  name
+    .normalize("NFKC")
+    .replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, "")
+    .toLowerCase()
+    .toUpperCase();
+
 /** The origins of the `apps` whose name another one also goes by. An app chooses its own
  *  name, so capitals, spaces and invisible characters tell none apart. */
 export const originsSharingAName = (
   apps: { origin: string; name: string }[],
 ): Set<string> => {
-  const comparableName = (name: string) =>
-    name
-      .normalize("NFKC")
-      .replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, "")
-      .toLowerCase();
   const names = apps.map(({ name }) => comparableName(name));
   return new Set(
     apps

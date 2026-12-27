@@ -402,6 +402,20 @@ describe("originsSharingAName", () => {
     ).toEqual(new Set(["https://a.example", "https://b.example"]));
   });
 
+  it.each([
+    ["Straße", "STRASSE", "STRAẞE"],
+    ["ΟΔΟΣ", "οδος", "οδοσ"],
+  ])("finds apps called %s, %s and %s by the same name", (...names) => {
+    const apps = names.map((name, index) => ({
+      origin: `https://app-${index}.example`,
+      name,
+    }));
+
+    expect(originsSharingAName(apps)).toEqual(
+      new Set(apps.map(({ origin }) => origin)),
+    );
+  });
+
   it("finds none where every name is one app's own", () => {
     expect(
       originsSharingAName([
