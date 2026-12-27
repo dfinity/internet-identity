@@ -1250,6 +1250,24 @@ describe("handleNotificationConsentRequest", () => {
       expect(sent).toHaveLength(1);
     });
 
+    it("asks only the new identity where the user switches as soon as the earlier one is authorized", async () => {
+      (authorizedStore as unknown as Writable<unknown>).set(undefined);
+      vi.mocked(resolveOptIn).mockReturnValueOnce(new Promise(() => {}));
+      const answered = run({ settle: false });
+      await new Promise((resolve) => setTimeout(resolve));
+
+      signInAs();
+      const finishSwitch = startSwitch();
+      const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+      await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
+      finishSwitch();
+      const { sent } = await answered;
+
+      unsubscribe();
+      expect(askedIdentityNumbers).toEqual([BigInt(20_000)]);
+      expect(sent).toHaveLength(1);
+    });
+
     it("stops reading back what the earlier identity allowed", async () => {
       vi.useFakeTimers();
       try {

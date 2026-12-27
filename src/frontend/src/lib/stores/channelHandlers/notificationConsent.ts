@@ -408,9 +408,14 @@ const askIdentity = async ({
   return granted;
 };
 
-/** Resolves once `signal` is aborted, which is when the user switches identity. */
+/** Resolves once `signal` is aborted, which is when the user switches identity, and at once
+ *  where it already is. */
 const waitForSwitch = (signal: AbortSignal): Promise<"yielded"> =>
   new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve("yielded");
+      return;
+    }
     signal.addEventListener("abort", () => resolve("yielded"), { once: true });
   });
 
