@@ -402,6 +402,9 @@ const askIdentity = async ({
       : readGrantedState(),
     waitForSwitch(signal),
   ]);
+  if (signal.aborted) {
+    return "yielded";
+  }
   if (granted === true && earlierOutcome === "declined") {
     notificationDeclinesStore.forget(identityNumber, origin);
   }

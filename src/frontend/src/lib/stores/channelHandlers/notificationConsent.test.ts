@@ -1218,6 +1218,29 @@ describe("handleNotificationConsentRequest", () => {
       });
     });
 
+    it('keeps the "Not now" of the earlier identity where its answer arrives as the user switches', async () => {
+      notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+      let finishRead: (granted: boolean) => void = () => {};
+      vi.mocked(readGranted).mockReturnValueOnce(
+        new Promise((resolve) => (finishRead = resolve)),
+      );
+      const answered = run({ settle: false });
+      await vi.waitFor(() => expect(readGranted).toHaveBeenCalledOnce());
+
+      finishRead(true);
+      const finishSwitch = startSwitch();
+      const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+      finishSwitch();
+      const { sent } = await answered;
+
+      unsubscribe();
+      expect(askedIdentityNumbers).toEqual([BigInt(20_000)]);
+      expect(sent).toHaveLength(1);
+      expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
+        true,
+      );
+    });
+
     it("drops a failure to read what to ask the earlier identity", async () => {
       let failRead: (error: Error) => void = () => {};
       vi.mocked(resolveOptIn).mockReturnValueOnce(
