@@ -650,6 +650,7 @@ test.describe("notifications on a Home Screen app", () => {
   test("are set up again after the list of apps is opened while the app was doing that", async ({
     browser,
     context,
+    page,
     testApp,
     identities,
     signInWithIdentity,
@@ -662,6 +663,7 @@ test.describe("notifications on a Home Screen app", () => {
       identityNumber: identities[0].identityNumber,
       signInWithIdentity,
     });
+    await joinTheRoomAndLeave(page);
     await losePushSubscription(app.page);
     const launchCalls = await holdCanisterCalls(
       "notification_app_anchors",
@@ -682,7 +684,12 @@ test.describe("notifications on a Home Screen app", () => {
     await registrationCalls.waitForCall();
     registrationCalls.release();
     await registrationCalls.waitForAnswer();
-    await expect(app.page.getByRole("switch")).toBeChecked();
+    await expectDelivery(
+      app,
+      relay,
+      "set up again",
+      "nothing arrived after ICP Alerts was set up again",
+    );
 
     await app.delete();
     await relay.close();
