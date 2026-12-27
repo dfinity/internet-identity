@@ -143,7 +143,7 @@ export const repairNotificationPath = async ({
       clearTimeout(deadline);
       if (context !== undefined) {
         isAsked = true;
-        await askToRepair(context);
+        await askToRepair(context, stopController.signal);
       }
     }
   } catch (error) {
@@ -325,26 +325,26 @@ const repairContext = async ({
  *  own request, which would otherwise ask the same question right after. */
 const askToRepair = async (
   context: NotificationConsentContext,
+  signal: AbortSignal,
 ): Promise<void> => {
   const { identityNumber, effectiveOrigin } = context;
   notificationConsentStore.setContext(context);
   try {
     // The header lets the user switch identity on this screen, and the question was
     // about the identity that signed in, so a switch ends it.
-    const outcome = await Promise.race([
+    const outcome = await checkWithin(
+      signal,
       waitForStore(notificationConsentSettledStore),
-      waitForStore(authenticationStore, (current) =>
-        current?.identityNumber !== identityNumber
-          ? ("switched" as const)
-          : undefined,
-      ),
-    ]);
+    );
+    if (signal.aborted) {
+      return;
+    }
     if (outcome === "declined") {
       const decline = get(isOneClickStore)
         ? notificationDeclinesStore.declineOnce
         : notificationDeclinesStore.decline;
       decline(identityNumber, effectiveOrigin);
-    } else if (outcome !== "switched") {
+    } else {
       notificationDeclinesStore.forget(identityNumber, effectiveOrigin);
     }
   } finally {

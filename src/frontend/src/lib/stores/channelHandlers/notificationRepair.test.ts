@@ -473,6 +473,23 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
     ).toBe(false);
   });
 
+  it('drops a "Not now" where the user switches right after it', async () => {
+    notificationDeclinesStore.forget(IDENTITY_NUMBER, "https://app.example");
+    const repaired = repairDisabled(true);
+    await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+    signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
+
+    await expect(repaired).resolves.toBe("identity-changed");
+    expect(
+      notificationDeclinesStore.isDeclined(
+        IDENTITY_NUMBER,
+        "https://app.example",
+      ),
+    ).toBe(false);
+  });
+
   it('asks nothing while a "Not now" is remembered', async () => {
     notificationDeclinesStore.decline(IDENTITY_NUMBER, "https://app.example");
 
