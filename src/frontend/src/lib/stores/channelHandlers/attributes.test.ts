@@ -1,3 +1,4 @@
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
@@ -746,8 +747,10 @@ describe("handleIcrc3ConsentAttributes", () => {
 });
 
 describe("silent ii-icrc3-attributes requests", () => {
+  /** The email address a 1-click sign-in with Google shares by itself. */
   const GOOGLE_EMAIL_KEY = `openid:${GOOGLE_ISSUER}:email`;
-  const INTERACTION_REQUIRED = {
+  /** What the app gets when the user would have to be asked. */
+  const INTERACTION_REQUIRED_RESPONSE = {
     jsonrpc: "2.0",
     id: "details",
     error: { code: 3002, message: "Interaction required" },
@@ -808,10 +811,13 @@ describe("silent ii-icrc3-attributes requests", () => {
       screenClaims,
       /** Signs in with 1-click as an identity whose canister calls go to `actor`. */
       signInWithOneClick: (actor: Record<string, unknown>) => {
-        (authenticationStore as unknown as Writable<unknown>).set({
+        const authenticated = {
           identityNumber: BigInt(10_000),
+          identity: new AnonymousIdentity(),
+          authMethod: { passkey: { credentialId: new Uint8Array() } },
           actor,
-        });
+        };
+        void authenticationStore.set(authenticated);
         authorizationStore.setFlow({
           type: "1-click-openid",
           issuer: GOOGLE_ISSUER,
@@ -830,7 +836,7 @@ describe("silent ii-icrc3-attributes requests", () => {
 
     await handling;
 
-    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
     expect(errors).toEqual([]);
     expect(consentContexts).toEqual([undefined]);
     expect(screenClaims).toEqual([false]);
@@ -866,7 +872,7 @@ describe("silent ii-icrc3-attributes requests", () => {
     authorizationStore.setFlow({ type: "regular" });
     await handling;
 
-    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
     expect(errors).toEqual([]);
     expect(consentContexts).toEqual([undefined]);
     expect(screenClaims).toEqual([false]);
@@ -887,32 +893,39 @@ describe("silent ii-icrc3-attributes requests", () => {
     expect(responses).toEqual([]);
   });
 
-  /** The canister calls of an identity that holds `available`: `prepared` is what
-   *  `prepare_icrc3_attributes` returns. */
+  /** The canister calls of an identity that holds `availableAttributes`:
+   *  `prepareResult` is what `prepare_icrc3_attributes` returns. */
   const createActor = (
-    available: ListAvailableAttributesResponse,
-    prepared: Record<string, unknown>,
+    availableAttributes: ListAvailableAttributesResponse,
+    prepareResult: Record<string, unknown>,
   ) => ({
-    list_available_attributes: vi.fn(() => Promise.resolve({ Ok: available })),
-    prepare_icrc3_attributes: vi.fn(() => Promise.resolve(prepared)),
+    list_available_attributes: vi.fn(() =>
+      Promise.resolve({ Ok: availableAttributes }),
+    ),
+    prepare_icrc3_attributes: vi.fn(() => Promise.resolve(prepareResult)),
     get_icrc3_attributes: () =>
       Promise.resolve({ Ok: { signature: bytes("signature") } }),
   });
-  const CERTIFIED = { Ok: { message: bytes("message") } };
-  const CONSENT_REQUIRED = { Err: { ConsentRequired: null } };
-  const ANSWERED = {
+  /** What `prepare_icrc3_attributes` returns when it certifies the details. */
+  const CERTIFIED_RESULT = { Ok: { message: bytes("message") } };
+  /** What `prepare_icrc3_attributes` returns when the user has to choose again. */
+  const CONSENT_REQUIRED_RESULT = { Err: { ConsentRequired: null } };
+  /** What the app gets for a message and signature from `createActor`. */
+  const ANSWERED_RESPONSE = {
     jsonrpc: "2.0",
     id: "details",
     result: { data: btoa("message"), signature: btoa("signature") },
   };
+  /** The key the identity's name from Google is listed under. */
   const NAME_KEY = `openid:${GOOGLE_ISSUER}:name`;
+  /** An email address from another provider than the 1-click sign-in uses. */
   const OTHER_EMAIL_KEY = "openid:https://other.example.com:email";
 
   it.each([
     {
       name: "shared before",
       keys: ["name"],
-      available: [
+      availableAttributes: [
         [
           NAME_KEY,
           bytes("Alice"),
@@ -928,7 +941,7 @@ describe("silent ii-icrc3-attributes requests", () => {
     {
       name: "shared before as an email address from any source",
       keys: ["email"],
-      available: [
+      availableAttributes: [
         [
           OTHER_EMAIL_KEY,
           bytes("alice@example.com"),
@@ -943,7 +956,7 @@ describe("silent ii-icrc3-attributes requests", () => {
     },
   ])(
     "are answered after a 1-click sign-in for details $name",
-    async ({ keys, available }) => {
+    async ({ keys, availableAttributes }) => {
       const {
         signInWithOneClick,
         handling,
@@ -953,21 +966,23 @@ describe("silent ii-icrc3-attributes requests", () => {
         screenClaims,
       } = await requestSilently({ params: { keys }, isOneClickSignIn: true });
 
-      signInWithOneClick(createActor(available, CERTIFIED));
+      signInWithOneClick(createActor(availableAttributes, CERTIFIED_RESULT));
       await handling;
 
-      expect(responses).toEqual([ANSWERED]);
+      expect(responses).toEqual([ANSWERED_RESPONSE]);
       expect(errors).toEqual([]);
       expect(consentContexts).toEqual([undefined]);
       expect(screenClaims).toEqual([false]);
     },
   );
 
-  const DECLINED_SCOPED = {
+  /** The user declined a detail an app asked for by its source. */
+  const DECLINED_SCOPED_CHOICE = {
     previous_choice: [{ Declined: null }],
     previous_choice_unscoped: [],
   } satisfies AttributeMetadata;
-  const DECLINED_UNSCOPED = {
+  /** The user declined a detail an app asked for from any source. */
+  const DECLINED_UNSCOPED_CHOICE = {
     previous_choice: [],
     previous_choice_unscoped: [{ Declined: null }],
   } satisfies AttributeMetadata;
@@ -978,63 +993,68 @@ describe("silent ii-icrc3-attributes requests", () => {
       keys: [OTHER_EMAIL_KEY],
       actor: createActor(
         [[OTHER_EMAIL_KEY, bytes("alice@example.com"), []]],
-        CONSENT_REQUIRED,
+        CONSENT_REQUIRED_RESULT,
       ),
     },
     {
+      // Also what the canister reports when the user chose about a value that is gone since.
       name: "a detail the identity does not have",
       keys: [OTHER_EMAIL_KEY],
-      actor: createActor([], CERTIFIED),
+      actor: createActor([], CERTIFIED_RESULT),
     },
     {
       name: "a name the identity has",
       keys: ["name"],
-      actor: createActor([[NAME_KEY, bytes("Alice"), []]], CONSENT_REQUIRED),
+      actor: createActor(
+        [[NAME_KEY, bytes("Alice"), []]],
+        CONSENT_REQUIRED_RESULT,
+      ),
     },
     {
       name: "a name the identity does not have",
       keys: ["name"],
-      actor: createActor([], CERTIFIED),
+      actor: createActor([], CERTIFIED_RESULT),
     },
     {
-      name: "an email address from any source",
+      name: "an email address from any source, when the identity has none",
       keys: ["email"],
-      actor: createActor([], CONSENT_REQUIRED),
+      actor: createActor([], CONSENT_REQUIRED_RESULT),
     },
     {
       name: "a detail declined before that the identity has",
       keys: [OTHER_EMAIL_KEY],
       actor: createActor(
-        [[OTHER_EMAIL_KEY, bytes("alice@example.com"), [DECLINED_SCOPED]]],
-        CERTIFIED,
+        [
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_SCOPED_CHOICE],
+          ],
+        ],
+        CERTIFIED_RESULT,
       ),
-    },
-    {
-      // The canister reports an earlier choice only with a value the identity holds.
-      name: "a detail declined before that the identity no longer has",
-      keys: [OTHER_EMAIL_KEY],
-      actor: createActor([], CERTIFIED),
     },
     {
       name: "a name declined before that the identity has",
       keys: ["name"],
       actor: createActor(
-        [[NAME_KEY, bytes("Alice"), [DECLINED_UNSCOPED]]],
-        CERTIFIED,
+        [[NAME_KEY, bytes("Alice"), [DECLINED_UNSCOPED_CHOICE]]],
+        CERTIFIED_RESULT,
       ),
     },
     {
       name: "an email address from any source declined before, with an email address",
       keys: ["email"],
       actor: createActor(
-        [[OTHER_EMAIL_KEY, bytes("alice@example.com"), [DECLINED_UNSCOPED]]],
-        CERTIFIED,
+        [
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_UNSCOPED_CHOICE],
+          ],
+        ],
+        CERTIFIED_RESULT,
       ),
-    },
-    {
-      name: "an email address from any source declined before, without one",
-      keys: ["email"],
-      actor: createActor([], CERTIFIED),
     },
     {
       name: "a detail declined before beside one shared before",
@@ -1051,15 +1071,19 @@ describe("silent ii-icrc3-attributes requests", () => {
               },
             ],
           ],
-          [OTHER_EMAIL_KEY, bytes("alice@example.com"), [DECLINED_SCOPED]],
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_SCOPED_CHOICE],
+          ],
         ],
-        CERTIFIED,
+        CERTIFIED_RESULT,
       ),
     },
     {
       name: "a detail that does not exist",
       keys: ["favorite_color"],
-      actor: createActor([], CERTIFIED),
+      actor: createActor([], CERTIFIED_RESULT),
     },
     {
       name: "a detail that does not exist beside one shared before",
@@ -1077,16 +1101,11 @@ describe("silent ii-icrc3-attributes requests", () => {
             ],
           ],
         ],
-        CERTIFIED,
+        CERTIFIED_RESULT,
       ),
     },
-    {
-      name: "a detail shared before that the identity no longer has",
-      keys: [OTHER_EMAIL_KEY],
-      actor: createActor([], CERTIFIED),
-    },
   ])(
-    "are refused after a 1-click sign-in for a detail that was not shared before or is gone: $name",
+    "are refused after a 1-click sign-in for a detail that was not shared before: $name",
     async ({ keys, actor }) => {
       const {
         signInWithOneClick,
@@ -1100,7 +1119,7 @@ describe("silent ii-icrc3-attributes requests", () => {
       signInWithOneClick(actor);
       await handling;
 
-      expect(responses).toEqual([INTERACTION_REQUIRED]);
+      expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
       expect(errors).toEqual([]);
       expect(consentContexts).toEqual([undefined]);
       expect(screenClaims).toEqual([false]);
@@ -1129,16 +1148,17 @@ describe("silent ii-icrc3-attributes requests", () => {
             ],
           ],
         ],
-        CONSENT_REQUIRED,
+        CONSENT_REQUIRED_RESULT,
       ),
     );
     await handling;
 
-    expect(responses).toEqual([INTERACTION_REQUIRED]);
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
     expect(errors).toEqual([]);
   });
 
-  const NAME_SHARED_BEFORE = [
+  /** What an identity holds whose user shared its name with the app before. */
+  const ATTRIBUTES_WITH_SHARED_NAME = [
     [
       NAME_KEY,
       bytes("Alice"),
@@ -1193,13 +1213,13 @@ describe("silent ii-icrc3-attributes requests", () => {
       });
 
       signInWithOneClick({
-        ...createActor(NAME_SHARED_BEFORE, CERTIFIED),
+        ...createActor(ATTRIBUTES_WITH_SHARED_NAME, CERTIFIED_RESULT),
         ...failingCall,
       });
       await vi.runAllTimersAsync();
       await handling;
 
-      expect(responses).toEqual([INTERACTION_REQUIRED]);
+      expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
       expect(errors).toEqual([]);
       expect(consentContexts).toEqual([undefined]);
       expect(screenClaims).toEqual([false]);

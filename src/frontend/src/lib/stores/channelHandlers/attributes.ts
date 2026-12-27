@@ -108,10 +108,6 @@ export const isKnownAttributeKey = (key: string): boolean => {
   );
 };
 
-/** Whether `key` asks for an email address from any source. */
-const isUnscopedEmailKey = (key: string): boolean =>
-  key === "email" || key === "verified_email";
-
 /** Serialize ICRC-3 consent requests so the user only ever sees one
  *  consent screen at a time — if a (possibly malicious) dapp sends several
  *  in parallel, each `setContext` would otherwise overwrite the previous
@@ -677,7 +673,7 @@ const hasSharedEveryKey = async (params: {
   requestedKeys: string[];
 }): Promise<boolean> => {
   const { authenticated, accountNumber, origin, requestedKeys } = params;
-  const available = await authenticated.actor
+  const availableAttributes = await authenticated.actor
     .list_available_attributes({
       identity_number: authenticated.identityNumber,
       attributes: [],
@@ -688,7 +684,7 @@ const hasSharedEveryKey = async (params: {
     .then(throwCanisterError);
 
   return requestedKeys.every((key) =>
-    resolveAttributeGroups([key], available).some(({ options }) =>
+    resolveAttributeGroups([key], availableAttributes).some(({ options }) =>
       options.some(
         ({ previousChoice }) =>
           previousChoice !== undefined && "Shared" in previousChoice,
@@ -1023,6 +1019,13 @@ export const handleIcrc3OneClickSsoAttributes =
  * have nothing to certify). Pairs with `handleIcrc3OneClickOpenIdAttributes`
  * and `handleIcrc3OneClickSsoAttributes`: returns early when either of those
  * handlers will take the request.
+ *
+ * A silent request, on a page opened with `prompt=none`, never asks the user. Without a
+ * 1-click sign-in it is refused at once with `INTERACTION_REQUIRED_ERROR_CODE` (3002).
+ * After one, it is answered where it asks for no details, or only for ones the user
+ * shared with this app before and has no new choice to make about. Otherwise, or when
+ * sharing those again fails, it is refused with the same error, except where the app's
+ * derivation origin is not allowed: that shows the error screen and sends no answer.
  */
 export const handleIcrc3ConsentAttributes =
   (channel: Channel, onError: (error: ChannelError) => void) =>
@@ -1094,7 +1097,11 @@ export const handleIcrc3ConsentAttributes =
       try {
         // Only unscoped email/verified_email; scoped keys are pinned to
         // a source that the inline verify wizard can't satisfy.
-        const requestedEmailKeys = requestedKeys.filter(isUnscopedEmailKey);
+        const requestedEmailKeys = requestedKeys.filter((key) => {
+          if (extractScope(key) !== undefined) return false;
+          const name = extractAttributeName(key);
+          return name === "email" || name === "verified_email";
+        });
         const emailRequested = requestedEmailKeys.length > 0;
 
         // The authorization the previous pass asked with. Switching back to its

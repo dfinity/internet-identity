@@ -138,6 +138,34 @@ test.describe("requests sent together", () => {
     ]);
   });
 
+  test("refuses silent details at once and goes on with the sign-in", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const authPage = await scriptedApp.open(
+      [signInRequest(), attributesRequest(["email"])],
+      { query: { prompt: "none" } },
+    );
+    expect((await scriptedApp.response("attributes")).error).toEqual({
+      code: 3002,
+      message: "Interaction required",
+    });
+    await scriptedApp.expectUnanswered("sign-in");
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "redirect",
+    ]);
+  });
+
   const orders = [
     ["sign-in", "notifications", "attributes"],
     ["attributes", "sign-in", "notifications"],

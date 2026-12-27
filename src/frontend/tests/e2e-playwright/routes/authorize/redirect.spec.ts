@@ -5,6 +5,7 @@ import {
   ALTERNATE_OPENID_PORT,
   DEFAULT_OPENID_PORT,
 } from "../../fixtures/openid";
+import { attributesRequest, signInRequest } from "../../fixtures/scriptedApp";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
 import { addVirtualAuthenticator, fromBase64, II_URL } from "../../utils";
 
@@ -226,18 +227,23 @@ test.describe("Authorize over the redirect transport", () => {
 });
 
 test.describe("Silent requests for details over the redirect transport", () => {
-  test("are refused without showing anything", async ({ redirectApp }) => {
-    await redirectApp.open([redirectApp.detailsRequest(["email"])], {
+  test("are refused without showing anything", async ({
+    redirectApp,
+    page,
+    authorizeScreens,
+  }) => {
+    await redirectApp.open([attributesRequest(["email"])], {
       prompt: "none",
     });
 
     expect(await redirectApp.responses()).toEqual([
       {
         jsonrpc: "2.0",
-        id: "details",
+        id: "attributes",
         error: { code: 3002, message: "Interaction required" },
       },
     ]);
+    await authorizeScreens.expectShown(page, []);
   });
 
   test("are answered after a 1-click sign-in for the details it shares by itself", async ({
@@ -248,10 +254,10 @@ test.describe("Silent requests for details over the redirect transport", () => {
   }) => {
     const { issuer, id, claims } = openIdUsers[0];
     const emailKey = `openid:${issuer.url}:email`;
-    await redirectApp.open(
-      [redirectApp.signInRequest(), redirectApp.detailsRequest([emailKey])],
-      { prompt: "none", openid: issuer.url },
-    );
+    await redirectApp.open([signInRequest(), attributesRequest([emailKey])], {
+      prompt: "none",
+      openid: issuer.url,
+    });
     await signInWithOpenId(page, id);
 
     const [signInResponse, detailsResponse] = await redirectApp.responses();
@@ -260,7 +266,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
       result: { signerDelegation: expect.any(Array) },
     });
     expect(detailsResponse).toMatchObject({
-      id: "details",
+      id: "attributes",
       result: { data: expect.any(String) },
     });
     expect(decodeIcrc3TextEntries(detailsResponse.result.data)).toMatchObject({
@@ -275,13 +281,10 @@ test.describe("Silent requests for details over the redirect transport", () => {
     signInWithOpenId,
   }) => {
     const { issuer, id } = openIdUsers[0];
-    await redirectApp.open(
-      [redirectApp.signInRequest(), redirectApp.detailsRequest([])],
-      {
-        prompt: "none",
-        openid: issuer.url,
-      },
-    );
+    await redirectApp.open([signInRequest(), attributesRequest([])], {
+      prompt: "none",
+      openid: issuer.url,
+    });
     await signInWithOpenId(page, id);
 
     const [signInResponse, detailsResponse] = await redirectApp.responses();
@@ -290,7 +293,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
       result: { signerDelegation: expect.any(Array) },
     });
     expect(detailsResponse).toMatchObject({
-      id: "details",
+      id: "attributes",
       result: { data: expect.any(String) },
     });
     expect(
@@ -308,19 +311,18 @@ test.describe("Silent requests for details over the redirect transport", () => {
     attributeConsentView,
   }) => {
     const { issuer, id, claims } = openIdUsers[0];
-    await redirectApp.open(
-      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
-      { openid: issuer.url },
-    );
+    await redirectApp.open([signInRequest(), attributesRequest(["name"])], {
+      openid: issuer.url,
+    });
     await signInWithOpenId(page, id);
     await attributeConsentView(page).accept();
     await redirectApp.responses();
     await page.context().clearCookies();
 
-    await redirectApp.open(
-      [redirectApp.signInRequest(), redirectApp.detailsRequest(["name"])],
-      { prompt: "none", openid: issuer.url },
-    );
+    await redirectApp.open([signInRequest(), attributesRequest(["name"])], {
+      prompt: "none",
+      openid: issuer.url,
+    });
     await signInWithOpenId(page, id);
 
     const [signInResponse, detailsResponse] = await redirectApp.responses();
@@ -329,7 +331,7 @@ test.describe("Silent requests for details over the redirect transport", () => {
       result: { signerDelegation: expect.any(Array) },
     });
     expect(detailsResponse).toMatchObject({
-      id: "details",
+      id: "attributes",
       result: { data: expect.any(String) },
     });
     expect(decodeIcrc3TextEntries(detailsResponse.result.data)).toMatchObject({
@@ -355,16 +357,16 @@ test.describe("Silent requests for details over the redirect transport", () => {
       signInWithOpenId,
     }) => {
       const { issuer, id } = openIdUsers[0];
-      await redirectApp.open(
-        [redirectApp.signInRequest(), redirectApp.detailsRequest(keys)],
-        { prompt: "none", openid: issuer.url },
-      );
+      await redirectApp.open([signInRequest(), attributesRequest(keys)], {
+        prompt: "none",
+        openid: issuer.url,
+      });
       await signInWithOpenId(page, id);
 
       const [, detailsResponse] = await redirectApp.responses();
       expect(detailsResponse).toEqual({
         jsonrpc: "2.0",
-        id: "details",
+        id: "attributes",
         error: { code: 3002, message: "Interaction required" },
       });
     });

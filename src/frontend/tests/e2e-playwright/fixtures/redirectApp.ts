@@ -1,7 +1,7 @@
-import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
 import { test as base, type Page } from "@playwright/test";
 import { z } from "zod";
-import { II_URL, TEST_APP_URL, toBase64 } from "../utils";
+import { II_URL, TEST_APP_URL } from "../utils";
+import type { AppRequest } from "./scriptedApp";
 
 /** Where the test app declares that it takes responses. */
 const CALLBACK_URL = new URL("/callback", TEST_APP_URL).href;
@@ -9,13 +9,7 @@ const CALLBACK_URL = new URL("/callback", TEST_APP_URL).href;
 /** Told back to the app with the responses, so it can match them to its requests. */
 const REQUEST_STATE = "redirect-app";
 
-/** A JSON-RPC request to Internet Identity, named by its `id`. */
-interface AppRequest {
-  id: string;
-  method: string;
-  params: Record<string, unknown>;
-}
-
+/** The batch of JSON-RPC responses Internet Identity puts in the callback URL. */
 const ResponsesSchema = z.array(
   z.object({
     jsonrpc: z.literal("2.0"),
@@ -36,28 +30,6 @@ export class RedirectApp {
 
   constructor(page: Page) {
     this.#page = page;
-  }
-
-  /** A standard ICRC-34 sign-in for a key that signs nothing here. */
-  signInRequest(): AppRequest {
-    const publicKey = Ed25519KeyIdentity.generate().getPublicKey().toDer();
-    return {
-      id: "sign-in",
-      method: "icrc34_delegation",
-      params: { publicKey: toBase64(new Uint8Array(publicKey)) },
-    };
-  }
-
-  /** A request for the details named by `keys`. */
-  detailsRequest(keys: string[]): AppRequest {
-    return {
-      id: "details",
-      method: "ii-icrc3-attributes",
-      params: {
-        keys,
-        nonce: toBase64(crypto.getRandomValues(new Uint8Array(32))),
-      },
-    };
   }
 
   /** Goes to Internet Identity with `requests` in one batch, and `query` in its URL. */
