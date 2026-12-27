@@ -725,6 +725,7 @@
         }
         // The primary account gets a number with its first name.
         const [accountNumber] = accounts[index].account_number;
+        isEditAccountDialogVisibleForNumber = accountNumber;
         rememberAccountUpdate({
           identityNumber: authenticated.identityNumber,
           effectiveOrigin,

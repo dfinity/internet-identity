@@ -113,11 +113,12 @@ test("Create another account, make it default and authorize with it", async ({
   expect(secondaryPrincipal).not.toEqual(primaryPrincipal);
 });
 
-test("Rename primary account and authorize with it", async ({
+test("Rename primary account, make it default and authorize with it", async ({
   page,
   identities,
   addAuthenticatorForIdentity,
   signInWithIdentity,
+  holdCanisterCalls,
 }) => {
   const primaryPrincipal = await authorize(page, async (authPage) => {
     await signInWithIdentity(authPage, identities[0].identityNumber);
@@ -145,7 +146,21 @@ test("Rename primary account and authorize with it", async ({
       .getByRole("button", { name: "Edit My Test Dapp account" })
       .click();
     await authPage.getByLabel("Account name").fill("Renamed account");
+    await authPage
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .check();
+    const defaultCalls = await holdCanisterCalls("set_default_account");
     await authPage.getByRole("button", { name: "Save changes" }).click();
+    await defaultCalls.waitForCall();
+    await new AuthorizePage(authPage).expectAccountDialogHeld(
+      "Saving changes...",
+    );
+    // "Work account" is still the default one here.
+    await expect(
+      authPage.getByRole("radio", { name: "Renamed account" }),
+    ).toBeChecked();
+    defaultCalls.release();
+    await expect(authPage.getByRole("dialog")).toBeHidden({ timeout: 15_000 });
     await expect(
       authPage.getByRole("radio", { name: "Renamed account" }),
     ).toBeChecked();
@@ -199,7 +214,7 @@ test("Rename secondary account and authorize with it", async ({
   expect(secondaryPrincipal).not.toEqual(primaryPrincipal);
 });
 
-test("The account dialog closes where creating or renaming an account fails, and opens again", async ({
+test("The account dialog closes where creating or renaming an account or making it the default fails, and opens again", async ({
   page,
   identities,
   signInWithIdentity,
@@ -208,9 +223,9 @@ test("The account dialog closes where creating or renaming an account fails, and
   await authorize(page, async (authPage) => {
     const dialog = authPage.getByRole("dialog");
     await signInWithIdentity(authPage, identities[0].identityNumber);
-    await authPage
-      .getByRole("switch", { name: "Show all options" })
-      .setChecked(true);
+    await new AuthorizePage(authPage).addAccount("Default account", {
+      isDefaultSignIn: true,
+    });
 
     const createCalls = await holdCanisterCalls("create_account");
     await authPage.getByRole("button", { name: "Add another account" }).click();
@@ -219,15 +234,34 @@ test("The account dialog closes where creating or renaming an account fails, and
     await createCalls.waitForCall();
     createCalls.refuse();
     await expect(dialog).toBeHidden({ timeout: 15_000 });
-    await expect(authPage.getByRole("radio")).toHaveCount(1);
+    await expect(authPage.getByRole("radio")).toHaveCount(2);
     await authPage.getByRole("button", { name: "Add another account" }).click();
     await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toBeHidden();
 
-    const renameCalls = await holdCanisterCalls("update_account");
+    const defaultCalls = await holdCanisterCalls("set_default_account");
+    await authPage
+      .getByRole("button", { name: "Edit My Test Dapp account" })
+      .click();
+    await dialog.getByLabel("Account name").fill("Named account");
+    await dialog
+      .getByRole("checkbox", { name: "Set as default sign-in" })
+      .check();
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await defaultCalls.waitForCall();
+    defaultCalls.refuse();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
     const editButton = authPage.getByRole("button", {
-      name: "Edit My Test Dapp account",
+      name: "Edit Named account",
     });
+    await editButton.click();
+    await expect(
+      dialog.getByRole("checkbox", { name: "Set as default sign-in" }),
+    ).not.toBeChecked();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toBeHidden();
+
+    const renameCalls = await holdCanisterCalls("update_account");
     await editButton.click();
     await dialog.getByLabel("Account name").fill("Renamed account");
     await dialog.getByRole("button", { name: "Save changes" }).click();
