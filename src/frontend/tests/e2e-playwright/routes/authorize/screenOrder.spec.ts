@@ -1827,17 +1827,16 @@ test.describe("an app that hints at its user", () => {
       otherUser.id,
     );
     await accountReads.waitForCall();
-    await authPage
-      .getByRole("dialog")
-      .getByRole("button", { name: "Close" })
-      .click();
+    await new AuthorizePage(authPage).expectAccountDialogHeld(
+      "Creating account...",
+    );
+    await expect(addAccountButton).toBeHidden();
+    accountReads.release();
+    await expect(authPage.getByRole("dialog")).toBeHidden({ timeout: 15_000 });
+
     const allOptionsSwitch = authPage.getByRole("switch", {
       name: "Show all options",
     });
-    await expect(allOptionsSwitch).toBeVisible();
-    await expect(addAccountButton).toBeHidden();
-    accountReads.release();
-
     const travelAccount = authPage.getByRole("radio", {
       name: "Travel account",
     });
