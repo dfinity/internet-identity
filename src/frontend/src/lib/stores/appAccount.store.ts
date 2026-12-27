@@ -444,6 +444,30 @@ export const continueInRegularFlow = (): void => {
   authorizationStore.setFlow({ type: "regular" });
 };
 
+/** The identity this window answers silent 1-click requests for. */
+let silentIdentityNumber: bigint | undefined;
+
+/** Whether a silent 1-click window, where a kept session and the sign-in at the provider can
+ *  be of two identities, may answer for `identityNumber`. Every answer has to be for the
+ *  identity of the first one. Details asked for at `questionOrigin` also have to be for the
+ *  identity this tab signed that origin in with before, if it remembers one. Always `true`
+ *  in other windows. Call it right before sending. */
+export const claimSilentAnswer = (
+  identityNumber: bigint,
+  questionOrigin?: string,
+): boolean => {
+  const { prompt, isOneClick, hint } = get(authorizationPromptStore);
+  if (prompt !== "none" || isOneClick !== true) {
+    return true;
+  }
+  const signedInAccount =
+    questionOrigin !== undefined
+      ? findSignedInAccount(questionOrigin, hint)
+      : undefined;
+  silentIdentityNumber ??= signedInAccount?.identityNumber ?? identityNumber;
+  return silentIdentityNumber === identityNumber;
+};
+
 let accountSelection: Promise<void> | undefined;
 
 /**

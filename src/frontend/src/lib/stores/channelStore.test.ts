@@ -1,4 +1,12 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import "fake-indexeddb/auto";
 import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
@@ -31,6 +39,18 @@ vi.mock("$lib/globals", async () => {
     notificationsEnabled: () => true,
   };
 });
+/** The canister, asked with a kept session, which it still holds. */
+vi.mock("@icp-sdk/core/agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@icp-sdk/core/agent")>();
+  return {
+    ...actual,
+    HttpAgent: { ...actual.HttpAgent, createSync: () => ({}) },
+    Actor: {
+      ...actual.Actor,
+      createActor: () => ({ check_session: () => Promise.resolve(true) }),
+    },
+  };
+});
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
@@ -47,6 +67,9 @@ const QUESTION_ORIGIN = "https://rrkah-fqaaa-aaaaa-aaaaq-cai.icp0.io";
 const ISSUER = "https://accounts.example.com";
 const SSO_DOMAIN = "example.org";
 const IDENTITY_NUMBER = BigInt(10_000);
+const OTHER_IDENTITY_NUMBER = BigInt(10_001);
+/** Where the app gets its answers over the redirect transport. */
+const CALLBACK = `${APP_ORIGIN}/callback`;
 /** The principal the app knows the user by. */
 const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
 const NONCE = btoa("n".repeat(32));
@@ -176,6 +199,9 @@ const createActor = async () => {
   const respondWith = (value: unknown) => () => Promise.resolve({ Ok: value });
 
   return {
+    get_accounts: respondWith([
+      { name: [], origin: APP_ORIGIN, account_number: [], last_used: [] },
+    ]),
     prepare_account_delegation: respondWith({ user_key, expiration }),
     get_account_delegation: respondWith(signed_delegation),
     prepare_account_session: respondWith({
@@ -229,7 +255,8 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/authorization.store");
   const { appAccountStore, authorizeOneClick } =
     await import("$lib/stores/appAccount.store");
-  const { rememberAppAccount } = await import("$lib/stores/app-session.store");
+  const { purgeAppSessions, rememberAppAccount, storeAppSession } =
+    await import("$lib/stores/app-session.store");
   const { lastUsedIdentitiesStore } =
     await import("$lib/stores/last-used-identities.store");
   const { authorizeScreenStore } =
@@ -285,9 +312,10 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     /** The canister calls and the answers to the app, in the order they were made. */
     steps,
     send,
-    /** Opens the window with `prompt=none` and a 1-click sign-in in its URL. */
-    askSilentOneClick: () =>
-      authorizationPromptStore.set({ prompt: "none", isOneClick: true }),
+    /** Opens the window with `prompt=none`, a 1-click sign-in and `hint`, if any, in its
+     *  URL. */
+    askSilentOneClick: (hint?: string) =>
+      authorizationPromptStore.set({ prompt: "none", isOneClick: true, hint }),
     /** Opens the window with `hint`, in a browser that knows it as the user's first
      *  account at `origin`. */
     openWithHint: async (hint: string, origin: string) => {
@@ -304,6 +332,27 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
       );
       authorizationPromptStore.set({ hint });
     },
+    /** Keeps a session of `identityNumber` at the app, and no other one. */
+    keepSession: async (identityNumber: bigint) => {
+      await purgeAppSessions(IDENTITY_NUMBER);
+      await purgeAppSessions(OTHER_IDENTITY_NUMBER);
+      const sessionKey = await ECDSAKeyIdentity.generate();
+      const expiresAtMillis = Date.now() + 60 * 60 * 1000;
+      const chain = await DelegationChain.create(
+        await ECDSAKeyIdentity.generate(),
+        sessionKey.getPublicKey(),
+        new Date(expiresAtMillis),
+      );
+      const account = { identityNumber, origin: APP_ORIGIN };
+      await rememberAppAccount(account, { accountPrincipal: HINT });
+      await storeAppSession(account, {
+        keyPair: sessionKey.getKeyPair(),
+        chainJson: JSON.stringify(chain.toJSON()),
+        expiresAtMillis,
+        sessionId: BigInt(1),
+        accessLevel: "full-access",
+      });
+    },
     appAccount: () => get(appAccountStore),
     /** The origin the sign-in screens are open for. */
     requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
@@ -311,6 +360,51 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
+    },
+    /** Loads the page with `requests` over the redirect transport, or without any as the
+     *  provider's redirect back does. Returns the answers the app got, once it did. */
+    visit: (requests?: JsonRequest[]) => {
+      const assign = vi.fn<(url: string) => void>();
+      const hash =
+        requests !== undefined
+          ? `#${new URLSearchParams({
+              message: JSON.stringify(requests),
+              callback: CALLBACK,
+              state: "state",
+            })}`
+          : "";
+      vi.stubGlobal("location", {
+        href: `${window.origin}/authorize${hash}`,
+        origin: window.origin,
+        pathname: "/authorize",
+        search: "",
+        hash,
+        assign,
+      });
+      // No app opened this page.
+      vi.stubGlobal("opener", null);
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ callbacks: [CALLBACK] })),
+      );
+      const storedFlow = sessionStorage.getItem("ii-icrc167-url-flow");
+      channelStore.establish(
+        requests === undefined && storedFlow !== null
+          ? {
+              allowedOrigin: APP_ORIGIN,
+              resumeToken: JSON.parse(storedFlow).resumeToken,
+            }
+          : undefined,
+      );
+      return (): JsonResponse[] => {
+        const [deliveryUrl] = assign.mock.calls.flat();
+        return deliveryUrl === undefined
+          ? []
+          : JSON.parse(
+              new URLSearchParams(new URL(deliveryUrl).hash.slice(1)).get(
+                "message",
+              ) ?? "[]",
+            );
+      };
     },
     isConnected: () => get(channelStore) !== undefined,
     /** Signs in and continues to the app, as the user does at a sign-in of kind `flow`.
@@ -1056,6 +1150,177 @@ describe("the order of an app's requests", () => {
       expect(page.responses).toEqual([]);
     },
   );
+});
+
+describe("a silent 1-click window of an app with a kept session", () => {
+  const SESSION = requestOf({
+    name: "sessionDelegation",
+    ...ORDER_CASES.sessionDelegation,
+  });
+  const DETAILS = [
+    {
+      flow: ONE_CLICK_OPENID,
+      details: requestOf({
+        name: "details",
+        ...ORDER_CASES.oneClickOpenIdAttributes,
+      }),
+    },
+    {
+      flow: ONE_CLICK_SSO,
+      details: requestOf({
+        name: "details",
+        ...ORDER_CASES.oneClickSsoAttributes,
+      }),
+    },
+  ];
+  const refused = expect.objectContaining({
+    error: expect.objectContaining({ code: INTERACTION_REQUIRED_ERROR_CODE }),
+  });
+  const answered = expect.objectContaining({ result: expect.anything() });
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    sessionStorage.clear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  describe.each(DETAILS)("at a $flow.type sign-in", ({ flow, details }) => {
+    it.each([
+      { first: "the session", requests: [SESSION, details] },
+      { first: "the details", requests: [details, SESSION] },
+    ])(
+      "gets only $first where those are answered first and the other is of another identity",
+      async ({ requests: [firstRequest, secondRequest] }) => {
+        const page = await openPage();
+        await page.keepSession(OTHER_IDENTITY_NUMBER);
+        page.askSilentOneClick();
+        page.connect();
+        await page.continueToApp(flow);
+
+        page.send(firstRequest);
+        await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+        page.send(secondRequest);
+
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answered, refused]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it("gets one of the two where both are asked for at once and are of two identities", async () => {
+      const page = await openPage();
+      await page.keepSession(OTHER_IDENTITY_NUMBER);
+      page.askSilentOneClick();
+      page.connect();
+      [details, SESSION].forEach(page.send);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answered, refused]),
+      );
+      expect(page.errors).toEqual([]);
+    });
+
+    it("gets both where they are of one identity", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER);
+      page.askSilentOneClick();
+      page.connect();
+      [details, SESSION].forEach(page.send);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answered, answered]),
+      );
+      expect(page.errors).toEqual([]);
+    });
+
+    it.each([
+      {
+        outcome: "no details of another identity than",
+        identityNumber: OTHER_IDENTITY_NUMBER,
+        detailsAnswer: refused,
+      },
+      {
+        outcome: "the details of the identity of",
+        identityNumber: IDENTITY_NUMBER,
+        detailsAnswer: answered,
+      },
+    ])(
+      "gets $outcome the session answered before the redirect to the provider",
+      async ({ identityNumber, detailsAnswer }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(identityNumber);
+        firstPage.askSilentOneClick();
+        firstPage.visit([SESSION, details]);
+        await vi.waitFor(() =>
+          expect(sessionStorage.getItem("ii-icrc167-url-flow")).toContain(
+            "signerDelegation",
+          ),
+        );
+
+        const page = await openPage();
+        page.askSilentOneClick();
+        const readAnswers = page.visit();
+        await page.continueToApp(flow);
+
+        await vi.waitFor(() =>
+          expect(readAnswers()).toEqual([answered, detailsAnswer]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it("gets no details of another identity than the session it got at an earlier redirect", async () => {
+      const firstPage = await openPage();
+      await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
+      firstPage.askSilentOneClick();
+      const readFirstAnswers = firstPage.visit([SESSION]);
+      await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+
+      const page = await openPage();
+      page.askSilentOneClick();
+      const readAnswers = page.visit([details]);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(readAnswers()).toEqual([refused]));
+      expect(page.errors).toEqual([]);
+    });
+
+    it.each([
+      {
+        window: "a window that isn't silent",
+        open: (page: Awaited<ReturnType<typeof openPage>>) =>
+          page.askOneClick(),
+      },
+      {
+        window: "a window with another hint",
+        open: (page: Awaited<ReturnType<typeof openPage>>) =>
+          page.askSilentOneClick(HINT),
+      },
+    ])(
+      "gets details of another identity than the session before in $window",
+      async ({ open }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
+        firstPage.askSilentOneClick();
+        const readFirstAnswers = firstPage.visit([SESSION]);
+        await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+
+        const page = await openPage();
+        open(page);
+        const readAnswers = page.visit([details]);
+        await page.continueToApp(flow);
+
+        await vi.waitFor(() => expect(readAnswers()).toEqual([answered]));
+        expect(page.errors).toEqual([]);
+      },
+    );
+  });
 });
 
 it("shows an error and sends no sign-in where an app has more than 100 waiting", async () => {

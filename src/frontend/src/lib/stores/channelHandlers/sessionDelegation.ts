@@ -48,6 +48,7 @@ import type { AccountSessionError } from "$lib/generated/internet_identity_types
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
 import {
+  claimSilentAnswer,
   rememberSignedInAccount,
   selectAppAccount,
 } from "$lib/stores/appAccount.store";
@@ -281,6 +282,10 @@ export const handleSessionDelegationRequest =
             usable.record,
             params.sessionPublicKey,
           );
+          if (!claimSilentAnswer(usable.identityNumber)) {
+            await deny("login_required");
+            return;
+          }
           if (channel.isAnsweredByRedirect) {
             rememberSignedInAccount(effectiveOrigin, {
               identityNumber: usable.identityNumber,

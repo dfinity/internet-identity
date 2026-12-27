@@ -43,7 +43,10 @@ import {
   authorizedIdentityStore,
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
-import { selectAppAccount } from "$lib/stores/appAccount.store";
+import {
+  claimSilentAnswer,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import {
   type Question,
@@ -825,6 +828,20 @@ const waitForOneClickIdentity = async (
   return outcome === "switched" ? "switched" : authorizedIdentity;
 };
 
+/** Tells the app that a silent request needs the user. */
+const refuseSilently = (
+  channel: Channel,
+  requestId: string | number,
+): Promise<void> =>
+  channel.send({
+    jsonrpc: "2.0",
+    id: requestId,
+    error: {
+      code: INTERACTION_REQUIRED_ERROR_CODE,
+      message: "Interaction required",
+    },
+  });
+
 /**
  * Certifies those of `requestedKeys` that the identity of a 1-click sign-in has, and sends
  * them without the consent UI. Where the user switched identity first, the other one is
@@ -881,6 +898,14 @@ const shareOneClickAttributes = async ({
       result !== "switched" &&
       (await question.settle(authorized)) === "released"
     ) {
+      const isClaimed = claimSilentAnswer(
+        authorizedIdentity.authenticated.identityNumber,
+        remapToLegacyDomain(params.icrc95DerivationOrigin ?? channel.origin),
+      );
+      if (!isClaimed) {
+        await refuseSilently(channel, requestId);
+        return;
+      }
       await channel.send({ jsonrpc: "2.0", id: requestId, result });
       return;
     }
@@ -1067,14 +1092,7 @@ export const handleIcrc3ConsentAttributes =
           derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
         });
         if (!isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)) {
-          await channel.send({
-            jsonrpc: "2.0",
-            id: requestId,
-            error: {
-              code: INTERACTION_REQUIRED_ERROR_CODE,
-              message: "Interaction required",
-            },
-          });
+          await refuseSilently(channel, requestId);
           return;
         }
       }
