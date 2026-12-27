@@ -900,7 +900,9 @@ const shareOneClickAttributes = async ({
     ) {
       const isClaimed = claimSilentAnswer(
         authorizedIdentity.authenticated.identityNumber,
-        remapToLegacyDomain(params.icrc95DerivationOrigin ?? channel.origin),
+        channel.isAnsweredByRedirect
+          ? remapToLegacyDomain(params.icrc95DerivationOrigin ?? channel.origin)
+          : undefined,
       );
       if (!isClaimed) {
         await refuseSilently(channel, requestId);
@@ -1483,6 +1485,14 @@ const askForAttributes = async ({
         (await question.settle(pipeline.authorized)) === "switched"
       ) {
         continue;
+      }
+      const isClaimed = claimSilentAnswer(
+        pipeline.authenticated.identityNumber,
+        channel.isAnsweredByRedirect ? pipeline.origin : undefined,
+      );
+      if (!isClaimed) {
+        await refuseSilently(channel, requestId);
+        return;
       }
       await channel.send({ jsonrpc: "2.0", id: requestId, result });
       return;

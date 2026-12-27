@@ -1157,7 +1157,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
     name: "sessionDelegation",
     ...ORDER_CASES.sessionDelegation,
   });
-  const DETAILS = [
+  const NAMED_DETAILS = [
     {
       flow: ONE_CLICK_OPENID,
       details: requestOf({
@@ -1173,6 +1173,17 @@ describe("a silent 1-click window of an app with a kept session", () => {
       }),
     },
   ];
+  const DETAILS = [
+    ...NAMED_DETAILS.map((namedDetails) => ({
+      ...namedDetails,
+      keys: "the email address",
+    })),
+    ...NAMED_DETAILS.map(({ flow, details }) => ({
+      flow,
+      details: { ...details, params: { keys: [], nonce: NONCE } },
+      keys: "an empty list of keys",
+    })),
+  ];
   const refused = expect.objectContaining({
     error: expect.objectContaining({ code: INTERACTION_REQUIRED_ERROR_CODE }),
   });
@@ -1187,7 +1198,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
     vi.unstubAllGlobals();
   });
 
-  describe.each(DETAILS)("at a $flow.type sign-in", ({ flow, details }) => {
+  describe.each(DETAILS)("$keys, $flow.type sign-in", ({ flow, details }) => {
     it.each([
       { first: "the session", requests: [SESSION, details] },
       { first: "the details", requests: [details, SESSION] },
@@ -1290,6 +1301,42 @@ describe("a silent 1-click window of an app with a kept session", () => {
       await vi.waitFor(() => expect(readAnswers()).toEqual([refused]));
       expect(page.errors).toEqual([]);
     });
+
+    it.each([
+      {
+        owner: "another",
+        identityNumber: OTHER_IDENTITY_NUMBER,
+        sessionAnswer: refused,
+      },
+      {
+        owner: "the same",
+        identityNumber: IDENTITY_NUMBER,
+        sessionAnswer: answered,
+      },
+    ])(
+      "gets the details in a pop-up after a redirect that answered with a session of $owner identity",
+      async ({ identityNumber, sessionAnswer }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(identityNumber);
+        firstPage.askSilentOneClick();
+        const readFirstAnswers = firstPage.visit([SESSION]);
+        await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+        vi.unstubAllGlobals();
+
+        const page = await openPage();
+        page.askSilentOneClick();
+        page.connect();
+        page.send(details);
+        await page.continueToApp(flow);
+        await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+        page.send(SESSION);
+
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answered, sessionAnswer]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
 
     it.each([
       {
