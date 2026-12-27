@@ -380,6 +380,28 @@ describe("originsSharingAName", () => {
     );
   });
 
+  it("finds apps whose names differ only in spaces or invisible characters", () => {
+    expect(
+      originsSharingAName([
+        { origin: "https://a.example", name: "Wallet Pro" },
+        { origin: "https://b.example", name: "Wallet\u00A0 Pro" },
+        { origin: "https://c.example", name: "Wal\u200Blet\u2060Pro\u3164" },
+        { origin: "https://d.example", name: "Wallet" },
+      ]),
+    ).toEqual(
+      new Set(["https://a.example", "https://b.example", "https://c.example"]),
+    );
+  });
+
+  it("finds apps whose names differ only in the width of a letter", () => {
+    expect(
+      originsSharingAName([
+        { origin: "https://a.example", name: "Wallet" },
+        { origin: "https://b.example", name: "\uFF37allet" },
+      ]),
+    ).toEqual(new Set(["https://a.example", "https://b.example"]));
+  });
+
   it("finds none where every name is one app's own", () => {
     expect(
       originsSharingAName([
