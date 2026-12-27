@@ -463,6 +463,9 @@ fn should_name_an_installed_web_app_linked_to_an_entry_unused_for_too_long_to_no
         only_application(&env, phone.canister_id, other_alerts, phone.anchor),
         application_delivered_by_alerts()
     );
+    // Signing in prunes the old sessions at that app only, so this one keeps the unused entry
+    // signed in.
+    second_app_on_the_same_browser(&env, phone.canister_id, phone.anchor);
 
     env.advance_time(Duration::from_secs(61 * 24 * 60 * 60));
     for browser_seed in [5, OTHER_PHONE_SEED] {
