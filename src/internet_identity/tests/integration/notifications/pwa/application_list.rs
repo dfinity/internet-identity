@@ -4,7 +4,7 @@
 use super::disable::{
     another_accounts_installed_app_session, disable, end_the_installed_apps_session,
 };
-use super::same_device::{link, phone, shared_entry_phone, Phone};
+use super::same_device::{link, linked_phone, phone, shared_entry_phone, Phone};
 use super::suite::subscribe_suite_frontend;
 use super::switch_off::{
     alerts_key, install_alerts, install_with_alerts, safari_key, subscribe_browser,
@@ -69,6 +69,7 @@ fn application_delivered_by_alerts() -> NotificationAppApplication {
         muted: false,
         delivery: NotificationAppApplicationDelivery::NotificationApp,
         unlinked_installed_apps: vec![],
+        signed_out_installed_apps: Some(vec![]),
     }
 }
 
@@ -380,43 +381,6 @@ fn should_say_icp_alerts_delivers_while_an_account_is_not_the_installed_web_apps
     );
 }
 
-#[test]
-fn should_say_icp_alerts_delivers_once_the_linked_installed_web_app_is_signed_out() {
-    let env = env();
-    let phone = phone(&env);
-    install_alerts(&env, phone.canister_id, phone.anchor);
-    let phone = link(&env, phone);
-    assert_eq!(
-        only_application_on_phone(&env, &phone).delivery,
-        NotificationAppApplicationDelivery::InstalledApp
-    );
-
-    end_the_installed_apps_session(&env, &phone);
-
-    assert_eq!(
-        only_application_on_phone(&env, &phone),
-        application_delivered_by_alerts()
-    );
-}
-
-#[test]
-fn should_not_name_the_device_of_an_unlinked_installed_web_app_once_it_is_signed_out() {
-    let env = env();
-    let phone = phone(&env);
-    install_alerts(&env, phone.canister_id, phone.anchor);
-    assert_eq!(
-        only_application_on_phone(&env, &phone).unlinked_installed_apps,
-        vec![chrome_on_a_mac()]
-    );
-
-    end_the_installed_apps_session(&env, &phone);
-
-    assert_eq!(
-        only_application_on_phone(&env, &phone),
-        application_delivered_by_alerts()
-    );
-}
-
 /// Signs `phone`'s identity in on another phone and installs ICP Alerts there. Answers the
 /// key that install signs with.
 fn install_alerts_on_another_phone(env: &PocketIc, phone: &Phone) -> Principal {
@@ -583,5 +547,188 @@ fn should_say_icp_alerts_delivers_while_a_frontend_is_only_installed_on_another_
     assert_eq!(
         only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::NotificationApp
+    );
+}
+
+// ---- Which installed web apps are only signed out ----
+
+/// [`APP`] as ICP Alerts alone delivers it, with a signed-out installed web app that may be on
+/// the same phone.
+fn application_with_a_signed_out_installed_app() -> NotificationAppApplication {
+    NotificationAppApplication {
+        signed_out_installed_apps: Some(vec![chrome_on_a_mac()]),
+        ..application_delivered_by_alerts()
+    }
+}
+
+#[test]
+fn should_name_the_device_of_an_installed_web_app_once_it_is_only_signed_out() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    switch_application_off(&env, &phone);
+    assert_eq!(
+        only_application_on_phone(&env, &phone).signed_out_installed_apps,
+        Some(vec![])
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        NotificationAppApplication {
+            muted: true,
+            ..application_with_a_signed_out_installed_app()
+        }
+    );
+}
+
+#[test]
+fn should_name_the_device_of_a_linked_installed_web_app_once_it_is_only_signed_out() {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    assert_eq!(
+        only_application_on_phone(&env, &phone).signed_out_installed_apps,
+        Some(vec![])
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_with_a_signed_out_installed_app()
+    );
+}
+
+#[test]
+fn should_name_a_signed_out_installed_web_app_only_on_the_phone_it_is_linked_on() {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let other_alerts = install_alerts_on_another_phone(&env, &phone);
+
+    end_the_installed_apps_session(&env, &phone);
+    sign_in(
+        &env,
+        phone.canister_id,
+        principal_1(),
+        session_request(
+            phone.anchor,
+            APP,
+            &BrowserKey::new(OTHER_PHONE_SEED).successor(),
+        ),
+    );
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_with_a_signed_out_installed_app()
+    );
+    assert_eq!(
+        only_application(&env, phone.canister_id, other_alerts, phone.anchor),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_name_a_signed_out_installed_web_app_until_three_notifications_went_unanswered() {
+    for (push_count, signed_out_installed_apps) in [(2, vec![chrome_on_a_mac()]), (3, vec![])] {
+        let env = env();
+        let phone = phone(&env);
+        install_alerts(&env, phone.canister_id, phone.anchor);
+        for id in 1..=push_count {
+            deliver(&env, phone.canister_id, phone.account_principal, id, 201);
+        }
+
+        end_the_installed_apps_session(&env, &phone);
+
+        let application = only_application_on_phone(&env, &phone);
+        assert_eq!(
+            application.signed_out_installed_apps,
+            Some(signed_out_installed_apps),
+            "after {push_count} unanswered notifications"
+        );
+        assert_eq!(application.unlinked_installed_apps, vec![]);
+    }
+}
+
+#[test]
+fn should_not_name_a_signed_out_installed_web_app_that_disabled_its_notifications() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    assert_eq!(
+        disable(&env, &phone),
+        AppDisablePwaWebPushSubscriptionResult::Ok
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_not_name_a_linked_signed_out_installed_web_app_while_another_account_is_not_its() {
+    let env = env();
+    let phone = linked_phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    another_accounts_installed_app_session(&env, &phone);
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_not_name_a_signed_out_installed_web_app_of_another_identity() {
+    let env = env();
+    let phone = phone(&env);
+    let (_, app_id) = link_app(&env, phone.canister_id, phone.anchor, 1, ALERTS_SEED);
+    second_identity_at(&env, phone.canister_id, APP);
+    // Identity numbers are handed out in sequence.
+    let other_anchor = phone.anchor + 1;
+    link_known_app(
+        &env,
+        phone.canister_id,
+        other_anchor,
+        2,
+        ALERTS_SEED,
+        Some(app_id),
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_with_a_signed_out_installed_app()
+    );
+    assert_eq!(
+        only_application(&env, phone.canister_id, alerts_key(), other_anchor),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_name_no_signed_out_installed_web_app_where_none_was_installed() {
+    let env = env();
+    let (canister_id, anchor, _) = install_with_alerts(&env);
+
+    env.advance_time(Duration::from_secs(8 * 24 * 60 * 60));
+    sign_in(
+        &env,
+        canister_id,
+        principal_1(),
+        session_request(anchor, APP, &BrowserKey::new(1).successor()),
+    );
+
+    assert_eq!(
+        only_application(&env, canister_id, alerts_key(), anchor).signed_out_installed_apps,
+        Some(vec![])
     );
 }

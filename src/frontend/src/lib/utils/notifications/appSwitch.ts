@@ -11,8 +11,8 @@ import { browserKeyActor } from "./browserActor";
  * lists for an identity on this phone, with nothing else that may be notifying for it here.
  * `undefined` where it is not listed: it isn't allowed, or was only just.
  *
- * `false` too where the app's own Home Screen app notifies here, or may: switching it off
- * is how the user stops getting its notifications twice.
+ * `false` too where the app's own Home Screen app notifies here, or may, also once it is
+ * signed in again: switching it off is how the user stops getting its notifications twice.
  */
 export const isSwitchedOffIn = (
   apps: AlertsApp[],
@@ -24,7 +24,7 @@ export const isSwitchedOffIn = (
   }
   switch (app.delivery) {
     case "icp-alerts":
-      return app.isMuted && !app.maybeNotifiesTwice;
+      return app.isMuted && !app.maybeNotifiesTwice && !app.hasSignedOutOwnApp;
     case "own-app":
       return false;
     case "own-app-off":

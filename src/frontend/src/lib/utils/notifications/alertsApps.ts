@@ -36,6 +36,9 @@ export interface AlertsApp {
   delivery: AlertsAppDelivery;
   /** Its own Home Screen app notifies on a device like this one, which may be this one. */
   maybeNotifiesTwice: boolean;
+  /** Its own Home Screen app on a device like this one, which may be this one, is signed out
+   *  with its notifications still set up. */
+  hasSignedOutOwnApp: boolean;
 }
 
 /** An identity ICP Alerts notifies on this phone, with its apps. */
@@ -138,6 +141,7 @@ const appFrom = (
 ): AlertsApp => {
   const delivery = deliveryFrom(application.delivery);
   const [lastNotified] = application.last_notified;
+  const [signedOutDevices = []] = application.signed_out_installed_apps;
   return {
     origin: application.origin,
     lastNotifiedMillis:
@@ -149,6 +153,9 @@ const appFrom = (
       application.unlinked_installed_apps.some((device) =>
         isDeviceLike(device, thisDevice),
       ),
+    hasSignedOutOwnApp: signedOutDevices.some((device) =>
+      isDeviceLike(device, thisDevice),
+    ),
   };
 };
 

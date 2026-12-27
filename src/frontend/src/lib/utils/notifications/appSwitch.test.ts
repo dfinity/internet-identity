@@ -18,6 +18,7 @@ const listedApps = (app: Partial<AlertsApp>): AlertsApp[] => [
     isMuted: true,
     delivery: "icp-alerts",
     maybeNotifiesTwice: false,
+    hasSignedOutOwnApp: false,
     ...app,
   },
 ];
@@ -34,6 +35,12 @@ describe("isSwitchedOffIn", () => {
   it("is false where the app's own Home Screen app may notify instead", () => {
     expect(
       isSwitchedOffIn(listedApps({ maybeNotifiesTwice: true }), ORIGIN),
+    ).toBe(false);
+  });
+
+  it("is false where the app's own Home Screen app may only be signed out", () => {
+    expect(
+      isSwitchedOffIn(listedApps({ hasSignedOutOwnApp: true }), ORIGIN),
     ).toBe(false);
   });
 
