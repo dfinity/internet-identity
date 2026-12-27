@@ -1235,6 +1235,21 @@ describe("handleNotificationConsentRequest", () => {
       expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
     });
 
+    it("asks without waiting for what to ask the earlier identity", async () => {
+      vi.mocked(resolveOptIn).mockReturnValueOnce(new Promise(() => {}));
+      const answered = run({ settle: false });
+      await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledOnce());
+
+      const finishSwitch = startSwitch();
+      const { askedIdentityNumbers, unsubscribe } = declineEveryQuestion();
+      finishSwitch();
+      const { sent } = await answered;
+
+      unsubscribe();
+      expect(askedIdentityNumbers).toEqual([BigInt(20_000)]);
+      expect(sent).toHaveLength(1);
+    });
+
     it("stops reading back what the earlier identity allowed", async () => {
       vi.useFakeTimers();
       try {

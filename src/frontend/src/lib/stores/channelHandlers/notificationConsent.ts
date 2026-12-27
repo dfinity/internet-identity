@@ -357,14 +357,17 @@ const askIdentity = async ({
   // Resolved before the context is set, so the screen opens on the question it
   // will ask. Nothing left to ask answers from what this already read, and puts
   // no screen between the sign-in and the app.
-  const resolution = await resolveOptIn({
-    identityNumber,
-    origin,
-    actor,
-    browser,
-    isInstalledApp,
-  });
-  if (signal.aborted) {
+  const resolution = await Promise.race([
+    resolveOptIn({
+      identityNumber,
+      origin,
+      actor,
+      browser,
+      isInstalledApp,
+    }),
+    waitForSwitch(signal),
+  ]);
+  if (resolution === "yielded" || signal.aborted) {
     return "yielded";
   }
   if (resolution.screen === "skip") {
