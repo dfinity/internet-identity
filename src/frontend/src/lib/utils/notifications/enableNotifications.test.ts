@@ -381,15 +381,19 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
       .mockResolvedValue(false);
     const { actor } = actorAnswering();
 
-    await expect(
-      turnOnNotifications({
-        identityNumber: IDENTITY,
-        origin: ORIGIN,
-        actor,
-        device: appState({ enabled: false }),
-        consented: true,
-      }),
-    ).resolves.toEqual({ status: "enabled" });
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const turnedOn = turnOnNotifications({
+      identityNumber: IDENTITY,
+      origin: ORIGIN,
+      actor,
+      device: appState({ enabled: false }),
+      consented: true,
+    });
+    await vi.runAllTimersAsync();
+    await expect(turnedOn).resolves.toEqual({ status: "enabled" });
 
     expect(isAppSwitchedOff).toHaveBeenCalledWith(IDENTITY, ORIGIN);
     expect(switchAppOn).not.toHaveBeenCalled();
