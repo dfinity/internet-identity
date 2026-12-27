@@ -49,7 +49,8 @@ import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
 import {
   claimSilentAnswer,
-  rememberSignedInAccount,
+  findPrimaryAccountNumber,
+  rememberAnswer,
   selectAppAccount,
 } from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
@@ -282,15 +283,20 @@ export const handleSessionDelegationRequest =
             usable.record,
             params.sessionPublicKey,
           );
-          if (!claimSilentAnswer(usable.identityNumber)) {
+          const { identityNumber } = usable;
+          // A session from before the primary account got its name has no number for it.
+          const accountNumber =
+            usable.accountNumber ??
+            (await findPrimaryAccountNumber(identityNumber, effectiveOrigin));
+          const isClaimed = claimSilentAnswer({
+            channel,
+            effectiveOrigin,
+            account: { identityNumber, accountNumber },
+            isSignIn: true,
+          });
+          if (!isClaimed) {
             await deny("login_required");
             return;
-          }
-          if (channel.isAnsweredByRedirect) {
-            rememberSignedInAccount(effectiveOrigin, {
-              identityNumber: usable.identityNumber,
-              accountNumber: usable.accountNumber,
-            });
           }
           await channel.send({
             jsonrpc: "2.0",
@@ -307,7 +313,7 @@ export const handleSessionDelegationRequest =
           return;
         }
 
-        await selectAppAccount(effectiveOrigin, false);
+        await selectAppAccount(effectiveOrigin);
         authorizationStore.setRequestContext(
           effectiveOrigin,
           params.maxTimeToLive,
@@ -343,9 +349,7 @@ export const handleSessionDelegationRequest =
           params.sessionPublicKey,
         );
         await session.keepSession();
-        if (channel.isAnsweredByRedirect) {
-          rememberSignedInAccount(effectiveOrigin, account);
-        }
+        rememberAnswer({ channel, effectiveOrigin, account, isSignIn: true });
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,

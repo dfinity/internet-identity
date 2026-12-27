@@ -44,6 +44,7 @@ import {
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
 import {
+  type AppAccount,
   claimSilentAnswer,
   selectAppAccount,
 } from "$lib/stores/appAccount.store";
@@ -842,6 +843,36 @@ const refuseSilently = (
     },
   });
 
+/** Sends the app the certified details of `account`, or tells it that the user is needed where
+ *  a silent window answered it for another account. */
+const sendDetails = async ({
+  channel,
+  requestId,
+  params,
+  account,
+  result,
+}: {
+  channel: Channel;
+  requestId: string | number;
+  params: z.infer<typeof Icrc3AttributesParamsSchema>;
+  account: AppAccount;
+  result: CertifiedAnswer["result"];
+}): Promise<void> => {
+  const isClaimed = claimSilentAnswer({
+    channel,
+    effectiveOrigin: remapToLegacyDomain(
+      params.icrc95DerivationOrigin ?? channel.origin,
+    ),
+    account,
+    isSignIn: false,
+  });
+  if (!isClaimed) {
+    await refuseSilently(channel, requestId);
+    return;
+  }
+  await channel.send({ jsonrpc: "2.0", id: requestId, result });
+};
+
 /**
  * Certifies those of `requestedKeys` that the identity of a 1-click sign-in has, and sends
  * them without the consent UI. Where the user switched identity first, the other one is
@@ -885,30 +916,31 @@ const shareOneClickAttributes = async ({
       return;
     }
 
-    const result = await resolveUnlessSwitched(
+    const answer = await resolveUnlessSwitched(
       authorizedIdentity,
-      certifyAvailableAttributes({
-        authorizedIdentity,
-        requestedKeys: params.keys,
-        nonce: params.nonce,
-        unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
-      }),
+      Promise.all([
+        certifyAvailableAttributes({
+          authorizedIdentity,
+          requestedKeys: params.keys,
+          nonce: params.nonce,
+          unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
+        }),
+        authorized.accountNumberPromise,
+      ]),
     );
     if (
-      result !== "switched" &&
+      answer !== "switched" &&
       (await question.settle(authorized)) === "released"
     ) {
-      const isClaimed = claimSilentAnswer(
-        authorizedIdentity.authenticated.identityNumber,
-        channel.isAnsweredByRedirect
-          ? remapToLegacyDomain(params.icrc95DerivationOrigin ?? channel.origin)
-          : undefined,
-      );
-      if (!isClaimed) {
-        await refuseSilently(channel, requestId);
-        return;
-      }
-      await channel.send({ jsonrpc: "2.0", id: requestId, result });
+      const [result, accountNumber] = answer;
+      const { identityNumber } = authorizedIdentity.authenticated;
+      await sendDetails({
+        channel,
+        requestId,
+        params,
+        account: { identityNumber, accountNumber },
+        result,
+      });
       return;
     }
   }
@@ -1204,7 +1236,7 @@ const openScreensWithoutSignIn = async ({
   const effectiveOrigin = remapToLegacyDomain(
     derivationOrigin ?? channel.origin,
   );
-  await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
+  await selectAppAccount(effectiveOrigin, channel);
   if (!isOpened()) {
     authorizationStore.setRequestOrigin(effectiveOrigin);
   }
@@ -1372,7 +1404,7 @@ const askForAttributes = async ({
       }
       if ("result" in answer) {
         attributeConsentStore.clear();
-        const { authorized } = answer.authorizedIdentity;
+        const { authenticated, authorized } = answer.authorizedIdentity;
         if ((await question.waitForSignIn(authorized)) === "switched") {
           continue;
         }
@@ -1392,12 +1424,16 @@ const askForAttributes = async ({
         if (latestAnswer === "restart" || latestAnswer === "switched") {
           continue;
         }
+        const { identityNumber } = authenticated;
+        const accountNumber = await authorized.accountNumberPromise;
         if ((await question.settle(authorized)) === "switched") {
           continue;
         }
-        await channel.send({
-          jsonrpc: "2.0",
-          id: requestId,
+        await sendDetails({
+          channel,
+          requestId,
+          params,
+          account: { identityNumber, accountNumber },
           // Nothing the user was not asked about is shared where they would have to be
           // asked by now: the earlier answer stands.
           result: (latestAnswer === "ask" ? answer : latestAnswer).result,
@@ -1466,10 +1502,11 @@ const askForAttributes = async ({
         continue;
       }
 
-      const result = await resolveUnlessSwitched(
+      const certifiedAnswer = await resolveUnlessSwitched(
         pipeline,
-        pipeline.accountNumberPromise.then((accountNumber) =>
-          certifyAttributes({
+        pipeline.accountNumberPromise.then(async (accountNumber) => ({
+          accountNumber,
+          result: await certifyAttributes({
             nonce: params.nonce,
             authenticated: pipeline.authenticated,
             accountNumber,
@@ -1478,23 +1515,23 @@ const askForAttributes = async ({
             attributeSpecs: [...pipeline.oneClickSpecs, ...attributeSpecs],
             declinedAttributes,
           }),
-        ),
+        })),
       );
       if (
-        result === "switched" ||
+        certifiedAnswer === "switched" ||
         (await question.settle(pipeline.authorized)) === "switched"
       ) {
         continue;
       }
-      const isClaimed = claimSilentAnswer(
-        pipeline.authenticated.identityNumber,
-        channel.isAnsweredByRedirect ? pipeline.origin : undefined,
-      );
-      if (!isClaimed) {
-        await refuseSilently(channel, requestId);
-        return;
-      }
-      await channel.send({ jsonrpc: "2.0", id: requestId, result });
+      const { accountNumber, result } = certifiedAnswer;
+      const { identityNumber } = pipeline.authenticated;
+      await sendDetails({
+        channel,
+        requestId,
+        params,
+        account: { identityNumber, accountNumber },
+        result,
+      });
       return;
     }
   } finally {

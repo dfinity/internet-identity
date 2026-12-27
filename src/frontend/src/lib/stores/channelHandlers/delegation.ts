@@ -17,10 +17,7 @@ import {
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
-import {
-  rememberSignedInAccount,
-  selectAppAccount,
-} from "$lib/stores/appAccount.store";
+import { rememberAnswer, selectAppAccount } from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { grantedTimeToLive } from "$lib/utils/sessionDuration";
@@ -77,7 +74,7 @@ export const handleDelegationRequest =
         const effectiveOrigin = remapToLegacyDomain(
           params.icrc95DerivationOrigin ?? channel.origin,
         );
-        await selectAppAccount(effectiveOrigin, false);
+        await selectAppAccount(effectiveOrigin);
         // Set the effective origin (which makes the sign-in UI render) and the
         // app's requested session duration together, so the sign-in screen
         // always sees the requested duration — the picker's ceiling — from its
@@ -178,9 +175,7 @@ export const handleDelegationRequest =
         const encodedResult = DelegationResultSchema.encode(
           credentials.delegationChain,
         );
-        if (channel.isAnsweredByRedirect) {
-          rememberSignedInAccount(effectiveOrigin, account);
-        }
+        rememberAnswer({ channel, effectiveOrigin, account, isSignIn: true });
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,
