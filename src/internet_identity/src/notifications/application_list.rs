@@ -188,6 +188,9 @@ fn find_delivery<M: Memory + Clone>(
 ) -> NotificationAppApplicationDelivery {
     use NotificationAppApplicationDelivery::*;
 
+    if subscriptions_here.is_empty() {
+        return NotificationApp;
+    }
     let taken_routes: BTreeSet<(Principal, OriginSha256)> = subscriptions_here
         .iter()
         .map(InstalledAppSubscription::route)
