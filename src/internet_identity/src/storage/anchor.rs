@@ -139,16 +139,25 @@ impl Browser {
     /// not where its wake-ups went.
     pub fn is_pointing_at(&self, app_id: NotificationAppId) -> bool {
         self.notification_app
+            .as_ref()
             .is_some_and(|reference| reference.linked_app() == Some(app_id))
     }
 
     /// Whether this entry points at `app_id` with delivery switched off, which is this
     /// identity's answer about this device rather than about the record carrying it.
     pub fn is_delivery_disabled_for(&self, app_id: NotificationAppId) -> bool {
-        let Some(reference) = self.notification_app else {
+        let Some(reference) = &self.notification_app else {
             return false;
         };
         reference.linked_app() == Some(app_id) && !reference.is_delivering()
+    }
+
+    /// Whether this identity switched the app numbered `application_number` off on the ICP
+    /// Alerts install this entry points at.
+    pub fn is_application_muted(&self, application_number: ApplicationNumber) -> bool {
+        self.notification_app
+            .as_ref()
+            .is_some_and(|reference| reference.is_application_muted(application_number))
     }
 }
 
@@ -1248,11 +1257,7 @@ impl Anchor {
     ) -> Option<BrowserId> {
         self.browsers
             .iter()
-            .find(|browser| {
-                browser
-                    .notification_app
-                    .is_some_and(|reference| reference.linked_app() == Some(app_id))
-            })
+            .find(|browser| browser.is_pointing_at(app_id))
             .map(|browser| browser.id)
     }
 
@@ -1367,11 +1372,11 @@ impl Anchor {
     pub fn browser_awaiting_link(&self, caller: Principal, now_ns: Timestamp) -> Option<BrowserId> {
         self.browsers
             .iter()
-            .find(|browser| match browser.notification_app {
+            .find(|browser| match &browser.notification_app {
                 Some(NotificationAppRef::Pending {
                     link_principal,
                     expires_at_ns,
-                }) => link_principal == caller && expires_at_ns > now_ns,
+                }) => *link_principal == caller && *expires_at_ns > now_ns,
                 _ => false,
             })
             .map(|browser| browser.id)
@@ -1401,30 +1406,26 @@ impl Anchor {
         }
         // Whether this identity wants the app to deliver is the user's answer about the
         // app, not about whichever entry happens to hold the reference, so a rotation
-        // that moves it between this identity's browsers carries their answer along. A
-        // first link has nobody to carry it from and starts delivering, because every
-        // caller that makes one is the user asking for this app.
-        let enabled = self
+        // that moves it between this identity's browsers carries their answer along, and
+        // the apps they switched off there with it. A first link has nobody to carry it
+        // from and starts delivering, because every caller that makes one is the user
+        // asking for this app.
+        let reference = self
             .browsers
             .iter()
-            .find_map(|browser| match browser.notification_app {
-                Some(NotificationAppRef::Linked {
-                    app_id: held,
-                    enabled,
-                }) if held == app_id => Some(enabled),
-                _ => None,
-            })
-            .unwrap_or(true);
+            .find(|browser| browser.is_pointing_at(app_id))
+            .and_then(|browser| browser.notification_app.clone())
+            .unwrap_or(NotificationAppRef::Linked {
+                app_id,
+                enabled: true,
+                muted_applications: BTreeSet::new(),
+            });
         for browser in &mut self.browsers {
             // Every OTHER entry lets go, never this one: the entry being pointed is what
             // the check above reads, and stripping it here would make re-pointing at the
             // app this entry already has look like a fresh one and silently switch
             // delivery back on.
-            if browser.id != browser_id
-                && browser
-                    .notification_app
-                    .is_some_and(|reference| reference.linked_app() == Some(app_id))
-            {
+            if browser.id != browser_id && browser.is_pointing_at(app_id) {
                 browser.notification_app = None;
             }
         }
@@ -1438,7 +1439,7 @@ impl Anchor {
         // A browser has one route. Pointing at a record leaves behind whatever address it
         // registered for itself.
         browser.webpush_subscription = None;
-        browser.notification_app = Some(NotificationAppRef::Linked { app_id, enabled });
+        browser.notification_app = Some(reference);
     }
 
     /// This identity asking the app it points at to deliver for it. Never a subscription
@@ -1470,6 +1471,63 @@ impl Anchor {
             return;
         };
         *current = enabled;
+    }
+
+    /// Switches the app numbered `application_number` off on the ICP Alerts install `app_id`
+    /// this identity points at, and drops the apps switched off there that are no longer
+    /// among `allowed_applications`, the ones this identity allows to notify it. Answers
+    /// whether that changed anything.
+    ///
+    /// An app that isn't allowed is refused. The apps an install has off never outnumber the
+    /// ones allowed at the last switch-off.
+    pub fn mute_application_on_notification_app(
+        &mut self,
+        app_id: NotificationAppId,
+        application_number: ApplicationNumber,
+        allowed_applications: &BTreeSet<ApplicationNumber>,
+    ) -> Result<bool, ApplicationNotAllowed> {
+        if !allowed_applications.contains(&application_number) {
+            return Err(ApplicationNotAllowed);
+        }
+        let Some(muted_applications) = self.muted_applications_mut(app_id) else {
+            return Ok(false);
+        };
+        let previous_count = muted_applications.len();
+        muted_applications.retain(|muted| allowed_applications.contains(muted));
+        let is_any_dropped = muted_applications.len() != previous_count;
+        let is_added = muted_applications.insert(application_number);
+        Ok(is_any_dropped || is_added)
+    }
+
+    /// Switches the app numbered `application_number` back on on the ICP Alerts install
+    /// `app_id` this identity points at. Answers whether that changed anything.
+    pub fn unmute_application_on_notification_app(
+        &mut self,
+        app_id: NotificationAppId,
+        application_number: ApplicationNumber,
+    ) -> bool {
+        self.muted_applications_mut(app_id)
+            .is_some_and(|muted_applications| muted_applications.remove(&application_number))
+    }
+
+    /// The apps this identity switched off on the ICP Alerts install `app_id`. None where it
+    /// doesn't point at that install.
+    fn muted_applications_mut(
+        &mut self,
+        app_id: NotificationAppId,
+    ) -> Option<&mut BTreeSet<ApplicationNumber>> {
+        use NotificationAppRef::*;
+
+        let browser = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.is_pointing_at(app_id))?;
+        match browser.notification_app.as_mut()? {
+            Pending { .. } => None,
+            Linked {
+                muted_applications, ..
+            } => Some(muted_applications),
+        }
     }
 
     /// Forgets `app_id` on every entry of this identity that points at it.
@@ -1527,9 +1585,8 @@ impl Anchor {
             .browsers
             .iter_mut()
             .find(|browser| browser.id == browser_id)?;
-        let NotificationAppRef::Linked { app_id, .. } = browser.notification_app? else {
-            return None;
-        };
+        let reference = browser.notification_app.as_ref()?;
+        let app_id = reference.linked_app()?;
         browser.notification_app = None;
         Some(app_id)
     }
@@ -1542,9 +1599,9 @@ impl Anchor {
     }
 
     /// The app this browser points at, where it has one.
-    pub fn notification_app(&self, browser_id: BrowserId) -> Option<NotificationAppRef> {
+    pub fn notification_app(&self, browser_id: BrowserId) -> Option<&NotificationAppRef> {
         self.browser(browser_id)
-            .and_then(|browser| browser.notification_app)
+            .and_then(|browser| browser.notification_app.as_ref())
     }
 
     /// What this browser reads about the app it points at.
@@ -1560,14 +1617,12 @@ impl Anchor {
         browser_id: BrowserId,
         app: impl Fn(NotificationAppId) -> Option<NotificationApp>,
     ) -> Option<NotificationAppInfo> {
-        let NotificationAppRef::Linked { app_id, enabled } = self.notification_app(browser_id)?
-        else {
-            return None;
-        };
+        let reference = self.notification_app(browser_id)?;
+        let app_id = reference.linked_app()?;
         let app = app(app_id)?;
         Some(NotificationAppInfo {
             subscribed: app.is_subscribed(),
-            enabled,
+            enabled: reference.is_delivering(),
             last_seen_ns: app.last_used_ns,
         })
     }
@@ -1583,8 +1638,8 @@ impl Anchor {
         app: impl Fn(NotificationAppId) -> Option<NotificationApp>,
     ) -> NotificationAppStatus {
         match self.notification_app(browser_id) {
-            Some(NotificationAppRef::Pending { expires_at_ns, .. }) if expires_at_ns > now_ns => {
-                NotificationAppStatus::AwaitingInstall(expires_at_ns)
+            Some(NotificationAppRef::Pending { expires_at_ns, .. }) if *expires_at_ns > now_ns => {
+                NotificationAppStatus::AwaitingInstall(*expires_at_ns)
             }
             Some(NotificationAppRef::Pending { .. }) => NotificationAppStatus::NoApp,
             Some(NotificationAppRef::Linked { .. }) => {
@@ -2471,6 +2526,10 @@ fn check_device_limits(device: &Device) -> Result<(), AnchorError> {
     }
     Ok(())
 }
+
+/// The identity doesn't allow the app to notify it, so there is nothing to switch off.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ApplicationNotAllowed;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum AnchorError {

@@ -1500,6 +1500,18 @@ fn link_app(
     browser_seed: u8,
     app_seed: u8,
 ) -> (Principal, NotificationAppId) {
+    link_known_app(env, canister_id, anchor, browser_seed, app_seed, None)
+}
+
+/// [`link_app`] for an install that names `known_app_id` as the record it already has.
+fn link_known_app(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    anchor: AnchorNumber,
+    browser_seed: u8,
+    app_seed: u8,
+    known_app_id: Option<NotificationAppId>,
+) -> (Principal, NotificationAppId) {
     let app = BrowserKey::new(app_seed);
     let link = BrowserKey::new(app_seed.wrapping_add(1));
     prepare_notification_app_link(
@@ -1521,7 +1533,7 @@ fn link_app(
         LinkNotificationAppRequest {
             anchor_number: anchor,
             app_principal: app.principal(),
-            app_id: None,
+            app_id: known_app_id,
         },
     )
     .expect("link_notification_app rejected")

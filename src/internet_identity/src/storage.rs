@@ -1554,10 +1554,7 @@ impl<M: Memory + Clone> Storage<M> {
         let apps_of = |browsers: &[StorableBrowser]| {
             browsers
                 .iter()
-                .filter_map(|browser| match browser.notification_app {
-                    Some(StorableNotificationAppRef::Linked(app_id, _)) => Some(app_id),
-                    _ => None,
-                })
+                .filter_map(linked_notification_app_id)
                 .collect::<BTreeSet<_>>()
         };
         let previous = apps_of(previous_browsers);
@@ -3097,6 +3094,7 @@ impl<M: Memory + Clone> Storage<M> {
         // a per-browser count, so it belongs where the writing happens.
         let mut browser_deltas: BTreeMap<BrowserId, i64> = BTreeMap::new();
 
+        let mut config_writes = Vec::new();
         let mut written = BTreeMap::new();
         for one in writes {
             let ValidatedAccountReferenceListWrite {
@@ -3183,12 +3181,12 @@ impl<M: Memory + Clone> Storage<M> {
                 }
                 ListWrite::Removed => {
                     self.stable_account_reference_list_memory.remove(&key);
-                    self.store_anchor_application_config(key, None);
+                    config_writes.push((key, None));
                 }
             }
 
             if let Some(config) = config {
-                self.store_anchor_application_config(key, Some(config));
+                config_writes.push((key, Some(config)));
             }
 
             written.insert(origin, result);
@@ -3210,6 +3208,12 @@ impl<M: Memory + Clone> Storage<M> {
         // line, so a record that could not be stored has to take the whole message with it.
         self.write(anchor)
             .expect("the identity record this write was handed cannot be written back");
+
+        // After the identity record: storing a config that ends an app's permission changes
+        // that record too.
+        for (key, config) in config_writes {
+            self.store_anchor_application_config(key, config);
+        }
 
         written
     }
@@ -3368,6 +3372,17 @@ impl<M: Memory + Clone> Storage<M> {
 
         self.write_account_state(anchor, now, writes)?;
         Ok(())
+    }
+
+    /// The numbers of the apps `anchor_number` allows to notify it.
+    pub fn applications_allowed_to_notify(
+        &self,
+        anchor_number: AnchorNumber,
+    ) -> BTreeSet<ApplicationNumber> {
+        self.anchor_application_configs(anchor_number)
+            .filter(|(_, config)| config.notifications_allowed())
+            .map(|(application_number, _)| application_number)
+            .collect()
     }
 
     /// The config `anchor_number` holds for the app numbered `application_number`, which
@@ -6082,6 +6097,17 @@ impl From<StorablePwaSubscriptionHolder> for PwaSubscriptionHolder {
             browser_id,
             frontend_origin_hash,
         }
+    }
+}
+
+/// The ICP Alerts install `browser` points at. None while an install is still pending.
+fn linked_notification_app_id(browser: &StorableBrowser) -> Option<NotificationAppId> {
+    use StorableNotificationAppRef::*;
+
+    let reference = browser.notification_app.as_ref()?;
+    match reference {
+        Linked(app_id, _, _) => Some(*app_id),
+        Pending(..) => None,
     }
 }
 
