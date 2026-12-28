@@ -29,6 +29,9 @@ const MAX_DISCOVER_SSO_CALLS = 7;
  */
 const DISCOVER_SSO_GAP_STEP_MILLIS = 1_000;
 
+/** How long a time sync holds up the next status read before the lookup goes on without it. */
+const TIME_SYNC_WAIT_MILLIS = 5_000;
+
 /** Resolved SSO configuration for a domain. */
 export interface SsoDiscoveryResult {
   /**
@@ -298,10 +301,10 @@ export const discoverSsoConfig = async (
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
       if (retryAfterNs !== undefined && !anonymousAgent.hasSyncedTime()) {
-        // A failed sync leaves the agent's time difference at 0, so
+        // A failed or stalled sync leaves the agent's time difference at 0, so
         // `retry_after` is then read as if the browser clock were the IC's.
         await waitUntil(
-          deadlineMillis,
+          Math.min(Date.now() + TIME_SYNC_WAIT_MILLIS, deadlineMillis),
           signal,
           anonymousAgent.syncTime({ canisterId }),
         );

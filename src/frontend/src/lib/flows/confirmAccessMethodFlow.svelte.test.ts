@@ -67,12 +67,18 @@ const makeActor = () => ({
   authn_method_registration_mode_exit: vi.fn(() =>
     Promise.resolve({ Ok: null }),
   ),
-  // expiration in the past => polling loop never executes
   authn_method_registration_mode_enter: vi.fn(() =>
-    Promise.resolve({ Ok: { expiration: BigInt(0) } }),
+    Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } }),
   ),
+  // A device has joined, so the flow stops polling at its first read.
   identity_info: vi.fn(() =>
-    Promise.resolve({ Ok: { authn_method_registration: [] } }),
+    Promise.resolve({
+      Ok: {
+        authn_method_registration: [
+          { expiration: FAR_FUTURE_NS, session: ["session"] },
+        ],
+      },
+    }),
   ),
 });
 
@@ -149,9 +155,6 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
       });
     return {
       ...makeActor(),
-      authn_method_registration_mode_enter: vi.fn(() =>
-        Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } }),
-      ),
       authn_method_confirm: vi.fn(() => Promise.resolve({ Ok: null })),
       identity_info,
     };
@@ -263,8 +266,8 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
   /** An actor whose registration is open until `FAR_FUTURE_NS` but reads as closed. */
   const makeClosedRegistrationActor = () => ({
     ...makeActor(),
-    authn_method_registration_mode_enter: vi.fn(() =>
-      Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } }),
+    identity_info: vi.fn(() =>
+      Promise.resolve({ Ok: { authn_method_registration: [] } }),
     ),
   });
 
@@ -275,6 +278,21 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
     await expect(flow.enterRegistrationMode()).rejects.toThrow(
       "Registration ended before a new device joined",
     );
+  });
+
+  it("fails when the registration expires before a new device joins", async () => {
+    const actor = {
+      ...makeClosedRegistrationActor(),
+      authn_method_registration_mode_enter: vi.fn(() =>
+        Promise.resolve({ Ok: { expiration: BigInt(0) } }),
+      ),
+    };
+    signInWith(actor);
+
+    await expect(
+      new ConfirmAccessMethodFlow().enterRegistrationMode(),
+    ).rejects.toThrow("Registration expired before a new device joined");
+    expect(actor.authn_method_registration_mode_exit).toHaveBeenCalledTimes(2);
   });
 
   it("stops without failing when the registration is cancelled", async () => {
@@ -293,14 +311,17 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
   });
 
   it("opens no registration when cancelled while an earlier one is closed", async () => {
-    const actor = makeClosedRegistrationActor();
+    const actor = {
+      ...makeClosedRegistrationActor(),
+      authn_method_registration_mode_exit: vi.fn(() => {
+        void flow.cancelRegistration();
+        return Promise.resolve({ Ok: null });
+      }),
+    };
     signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
 
-    const registration = flow.enterRegistrationMode();
-    await flow.cancelRegistration();
-
-    await expect(registration).resolves.toBeUndefined();
+    await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
     expect(actor.authn_method_registration_mode_enter).not.toHaveBeenCalled();
   });
 

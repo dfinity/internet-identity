@@ -407,6 +407,32 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
+    it("returns a configuration that is ready while the time sync stalls", async () => {
+      vi.useFakeTimers();
+      const startedAtMillis = Date.now();
+      vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);
+      vi.mocked(anonymousAgent.syncTime).mockReturnValue(
+        new Promise<void>(() => {}),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          Promise.resolve(
+            Date.now() < startedAtMillis + 3_000
+              ? failedUntil(startedAtMillis + 10_000)
+              : { Resolved: DISCOVERY },
+          ),
+      );
+
+      let settledAtOffsetMillis: number | undefined;
+      const settled = discoverSsoConfig("dfinity.org").finally(() => {
+        settledAtOffsetMillis = Date.now() - startedAtMillis;
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await expect(settled).resolves.toMatchObject({ domain: "dfinity.org" });
+      expect(settledAtOffsetMillis).toBe(5_500);
+    });
+
     it("fails with the retry time, not a timeout, when the time sync stalls past the 30-second budget", async () => {
       vi.useFakeTimers();
       vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);
@@ -429,7 +455,6 @@ describe("ssoDiscovery", () => {
         expect(error.reason).toBe("failed");
         expect(error.retryAfter).toEqual(new Date(retryAfterMillis));
       }
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
     });
 
     it("fails at once with the retry time when a Failed status's retry_after lies past the 30-second budget", async () => {

@@ -124,6 +124,7 @@ export class ConfirmAccessMethodFlow {
           return;
         }
       }
+      throw new Error("Registration expired before a new device joined");
     } catch (error) {
       if (this.#abortController.signal.aborted) {
         return;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { onNavigate } from "$app/navigation";
   import Dialog from "$lib/components/ui/Dialog.svelte";
   import WaitingForNewDevice from "$lib/components/wizards/confirmAccessMethod/views/WaitingForNewDevice.svelte";
   import { isCanisterError } from "$lib/utils/utils";
@@ -65,6 +66,14 @@
     void confirmAccessMethodFlow.cancelRegistration();
     onClose();
   };
+
+  // Leaving the page closes the dialog without `onClose`. A navigation within the
+  // page, as a restart does to drop the registration id, leaves it open.
+  onNavigate(({ from, to }) => {
+    if (from?.url.pathname !== to?.url.pathname) {
+      void confirmAccessMethodFlow.cancelRegistration();
+    }
+  });
 
   onMount(() => {
     void handleEnterRegistrationMode();
