@@ -665,6 +665,32 @@ describe("handleNotificationConsentRequest", () => {
     ]);
   });
 
+  it("fails where the answer can't be read after the user declined one question and allowed the next in a 1-click sign-in", async () => {
+    (isOneClickStore as unknown as Writable<boolean>).set(true);
+    vi.mocked(readGranted).mockRejectedValueOnce(new Error("no replica"));
+    const authorized = await waitForStore(authorizedStore);
+    const declinedConsent = run({ settle: false });
+    const allowedConsent = run({ settle: false });
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, undefined);
+
+    const declinedContext = await waitForStore(notificationConsentStore);
+    notificationConsentStore.settle(declinedContext, "declined");
+    const allowedContext = await waitForStore(
+      notificationConsentStore,
+      (context) => (context !== declinedContext ? context : undefined),
+    );
+    notificationConsentStore.settle(allowedContext, "enabled");
+    void signIn.waitForSettledAnswers(authorized);
+
+    const { sent, errors } = await declinedConsent;
+    expect(sent).toEqual([]);
+    expect(errors).toEqual(["notification-consent-failed"]);
+
+    signIn.markSent();
+    await allowedConsent;
+  });
+
   it("does not ask after the sign-in what the user declined on its notification check", async () => {
     const authorized = await waitForStore(authorizedStore);
     const signIn = receiveSignIn();
@@ -1354,6 +1380,33 @@ describe("handleNotificationConsentRequest", () => {
       expect(
         notificationDeclinesStore.takeAllowed(BigInt(10_000), ORIGIN),
       ).toBe(false);
+    });
+
+    it('follows the "Not now" of the identity switched to where the earlier one\'s notifications are turned on after it', async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
+      let finishTurningOn: () => void = () => {};
+      vi.mocked(turnOnNotifications).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishTurningOn = () => resolve({ status: "enabled" });
+        }),
+      );
+      let finishReading: (granted: boolean) => void = () => {};
+      vi.mocked(readGranted).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishReading = resolve;
+        }),
+      );
+      const consent = run({ outcome: "declined" });
+      await vi.waitFor(() => expect(turnOnNotifications).toHaveBeenCalled());
+
+      signInAs(BigInt(20_000), {});
+      await vi.waitFor(() => expect(readGranted).toHaveBeenCalled());
+      finishTurningOn();
+      await new Promise((resolve) => setTimeout(resolve));
+      finishReading(true);
+
+      const { sent } = await consent;
+      expect(sent[0].result).toEqual({ granted: false });
     });
 
     it("does not keep what an identity allowed where the user switched to another before the app asked", async () => {

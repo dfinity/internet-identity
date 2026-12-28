@@ -244,9 +244,9 @@ const askUntilReleased = async ({
     }
     earlierIdentityNumber = identityNumber;
     const checkAnswer = question.getCheckAnswer(effectiveOrigin);
-    const isDeclined = () =>
-      getLastNotificationsChoice(authorized, effectiveOrigin)?.isDeclined ===
-      true;
+    const isDeclined = (isDeclinedBefore = false) =>
+      getLastNotificationsChoice(authorized, effectiveOrigin)?.isDeclined ??
+      isDeclinedBefore;
 
     // Resolved before the context is set, so the screen opens on the question it
     // will ask. Nothing left to ask answers from what this already read, and puts
@@ -318,7 +318,7 @@ const askUntilReleased = async ({
               : readGrantedState(),
           ).catch((error: unknown) => {
             // Declining never keeps the sign-in back.
-            if (outcome === "declined" || isDeclined()) {
+            if (isDeclined(outcome === "declined")) {
               return false;
             }
             throw error;
@@ -429,7 +429,7 @@ const applyEarlierAnswer = async ({
       actor,
       resolution,
     });
-    if (!isTurnedOn) {
+    if (!isTurnedOn || isSuperseded(authorizedIdentity)) {
       return undefined;
     }
     setLastNotificationsChoice(origin, {
