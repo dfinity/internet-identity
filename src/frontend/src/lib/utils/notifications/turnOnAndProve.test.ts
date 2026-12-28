@@ -15,6 +15,10 @@ const ANSWERED_PROBE_NS = BigInt(2);
 const LATE_ANSWER_MS = 5_999;
 /** From {@link LATE_ANSWER_MS} to the end of the wait. */
 const REST_OF_THE_WAIT_MS = 1;
+/** Just before the canister is first asked for the answer at 3 seconds. */
+const BEFORE_FIRST_POLL_MS = 2_999;
+/** From {@link BEFORE_FIRST_POLL_MS} to that first poll. */
+const REST_UNTIL_FIRST_POLL_MS = 1;
 
 /** What the canister holds about the app this browser points at. */
 const canister = vi.hoisted(
@@ -87,12 +91,12 @@ describe("turnOnAndProve", () => {
 
   it("does not count an app installed after the asked one was gone as its answer", async () => {
     const proof = turnOnAndProve(IDENTITY_NUMBER);
-    await vi.advanceTimersByTimeAsync(2_999);
+    await vi.advanceTimersByTimeAsync(BEFORE_FIRST_POLL_MS);
     expect(canister.app.enabled).toBe(true);
 
     canister.nextStatus = { AwaitingInstall: BigInt(1) };
     canister.app.last_seen_ns = ANSWERED_PROBE_NS;
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(REST_UNTIL_FIRST_POLL_MS);
 
     await expect(proof).resolves.toBe(false);
     expect(canister.app.enabled).toBe(false);
