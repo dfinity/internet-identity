@@ -318,6 +318,7 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
     assert_eq!(
         only_application_on_phone(&env, &phone),
         NotificationAppApplication {
+            muted: true,
             delivery: NotificationAppApplicationDelivery::InstalledApp,
             ..application_delivered_by_alerts()
         }
@@ -330,6 +331,7 @@ fn should_name_the_device_of_an_installed_web_app_until_it_is_linked() {
     assert_eq!(
         only_application_on_phone(&env, &phone),
         NotificationAppApplication {
+            muted: true,
             delivery: NotificationAppApplicationDelivery::InstalledAppDisabled,
             ..application_delivered_by_alerts()
         }
