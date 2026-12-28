@@ -427,7 +427,10 @@ describe("repairNotificationPath on an iPhone", () => {
     expect(
       JSON.parse(localStorage.getItem("ii-notification-diagnostics") ?? "{}"),
     ).toMatchObject({
-      lastFailure: { reason: "register-failed", message: "the removal failed" },
+      lastFailure: {
+        reason: "subscribe-failed",
+        message: "the removal failed",
+      },
     });
     expect(triggerEvent).not.toHaveBeenCalled();
   });

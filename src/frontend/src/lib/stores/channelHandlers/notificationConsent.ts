@@ -265,8 +265,12 @@ const askUntilReleased = async ({
       if (!question.hasTurn(authorized)) {
         return undefined;
       }
-      // Declining never keeps the sign-in back.
-      if (isDeclined()) {
+      // Declining never keeps the sign-in back. A kept "Not now" doesn't count in a
+      // 1-click sign-in, which has no Continue screen to take it back on.
+      const isDeclinedBefore =
+        !get(isOneClickStore) &&
+        notificationDeclinesStore.isDeclined(identityNumber, effectiveOrigin);
+      if (isDeclined(isDeclinedBefore)) {
         return { screen: "skip" as const, granted: false };
       }
       releaseScreen();

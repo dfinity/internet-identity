@@ -481,6 +481,16 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
   });
 
+  it("answers that the user declined at an earlier sign-in where what to ask can't be read", async () => {
+    vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
+    notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
+
+    const { sent, errors } = await run({ settle: false });
+
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+  });
+
   it("answers that the user declined on the notification check where what to ask can't be read", async () => {
     vi.mocked(resolveOptIn).mockRejectedValue(new Error("unreachable"));
     const authorized = await waitForStore(authorizedStore);

@@ -22,7 +22,7 @@ import {
   resolveOptIn,
 } from "$lib/utils/notifications/notificationState";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
-import { waitForStore } from "$lib/utils/utils";
+import { isCanisterError, waitForStore } from "$lib/utils/utils";
 import { showNotificationProbe } from "$lib/stores/notificationProbe.store";
 import {
   browserKeyActor,
@@ -160,7 +160,10 @@ export const repairNotificationPath = async ({
             identityNumber,
             actor,
             onFailure: (error) => {
-              recordFailure("register-failed", failureMessage(error));
+              recordFailure(
+                isCanisterError(error) ? "register-failed" : "subscribe-failed",
+                failureMessage(error),
+              );
               failure = error;
             },
           });
