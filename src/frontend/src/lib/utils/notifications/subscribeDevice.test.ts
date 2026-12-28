@@ -265,7 +265,7 @@ describe("registerForAnyAnchor", () => {
 
     await expect(
       registerForAnyAnchor([IDENTITY, OTHER], app, controller.signal),
-    ).rejects.toThrow(controller.signal.reason);
+    ).rejects.toMatchObject({ name: "AbortError" });
 
     expect(prepare).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
