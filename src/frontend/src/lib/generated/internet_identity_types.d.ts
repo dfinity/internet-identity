@@ -2042,6 +2042,14 @@ export interface NotificationAppApplication {
    */
   'last_notified' : [] | [Timestamp],
   /**
+   * The devices of the app's installed web apps that are signed out but still have their
+   * notifications set up, and are not known to be on another device than this ICP Alerts
+   * install. Not one that stopped answering its notifications, or whose browser the
+   * identity has not used for 60 days. One known to be on this device is only listed where
+   * it and the others there notify all of the identity's accounts at the app once signed in.
+   */
+  'signed_out_installed_apps' : [] | [Array<BrowserDescription>],
+  /**
    * The devices of the app's installed web apps that notify this identity and are not
    * known to be on another device than this ICP Alerts install. One of them may be on
    * the same device, which is then notified twice where ICP Alerts delivers the app too.

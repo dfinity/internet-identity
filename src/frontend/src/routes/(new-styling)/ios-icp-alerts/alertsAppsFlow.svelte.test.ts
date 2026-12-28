@@ -22,6 +22,7 @@ const appsScreen = (isMuted: boolean): AppsScreen => ({
           isMuted,
           delivery: "icp-alerts",
           maybeNotifiesTwice: false,
+          hasSignedOutOwnApp: false,
         },
       ],
     },

@@ -40,6 +40,7 @@ const application = (
   muted: false,
   delivery: { NotificationApp: null },
   unlinked_installed_apps: [],
+  signed_out_installed_apps: [[]],
   ...overrides,
 });
 
@@ -101,6 +102,35 @@ describe("identityFrom", () => {
       ["https://b.example", true],
       ["https://a.example", false],
     ]);
+  });
+
+  it("finds a signed-out app of its own only on this kind of device, and no duplicate in it", () => {
+    expect(
+      appsOf(
+        application("https://a.example", {
+          signed_out_installed_apps: [[MAC, IPHONE]],
+        }),
+        application("https://b.example", {
+          signed_out_installed_apps: [[MAC, IPAD]],
+        }),
+        application("https://c.example", { signed_out_installed_apps: [[]] }),
+      ).map(({ hasSignedOutOwnApp, maybeNotifiesTwice }) => [
+        hasSignedOutOwnApp,
+        maybeNotifiesTwice,
+      ]),
+    ).toEqual([
+      [true, false],
+      [false, false],
+      [false, false],
+    ]);
+  });
+
+  it("finds no signed-out app where the canister does not say", () => {
+    expect(
+      appsOf(
+        application("https://a.example", { signed_out_installed_apps: [] }),
+      ).map(({ hasSignedOutOwnApp }) => hasSignedOutOwnApp),
+    ).toEqual([false]);
   });
 
   it("takes an app its own app already notifies for on this phone for no duplicate", () => {

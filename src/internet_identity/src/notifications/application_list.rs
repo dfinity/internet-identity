@@ -10,15 +10,17 @@ use crate::authz_utils::NotificationKey;
 use crate::notifications::application_switches;
 use crate::notifications::dispatch;
 use crate::notifications::dispatch::{InstalledAppSubscription, PathState};
+use crate::notifications::BROWSER_GONE_AFTER_NS;
 use crate::origin::OriginSha256;
-use crate::storage::anchor::{Anchor, Browser};
+use crate::storage::anchor::{Anchor, Browser, WebPushSubscription};
 use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
 use crate::storage::Storage;
 use candid::Principal;
 use ic_stable_structures::Memory;
 use internet_identity_interface::internet_identity::types::{
-    AnchorNumber, ApplicationNumber, FrontendHostname, NotificationAppApplication,
-    NotificationAppApplicationDelivery, NotificationAppApplications, Timestamp,
+    AnchorNumber, ApplicationNumber, BrowserDescription, FrontendHostname,
+    NotificationAppApplication, NotificationAppApplicationDelivery, NotificationAppApplications,
+    Timestamp,
 };
 use std::collections::BTreeSet;
 
@@ -76,52 +78,163 @@ fn describe_application<M: Memory + Clone>(
     now_ns: Timestamp,
 ) -> NotificationAppApplication {
     let anchor_number = install.anchor.anchor_number();
-    let subscribed_browser_ids: BTreeSet<_> = config
-        .pwa_webpush_subscription_slots()
+    let (entries_here, other_entries): (Vec<_>, Vec<_>) =
+        read_installed_app_entries(storage, install, application_number, config, now_ns)
+            .into_iter()
+            .partition(|entry| {
+                entry.browser.id == install.browser.id
+                    || application_switches::is_on_the_device_of(entry.browser, install.browser)
+            });
+    let unlinked_entries: Vec<_> = other_entries
         .into_iter()
-        .map(|(browser_id, _, _)| browser_id)
+        .filter(|entry| {
+            !is_on_the_device_of_an_install(storage, install.anchor, entry.browser, now_ns)
+        })
         .collect();
-    let mut own_subscriptions = Vec::new();
-    let mut linked_subscriptions = Vec::new();
-    let mut unlinked_installed_apps = Vec::new();
 
-    for browser in install.anchor.browsers() {
-        if !subscribed_browser_ids.contains(&browser.id) {
-            continue;
-        }
-        let subscriptions = dispatch::installed_app_subscriptions(
-            storage,
-            anchor_number,
-            application_number,
-            config,
-            browser,
-            now_ns,
-        );
-        if browser.id == install.browser.id {
-            own_subscriptions.extend(subscriptions);
-        } else if application_switches::is_on_the_device_of(browser, install.browser) {
-            linked_subscriptions.extend(subscriptions);
-        } else if can_any_wake(&subscriptions)
-            && !is_on_the_device_of_an_install(storage, install.anchor, browser, now_ns)
-        {
-            unlinked_installed_apps.push(browser.description.clone());
-        }
+    let mut signed_out_installed_apps = list_signed_out_devices(&unlinked_entries);
+    if are_all_routes_taken(
+        storage,
+        anchor_number,
+        application_number,
+        config,
+        &collect_routes_once_signed_in(&entries_here),
+    ) {
+        signed_out_installed_apps.extend(list_signed_out_devices(&entries_here));
     }
 
-    let subscriptions_here = merge_subscriptions(own_subscriptions, linked_subscriptions);
     NotificationAppApplication {
         delivery: find_delivery(
             storage,
             anchor_number,
             application_number,
             config,
-            &subscriptions_here,
+            &merge_subscriptions(entries_here, install.browser),
         ),
         origin,
         last_notified: config.last_notified_at_ns,
         muted: install.browser.is_application_muted(application_number),
-        unlinked_installed_apps,
+        unlinked_installed_apps: unlinked_entries
+            .iter()
+            .filter(|entry| can_any_wake(&entry.subscriptions))
+            .map(|entry| entry.browser.description.clone())
+            .collect(),
+        signed_out_installed_apps: Some(signed_out_installed_apps),
     }
+}
+
+/// What a browser entry holds for the installed web apps of one app.
+struct InstalledAppEntry<'a> {
+    browser: &'a Browser,
+    /// The ones that deliver or that the app disabled.
+    subscriptions: Vec<InstalledAppSubscription>,
+    /// What the signed-out ones take once they are signed in again.
+    signed_out_routes: BTreeSet<(Principal, OriginSha256)>,
+}
+
+/// The entries of `install`'s identity that hold a subscription in `config`, its config for
+/// the app numbered `application_number`, as they are at `now_ns`.
+fn read_installed_app_entries<'a, M: Memory + Clone>(
+    storage: &Storage<M>,
+    install: &Install<'a>,
+    application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
+    now_ns: Timestamp,
+) -> Vec<InstalledAppEntry<'a>> {
+    let anchor_number = install.anchor.anchor_number();
+    let subscribed_browser_ids: BTreeSet<_> = config
+        .pwa_webpush_subscription_slots()
+        .into_iter()
+        .map(|(browser_id, _, _)| browser_id)
+        .collect();
+    install
+        .anchor
+        .browsers()
+        .iter()
+        .filter(|browser| subscribed_browser_ids.contains(&browser.id))
+        .map(|browser| {
+            let subscriptions = dispatch::installed_app_subscriptions(
+                storage,
+                anchor_number,
+                application_number,
+                config,
+                browser,
+                now_ns,
+            );
+            let signed_out_routes = find_signed_out_routes(config, browser, &subscriptions, now_ns);
+            InstalledAppEntry {
+                browser,
+                subscriptions,
+                signed_out_routes,
+            }
+        })
+        .collect()
+}
+
+/// What `browser`'s installed web apps take once they are signed in again: the routes of the
+/// subscriptions `config` holds that are not among `subscriptions`, the ones that deliver or
+/// were disabled at `now_ns`. Leaves out one whose pushes went unanswered past the limit and
+/// every one of a browser unused for [`BROWSER_GONE_AFTER_NS`], as the app is probably gone.
+fn find_signed_out_routes(
+    config: &AnchorApplicationConfig,
+    browser: &Browser,
+    subscriptions: &[InstalledAppSubscription],
+    now_ns: Timestamp,
+) -> BTreeSet<(Principal, OriginSha256)> {
+    if now_ns.saturating_sub(browser.last_used) >= BROWSER_GONE_AFTER_NS {
+        return BTreeSet::new();
+    }
+    let handled_routes: BTreeSet<_> = subscriptions
+        .iter()
+        .map(InstalledAppSubscription::route)
+        .collect();
+    let mut signed_out_routes = BTreeSet::new();
+    for (frontend_origin_hash, held_subscription) in
+        config.pwa_webpush_subscriptions_of_browser(browser.id)
+    {
+        let route = (held_subscription.account_principal, frontend_origin_hash);
+        if handled_routes.contains(&route) {
+            continue;
+        }
+        let Some(ready_subscription) = held_subscription
+            .subscription
+            .and_then(WebPushSubscription::into_ready)
+        else {
+            continue;
+        };
+        let is_past_limit = ready_subscription
+            .unanswered_pushes
+            .is_some_and(|push_count| push_count.is_past_limit(now_ns));
+        if !is_past_limit {
+            signed_out_routes.insert(route);
+        }
+    }
+    signed_out_routes
+}
+
+/// The devices of the `entries` with a signed-out installed web app.
+fn list_signed_out_devices(entries: &[InstalledAppEntry]) -> Vec<BrowserDescription> {
+    entries
+        .iter()
+        .filter(|entry| !entry.signed_out_routes.is_empty())
+        .map(|entry| entry.browser.description.clone())
+        .collect()
+}
+
+/// What the installed web apps of `entries` take once the signed-out ones are signed in.
+fn collect_routes_once_signed_in(
+    entries: &[InstalledAppEntry],
+) -> BTreeSet<(Principal, OriginSha256)> {
+    entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .subscriptions
+                .iter()
+                .map(InstalledAppSubscription::route)
+                .chain(entry.signed_out_routes.iter().copied())
+        })
+        .collect()
 }
 
 /// Whether `browser` is on the device of an ICP Alerts install of `anchor` that still
@@ -148,20 +261,30 @@ fn is_on_the_device_of_an_install<M: Memory + Clone>(
         })
 }
 
-/// The subscriptions that deliver on a device whose install's entry holds
-/// `own_subscriptions` and whose linked entries hold `linked_subscriptions`. A linked one
-/// silences the entry's own for the same account and frontend, even once its app disabled it.
+/// The subscriptions that deliver on the device of an install, whose entries are
+/// `entries_here`. One of an entry linked to `install_browser`, the install's own, silences
+/// that entry's own for the same account and frontend, even once its app disabled it.
 fn merge_subscriptions(
-    mut own_subscriptions: Vec<InstalledAppSubscription>,
-    linked_subscriptions: Vec<InstalledAppSubscription>,
+    entries_here: Vec<InstalledAppEntry>,
+    install_browser: &Browser,
 ) -> Vec<InstalledAppSubscription> {
-    let linked_routes: BTreeSet<(Principal, OriginSha256)> = linked_subscriptions
+    let (own_entries, linked_entries): (Vec<_>, Vec<_>) = entries_here
+        .into_iter()
+        .partition(|entry| entry.browser.id == install_browser.id);
+    let linked_subscriptions: Vec<_> = linked_entries
+        .into_iter()
+        .flat_map(|entry| entry.subscriptions)
+        .collect();
+    let linked_routes: BTreeSet<_> = linked_subscriptions
         .iter()
         .map(InstalledAppSubscription::route)
         .collect();
-    own_subscriptions.retain(|subscription| !linked_routes.contains(&subscription.route()));
-    own_subscriptions.extend(linked_subscriptions);
-    own_subscriptions
+    own_entries
+        .into_iter()
+        .flat_map(|entry| entry.subscriptions)
+        .filter(|subscription| !linked_routes.contains(&subscription.route()))
+        .chain(linked_subscriptions)
+        .collect()
 }
 
 fn can_any_wake(subscriptions: &[InstalledAppSubscription]) -> bool {

@@ -1370,6 +1370,12 @@ pub struct NotificationAppApplication {
     /// The devices of the app's installed web apps that notify this identity and are not
     /// known to be on another device than this ICP Alerts install.
     pub unlinked_installed_apps: Vec<BrowserDescription>,
+    /// The devices of the app's installed web apps that notify this identity again once it
+    /// signs in there, and are not known to be on another device than this ICP Alerts
+    /// install. Not one that stopped answering its notifications, or whose browser the
+    /// identity has not used for 60 days. Always given; optional for clients that know an
+    /// older interface.
+    pub signed_out_installed_apps: Option<Vec<BrowserDescription>>,
 }
 
 /// What notifies an identity for an app on the device of an ICP Alerts install.

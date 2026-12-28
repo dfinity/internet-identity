@@ -1077,6 +1077,7 @@ export const idlFactory = ({ IDL }) => {
     'muted' : IDL.Bool,
     'origin' : FrontendHostname,
     'last_notified' : IDL.Opt(Timestamp),
+    'signed_out_installed_apps' : IDL.Opt(IDL.Vec(BrowserDescription)),
     'unlinked_installed_apps' : IDL.Vec(BrowserDescription),
     'delivery' : NotificationAppApplicationDelivery,
   });
