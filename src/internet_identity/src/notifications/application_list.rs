@@ -192,7 +192,13 @@ fn find_delivery<M: Memory + Clone>(
         .iter()
         .map(InstalledAppSubscription::route)
         .collect();
-    if !storage.are_all_routes_taken(anchor_number, application_number, config, &taken_routes) {
+    if !are_all_routes_taken(
+        storage,
+        anchor_number,
+        application_number,
+        config,
+        &taken_routes,
+    ) {
         return NotificationApp;
     }
     if can_any_wake(subscriptions_here) {
@@ -200,4 +206,50 @@ fn find_delivery<M: Memory + Clone>(
     } else {
         InstalledAppDisabled
     }
+}
+
+/// Whether `taken_routes`, each an account by its principal and a frontend by the hash of
+/// its origin, hold every account `anchor_number` used at the app numbered
+/// `application_number`, on the app's own origin and on each frontend that has a
+/// subscription in `config`, the app's config for that identity, on whichever device.
+fn are_all_routes_taken<M: Memory + Clone>(
+    storage: &Storage<M>,
+    anchor_number: AnchorNumber,
+    application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
+    taken_routes: &BTreeSet<(Principal, OriginSha256)>,
+) -> bool {
+    let Some(origin) = storage.lookup_application_origin_with_number(application_number) else {
+        return false;
+    };
+    let mut frontend_origin_hashes = BTreeSet::from([OriginSha256::from_origin(&origin)]);
+    frontend_origin_hashes.extend(
+        config
+            .pwa_webpush_subscription_slots()
+            .into_iter()
+            .map(|(_, frontend_origin_hash, _)| frontend_origin_hash),
+    );
+
+    let mut taken_account_routes = BTreeSet::new();
+    for (account_principal, frontend_origin_hash) in taken_routes {
+        let account_key = storage
+            .lookup_account_with_principal(*account_principal)
+            .filter(|account_key| account_key.anchor_number == anchor_number);
+        if let Some(account_key) = account_key {
+            taken_account_routes.insert((account_key.account_number, *frontend_origin_hash));
+        }
+    }
+
+    let mut used_account_numbers = storage
+        .list_accounts(anchor_number, &origin)
+        .into_iter()
+        .filter(|account| account.last_used.is_some())
+        .map(|account| account.account_number)
+        .peekable();
+    used_account_numbers.peek().is_some()
+        && used_account_numbers.all(|account_number| {
+            frontend_origin_hashes.iter().all(|frontend_origin_hash| {
+                taken_account_routes.contains(&(account_number, *frontend_origin_hash))
+            })
+        })
 }
