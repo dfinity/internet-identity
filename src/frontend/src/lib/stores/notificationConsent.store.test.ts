@@ -31,10 +31,10 @@ describe("notificationConsentStore", () => {
     notificationConsentStore.setContext(first);
     notificationConsentStore.setContext(second);
 
-    notificationConsentStore.settle(first);
+    notificationConsentStore.settle(first, "enabled");
     expect(get(notificationConsentSettledStore)).toBeUndefined();
 
-    notificationConsentStore.settle(second);
-    expect(get(notificationConsentSettledStore)).toBe(true);
+    notificationConsentStore.settle(second, "enabled");
+    expect(get(notificationConsentSettledStore)).toBe("enabled");
   });
 });

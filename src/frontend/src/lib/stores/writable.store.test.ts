@@ -3,6 +3,7 @@ import { writableStored } from "$lib/stores/writable.store";
 import { get } from "svelte/store";
 import type { LastUsedIdentity } from "$lib/stores/last-used-identities.store";
 import { jsonReplacer } from "./writable.store";
+import { z } from "zod";
 
 vi.mock("$app/environment", () => ({
   browser: true, // Or false, depending on the test case
@@ -43,6 +44,26 @@ describe("writableStored", () => {
     expect(
       window.localStorage.getItem(storeLocalStorageKey.LastUsedIdentities),
     ).toEqual(stringifyJson(newState));
+  });
+
+  it.each([
+    { stored: { a: 1 }, expected: { a: 1 } },
+    { stored: null, expected: {} },
+    { stored: { a: "1" }, expected: {} },
+  ])("reads $stored as $expected where a schema wants numbers", (testCase) => {
+    localStorage.setItem(
+      storeLocalStorageKey.NotificationDeclines,
+      JSON.stringify({ data: testCase.stored, version: 1 }),
+    );
+
+    const store = writableStored<Record<string, number>>({
+      key: storeLocalStorageKey.NotificationDeclines,
+      defaultValue: {},
+      version: 1,
+      schema: z.record(z.string(), z.number()),
+    });
+
+    expect(get(store)).toEqual(testCase.expected);
   });
 
   it("loads initial value from local storage if present", () => {

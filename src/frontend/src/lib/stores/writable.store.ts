@@ -2,6 +2,7 @@ import { browser } from "$app/environment";
 import { writable, type Unsubscriber, type Writable } from "svelte/store";
 import { type StoreLocalStorageKey } from "$lib/constants/store.constants";
 import { Principal } from "@icp-sdk/core/principal";
+import type { z } from "zod";
 
 type WritableStored<T> = Writable<T> & {
   unsubscribeStorage: Unsubscriber;
@@ -167,10 +168,14 @@ export const writableStored = <T>({
   key,
   defaultValue,
   version: defaultVersion,
+  schema,
 }: {
   key: StoreLocalStorageKey;
   defaultValue: T;
   version?: number;
+  /** What the stored data must look like; data that does not is replaced by
+   *  `defaultValue`. */
+  schema?: z.ZodType<T>;
 }): WritableStored<T> => {
   const getInitialValue = (): VersionedData<T> => {
     if (!browser) {
@@ -181,7 +186,8 @@ export const writableStored = <T>({
     // Use always the default value when the versions do not match.
     if (
       storedValue.data === undefined ||
-      defaultVersion !== storedValue.version
+      defaultVersion !== storedValue.version ||
+      schema?.safeParse(storedValue.data).success === false
     ) {
       return { data: defaultValue, version: defaultVersion };
     }
