@@ -1134,25 +1134,26 @@ describe("silent ii-icrc3-attributes requests", () => {
         isOneClickSignIn: true,
       });
 
-    signInWithOneClick(
-      createActor(
+    const actor = createActor(
+      [
         [
+          OTHER_EMAIL_KEY,
+          bytes("alice@example.com"),
           [
-            OTHER_EMAIL_KEY,
-            bytes("alice@example.com"),
-            [
-              {
-                previous_choice: [{ Shared: null }],
-                previous_choice_unscoped: [],
-              },
-            ],
+            {
+              previous_choice: [{ Shared: null }],
+              previous_choice_unscoped: [],
+            },
           ],
         ],
-        CONSENT_REQUIRED_RESULT,
-      ),
+      ],
+      CONSENT_REQUIRED_RESULT,
     );
+
+    signInWithOneClick(actor);
     await handling;
 
+    expect(actor.prepare_icrc3_attributes).toHaveBeenCalledOnce();
     expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
     expect(errors).toEqual([]);
   });
@@ -1175,22 +1176,25 @@ describe("silent ii-icrc3-attributes requests", () => {
     {
       name: "the earlier choices",
       failingCall: {
-        list_available_attributes: () =>
+        list_available_attributes: vi.fn(() =>
           Promise.reject(new Error("network failure")),
+        ),
       },
     },
     {
       name: "the answer",
       failingCall: {
-        prepare_icrc3_attributes: () =>
+        prepare_icrc3_attributes: vi.fn(() =>
           Promise.reject(new Error("network failure")),
+        ),
       },
     },
     {
       name: "the signature of the answer",
       failingCall: {
-        get_icrc3_attributes: () =>
+        get_icrc3_attributes: vi.fn(() =>
           Promise.resolve({ Err: { ValidationError: { problems: [] } } }),
+        ),
       },
     },
   ])(
@@ -1219,6 +1223,9 @@ describe("silent ii-icrc3-attributes requests", () => {
       await vi.runAllTimersAsync();
       await handling;
 
+      for (const call of Object.values(failingCall)) {
+        expect(call).toHaveBeenCalled();
+      }
       expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
       expect(errors).toEqual([]);
       expect(consentContexts).toEqual([undefined]);

@@ -11,11 +11,11 @@ const REQUEST_STATE = "redirect-app";
 
 /** The batch of JSON-RPC responses Internet Identity puts in the callback URL. */
 const ResponsesSchema = z.array(
-  z.object({
+  z.looseObject({
     jsonrpc: z.literal("2.0"),
     id: z.string(),
     result: z.optional(z.any()),
-    error: z.optional(z.object({ code: z.number(), message: z.string() })),
+    error: z.optional(z.looseObject({ code: z.number(), message: z.string() })),
   }),
 );
 
