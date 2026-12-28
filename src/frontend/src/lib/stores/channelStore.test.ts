@@ -121,9 +121,9 @@ describe("channelErrorStore", () => {
   it("keeps saying the sign-in failed when the connection closes after it", async () => {
     const channel = createChannel([SIGN_IN_REQUEST]);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { fail: failNothing } = signIn;
+    const { fail: failBeforeSignIn } = signIn;
     await connect(channel);
-    await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
+    await vi.waitFor(() => expect(signIn.fail).not.toBe(failBeforeSignIn));
 
     signIn.fail();
     await vi.waitFor(() =>
@@ -152,9 +152,9 @@ describe("channelErrorStore", () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
-    const { fail: failNothing } = signIn;
+    const { fail: failBeforeSignIn } = signIn;
     await connect(earlierChannel);
-    await vi.waitFor(() => expect(signIn.fail).not.toBe(failNothing));
+    await vi.waitFor(() => expect(signIn.fail).not.toBe(failBeforeSignIn));
     const failEarlierSignIn = signIn.fail;
     await earlierChannel.close();
     await connect(createChannel([SIGN_IN_REQUEST]));

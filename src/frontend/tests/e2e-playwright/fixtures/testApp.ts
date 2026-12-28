@@ -332,6 +332,13 @@ export class TestApp {
     await this.page.bringToFront();
   }
 
+  /** Starts a sign-in and returns the provider's page, which opens in its own window. */
+  private async openSignIn(): Promise<Page> {
+    const authPagePromise = this.page.context().waitForEvent("page");
+    await this.page.getByRole("button", { name: "Sign In" }).click();
+    return await authPagePromise;
+  }
+
   /**
    * Runs a sign-in and waits for the app to actually hold a session.
    *
@@ -339,9 +346,7 @@ export class TestApp {
    * minted and stored anything, so waiting on the window alone races the result.
    */
   async signIn(authenticate: (authPage: Page) => Promise<void>): Promise<void> {
-    const authPagePromise = this.page.context().waitForEvent("page");
-    await this.page.getByRole("button", { name: "Sign In" }).click();
-    const authPage = await authPagePromise;
+    const authPage = await this.openSignIn();
     await authenticate(authPage);
     await authPage.waitForEvent("close", { timeout: 15_000 });
     await this.waitUntilSignedIn();
@@ -376,9 +381,7 @@ export class TestApp {
 
   /** Signs in and abandons the ceremony part way through. */
   async abandonSignIn(part: (authPage: Page) => Promise<void>): Promise<void> {
-    const authPagePromise = this.page.context().waitForEvent("page");
-    await this.page.getByRole("button", { name: "Sign In" }).click();
-    const authPage = await authPagePromise;
+    const authPage = await this.openSignIn();
     await part(authPage);
     await authPage.close();
   }
@@ -390,9 +393,7 @@ export class TestApp {
   async closeDuringSignIn(
     part: (authPage: Page) => Promise<void>,
   ): Promise<Page> {
-    const authPagePromise = this.page.context().waitForEvent("page");
-    await this.page.getByRole("button", { name: "Sign In" }).click();
-    const authPage = await authPagePromise;
+    const authPage = await this.openSignIn();
     await part(authPage);
     await this.close();
     return authPage;
