@@ -226,7 +226,9 @@ const waitUntil = (
  * `retry_after` is a time on the IC's clock. It is moved onto the browser's
  * clock with the anonymous agent's time difference to the IC, which is
  * synced with the backend canister first when the agent has not synced yet,
- * so a browser clock that runs ahead or behind doesn't change the wait.
+ * so a browser clock that runs ahead or behind doesn't change the wait. One
+ * lookup starts at most one sync and waits for it once; a sync that completes
+ * later still applies from the next status read on.
  *
  * The lookup fails with `failed` as soon as the status reads `Failed` and no
  * `discover_sso` call can help: `Failed` carries no `retry_after`, it lies past
@@ -251,6 +253,8 @@ export const discoverSsoConfig = async (
   const deadlineMillis = Date.now() + LOOKUP_BUDGET_MILLIS;
   let discoverSsoCallCount = 0;
   let nextDiscoverSsoAtMillis = Date.now();
+  let retryAfterMillis: number | undefined;
+  let hasStartedTimeSync = false;
   let isDiscoverSsoUnderway = false;
   let unresolvedError = new DomainNotConfiguredError("timeout");
 
@@ -259,7 +263,7 @@ export const discoverSsoConfig = async (
     if (
       !isDiscoverSsoUnderway &&
       discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS &&
-      Date.now() >= nextDiscoverSsoAtMillis
+      Date.now() >= Math.max(nextDiscoverSsoAtMillis, retryAfterMillis ?? 0)
     ) {
       discoverSsoCallCount++;
       nextDiscoverSsoAtMillis =
@@ -300,7 +304,12 @@ export const discoverSsoConfig = async (
 
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
-      if (retryAfterNs !== undefined && !anonymousAgent.hasSyncedTime()) {
+      if (
+        retryAfterNs !== undefined &&
+        !hasStartedTimeSync &&
+        !anonymousAgent.hasSyncedTime()
+      ) {
+        hasStartedTimeSync = true;
         // A failed or stalled sync leaves the agent's time difference at 0, so
         // `retry_after` is then read as if the browser clock were the IC's.
         await waitUntil(
@@ -310,7 +319,7 @@ export const discoverSsoConfig = async (
         );
         throwIfAborted(signal);
       }
-      const retryAfterMillis =
+      retryAfterMillis =
         retryAfterNs !== undefined
           ? nanosToMillis(retryAfterNs) - anonymousAgent.getTimeDiffMsecs()
           : undefined;
@@ -326,10 +335,6 @@ export const discoverSsoConfig = async (
       ) {
         throw unresolvedError;
       }
-      nextDiscoverSsoAtMillis = Math.max(
-        nextDiscoverSsoAtMillis,
-        retryAfterMillis,
-      );
     } else {
       unresolvedError = new DomainNotConfiguredError("timeout");
     }

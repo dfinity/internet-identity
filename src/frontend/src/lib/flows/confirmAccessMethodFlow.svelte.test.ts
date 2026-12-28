@@ -31,7 +31,12 @@ vi.mock("@icp-sdk/core/agent", async (importOriginal) => {
   return {
     ...original,
     HttpAgent: {
-      createSync: ({ identity }: { identity: unknown }) => ({ identity }),
+      createSync: ({ identity }: { identity: unknown }) => ({
+        identity,
+        replaceIdentity(newIdentity: unknown) {
+          this.identity = newIdentity;
+        },
+      }),
     },
     Actor: {
       ...original.Actor,
@@ -50,6 +55,7 @@ vi.mock("$lib/globals", () => ({
 
 vi.mock("$lib/stores/authentication.store", () => ({
   authenticatedStore: authStore,
+  authenticationStore: authStore,
 }));
 
 import { ConfirmAccessMethodFlow } from "./confirmAccessMethodFlow.svelte";
@@ -445,6 +451,19 @@ describe("ConfirmAccessMethodFlow with a registration that opens late", () => {
 
     expect(canister.enter).toHaveBeenCalledOnce();
     expect(canister.registrationIds).toEqual(new Map([[BigInt(2), "other"]]));
+  });
+
+  it("ends its registration after the same identity has signed in again", async () => {
+    const canister = makeCanister("response");
+    const signIn = makeSignIn(canister);
+    authStore.set({ identity: "expired", identityNumber: BigInt(1) });
+    const flow = new ConfirmAccessMethodFlow();
+    canister.registrationIds.set(BigInt(1), "first");
+
+    signIn(BigInt(1));
+    await flow.cancelRegistration();
+
+    expect(canister.registrationIds).toEqual(new Map());
   });
 
   it("opens a registration of another identity while the late one is still opening", async () => {

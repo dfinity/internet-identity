@@ -433,6 +433,66 @@ describe("ssoDiscovery", () => {
       expect(settledAtOffsetMillis).toBe(5_500);
     });
 
+    it("waits for a stalled time sync once and still retries at a retry_after 29 seconds into the lookup", async () => {
+      vi.useFakeTimers();
+      vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);
+      vi.mocked(anonymousAgent.syncTime).mockReturnValue(
+        new Promise<void>(() => {}),
+      );
+      const retryAfterMillis = Date.now() + 29_000;
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          Promise.resolve(
+            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 2
+              ? { Resolved: DISCOVERY }
+              : failedUntil(retryAfterMillis),
+          ),
+      );
+
+      const settled = discoverSsoConfig("dfinity.org").catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(28_999);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_001);
+
+      await expect(settled).resolves.toMatchObject({ domain: "dfinity.org" });
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
+      expect(anonymousAgent.syncTime).toHaveBeenCalledTimes(1);
+    });
+
+    it("moves the retry forward when a time sync that took 8 seconds shows the browser clock runs 20 seconds behind", async () => {
+      vi.useFakeTimers();
+      const retryAfterMillis = Date.now() + 20_000 + 5_000;
+      vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);
+      vi.mocked(anonymousAgent.syncTime).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(true);
+              vi.mocked(anonymousAgent.getTimeDiffMsecs).mockReturnValue(
+                20_000,
+              );
+              resolve();
+            }, 8_000);
+          }),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          Promise.resolve(
+            vi.mocked(anonymousActor.discover_sso).mock.calls.length >= 2
+              ? { Resolved: DISCOVERY }
+              : failedUntil(retryAfterMillis),
+          ),
+      );
+
+      const promise = discoverSsoConfig("dfinity.org");
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_001);
+
+      expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
+      await expect(promise).resolves.toMatchObject({ domain: "dfinity.org" });
+    });
+
     it("fails with the retry time, not a timeout, when the time sync stalls past the 30-second budget", async () => {
       vi.useFakeTimers();
       vi.mocked(anonymousAgent.hasSyncedTime).mockReturnValue(false);

@@ -3,7 +3,10 @@ import { Actor, type ActorSubclass, HttpAgent } from "@icp-sdk/core/agent";
 import { idlFactory as internetIdentityIDL } from "$lib/generated/internet_identity_idl";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
 import { agentOptions, canisterId } from "$lib/globals";
-import { authenticatedStore } from "$lib/stores/authentication.store";
+import {
+  authenticatedStore,
+  authenticationStore,
+} from "$lib/stores/authentication.store";
 import { secureRandomId, throwCanisterError, waitFor } from "$lib/utils/utils";
 import { SvelteURL } from "svelte/reactivity";
 import { POLL_INTERVAL_MS } from "$lib/constants/polling.constants";
@@ -28,6 +31,7 @@ export class ConfirmAccessMethodFlow {
   readonly #serializeRegistrationChange: ReturnType<typeof promiseQueue>;
   /** Signs as the identity the flow was created for, also after the user has switched
    *  identity: the actor in `authenticatedStore` then signs as the other one. */
+  readonly #agent: HttpAgent;
   readonly #actor: ActorSubclass<_SERVICE>;
 
   constructor() {
@@ -36,11 +40,22 @@ export class ConfirmAccessMethodFlow {
     this.#serializeRegistrationChange = registrationChangeQueues[
       identityNumber.toString()
     ] ??= promiseQueue();
+    this.#agent = HttpAgent.createSync({ ...agentOptions, identity });
     this.#actor = Actor.createActor<_SERVICE>(internetIdentityIDL, {
-      agent: HttpAgent.createSync({ ...agentOptions, identity }),
+      agent: this.#agent,
       canisterId,
     });
   }
+
+  /** Returns the actor for the next call, after giving it the current sign-in of the flow's
+   *  identity: the user can sign in again while the flow waits, when a sign-in expires. */
+  #refreshActor = (): ActorSubclass<_SERVICE> => {
+    const authenticated = get(authenticationStore);
+    if (authenticated?.identityNumber === this.#identityNumber) {
+      this.#agent.replaceIdentity(authenticated.identity);
+    }
+    return this.#actor;
+  };
 
   get view() {
     return this.#view;
@@ -89,7 +104,7 @@ export class ConfirmAccessMethodFlow {
     if (this.#abortController.signal.aborted) {
       return;
     }
-    const { expiration } = await this.#actor
+    const { expiration } = await this.#refreshActor()
       .authn_method_registration_mode_enter(this.#identityNumber, [
         registrationId,
       ])
@@ -102,7 +117,7 @@ export class ConfirmAccessMethodFlow {
   #waitForPendingSession = async (expiration: bigint): Promise<void> => {
     try {
       while (BigInt(Date.now()) * BigInt(1_000_000) < expiration) {
-        const info = await this.#actor
+        const info = await this.#refreshActor()
           .identity_info(this.#identityNumber)
           .then(throwCanisterError);
         if (this.#abortController.signal.aborted) {
@@ -140,13 +155,13 @@ export class ConfirmAccessMethodFlow {
     confirmationCode: string,
   ): Promise<"confirmed" | "cancelled"> => {
     try {
-      const { authn_methods: existingAuthnMethods } = await this.#actor
+      const { authn_methods: existingAuthnMethods } = await this.#refreshActor()
         .identity_info(this.#identityNumber)
         .then(throwCanisterError);
       if (this.#abortController.signal.aborted) {
         return "cancelled";
       }
-      await this.#actor
+      await this.#refreshActor()
         .authn_method_confirm(this.#identityNumber, confirmationCode)
         .then(throwCanisterError);
       if (this.#abortController.signal.aborted) {
@@ -158,7 +173,7 @@ export class ConfirmAccessMethodFlow {
         throw new Error("Session expiration is missing");
       }
       while (BigInt(Date.now()) * BigInt(1_000_000) < this.#sessionExpiration) {
-        const info = await this.#actor
+        const info = await this.#refreshActor()
           .identity_info(this.#identityNumber)
           .then(throwCanisterError);
         if (this.#abortController.signal.aborted) {
@@ -211,7 +226,7 @@ export class ConfirmAccessMethodFlow {
   };
 
   #exitRegistrationMode = async (): Promise<void> => {
-    await this.#actor.authn_method_registration_mode_exit(
+    await this.#refreshActor().authn_method_registration_mode_exit(
       this.#identityNumber,
       [],
     );
