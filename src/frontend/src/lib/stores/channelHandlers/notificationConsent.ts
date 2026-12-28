@@ -405,7 +405,7 @@ const askIdentity = async ({
   if (signal.aborted) {
     return "yielded";
   }
-  if (granted === true && earlierOutcome === "declined") {
+  if (granted === true && outcome === "declined") {
     notificationDeclinesStore.forget(identityNumber, origin);
   }
   return granted;

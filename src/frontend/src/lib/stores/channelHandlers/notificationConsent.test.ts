@@ -740,6 +740,17 @@ describe("handleNotificationConsentRequest", () => {
       );
     });
 
+    it("forgets it where the app may notify by the time the answer is read back", async () => {
+      vi.mocked(readGranted).mockResolvedValue(true);
+
+      const { sent } = await run({ outcome: "declined" });
+
+      expect(sent[0].result).toEqual({ granted: true });
+      expect(notificationDeclinesStore.isDeclined(BigInt(10_000), ORIGIN)).toBe(
+        false,
+      );
+    });
+
     it("forgets it where the sign-in before the request repaired this device", async () => {
       notificationDeclinesStore.decline(BigInt(10_000), ORIGIN);
       const { opened, unsubscribe } = countScreens();
