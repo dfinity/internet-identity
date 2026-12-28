@@ -13,7 +13,10 @@
 import { get, type Readable, writable } from "svelte/store";
 import { z } from "zod";
 import { storeSessionStorageKey } from "$lib/constants/store.constants";
-import { appAccountsForOrigin } from "$lib/stores/app-session.store";
+import {
+  appAccountsForOrigin,
+  rememberPrimaryAccountNumber,
+} from "$lib/stores/app-session.store";
 import type { AccountInfo } from "$lib/generated/internet_identity_types";
 import {
   type Authenticated,
@@ -219,6 +222,30 @@ export const rememberAccountUpdate = (update: AccountUpdate): void => {
           : update.previousAccountNumber,
     },
   ];
+};
+
+/** Remembers a new name of an account, and the number the primary account gets with its
+ *  first one, which the app's account then has too. */
+export const rememberAccountRename = async (
+  update: AccountUpdate,
+): Promise<void> => {
+  const { identityNumber, effectiveOrigin, previousAccountNumber } = update;
+  const [accountNumber] = update.account.account_number;
+  rememberAccountUpdate(update);
+  const appAccount = get(appAccountInternal);
+  if (
+    appAccount?.identityNumber === identityNumber &&
+    appAccount.accountNumber === previousAccountNumber
+  ) {
+    pickAppAccount({ identityNumber, accountNumber });
+  }
+  if (previousAccountNumber === undefined && accountNumber !== undefined) {
+    await rememberPrimaryAccountNumber({
+      identityNumber,
+      accountNumber,
+      origin: effectiveOrigin,
+    });
+  }
 };
 
 /** The number the primary account of `identityNumber` got with its name, `undefined` where

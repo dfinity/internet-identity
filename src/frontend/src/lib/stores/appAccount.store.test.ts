@@ -63,8 +63,12 @@ const loadPage = async () => {
   const { sessionStore } = await import("$lib/stores/session.store");
   const resetSession = vi.mocked(sessionStore.reset);
   resetSession.mockClear();
-  const { purgeAppSessions, rememberAppAccount, rememberPrimaryAccountNumber } =
-    await import("$lib/stores/app-session.store");
+  const {
+    appAccountsForOrigin,
+    purgeAppSessions,
+    rememberAppAccount,
+    rememberPrimaryAccountNumber,
+  } = await import("$lib/stores/app-session.store");
   await Promise.all(
     [KNOWN_IDENTITY, LAST_USED_IDENTITY, FORGOTTEN_IDENTITY].map(
       purgeAppSessions,
@@ -87,6 +91,7 @@ const loadPage = async () => {
     },
     setHint: (hint: string | undefined, isOneClick = false) =>
       authorizationPromptStore.set({ hint, isOneClick }),
+    appAccountsForOrigin,
     rememberAppAccount,
     rememberPrimaryAccountNumber,
     selectedIdentityNumber: () =>
@@ -214,6 +219,54 @@ describe("selectAppAccount", () => {
       expect(get(app.isIdentitySwitchableStore)).toBe(true);
     },
   );
+
+  it("keeps the app's account through its first name, and records its number", async () => {
+    await app.rememberAppAccount(
+      { identityNumber: KNOWN_IDENTITY, origin: ORIGIN },
+      { accountPrincipal: HINT },
+    );
+    app.setHint(HINT);
+    await app.selectAppAccount(ORIGIN, false);
+
+    await app.rememberAccountRename({
+      identityNumber: KNOWN_IDENTITY,
+      effectiveOrigin: ORIGIN,
+      previousAccountNumber: undefined,
+      account: accountInfo(7),
+      isDefault: true,
+    });
+    const namedAccount = {
+      identityNumber: KNOWN_IDENTITY,
+      accountNumber: BigInt(7),
+    };
+    expect(get(app.appAccountStore)).toEqual(namedAccount);
+    await expect(app.appAccountsForOrigin(ORIGIN)).resolves.toContainEqual(
+      expect.objectContaining(namedAccount),
+    );
+  });
+
+  it("leaves the app's account alone where the user names another one", async () => {
+    await app.rememberAppAccount(
+      {
+        identityNumber: KNOWN_IDENTITY,
+        accountNumber: BigInt(7),
+        origin: ORIGIN,
+      },
+      { accountPrincipal: HINT },
+    );
+    app.setHint(HINT);
+    await app.selectAppAccount(ORIGIN, false);
+
+    await app.rememberAccountRename({
+      identityNumber: KNOWN_IDENTITY,
+      effectiveOrigin: ORIGIN,
+      previousAccountNumber: BigInt(8),
+      account: accountInfo(8),
+      isDefault: false,
+    });
+
+    expect(get(app.appAccountStore)?.accountNumber).toBe(BigInt(7));
+  });
 
   it("keeps the identity the user picked when another request arrives", async () => {
     await app.rememberAppAccount(

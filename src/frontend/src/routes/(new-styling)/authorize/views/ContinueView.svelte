@@ -20,10 +20,10 @@
     readAccounts,
     readDefaultAccountNumber,
     refreshAppAccount,
+    rememberAccountRename,
     rememberAccountUpdate,
     updateAppAccount,
   } from "$lib/stores/appAccount.store";
-  import { rememberPrimaryAccountNumber } from "$lib/stores/app-session.store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import { AuthLastUsedFlow } from "$lib/flows/authLastUsedFlow.svelte";
   import { plural, t } from "$lib/stores/locale.store";
@@ -706,9 +706,6 @@
       }
 
       if (nameChanged) {
-        const isAppAccount =
-          appAccount !== undefined &&
-          isEditAccountDialogVisibleForNumber === appAccount.accountNumber;
         const [previousAccountNumber] = accounts[index].account_number;
         const isChosenAccount = chosenAccountNumber === previousAccountNumber;
         accounts[index] = await authenticated.actor
@@ -726,32 +723,16 @@
         // The primary account gets a number with its first name.
         const [accountNumber] = accounts[index].account_number;
         isEditAccountDialogVisibleForNumber = accountNumber;
-        rememberAccountUpdate({
+        if (isChosenAccount && accountNumber !== previousAccountNumber) {
+          selectedAccountNumber = accountNumber;
+        }
+        await rememberAccountRename({
           identityNumber: authenticated.identityNumber,
           effectiveOrigin,
           previousAccountNumber,
           account: $state.snapshot(accounts[index]),
           isDefault: accountNumber === defaultAccountNumber,
         });
-        if (isChosenAccount && accountNumber !== previousAccountNumber) {
-          selectedAccountNumber = accountNumber;
-        }
-        if (isAppAccount) {
-          pickAppAccount({
-            identityNumber: authenticated.identityNumber,
-            accountNumber,
-          });
-        }
-        if (
-          previousAccountNumber === undefined &&
-          accountNumber !== undefined
-        ) {
-          await rememberPrimaryAccountNumber({
-            identityNumber: authenticated.identityNumber,
-            accountNumber,
-            origin: effectiveOrigin,
-          });
-        }
       }
 
       if (defaultChanged) {
