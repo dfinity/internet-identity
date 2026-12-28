@@ -26,7 +26,10 @@
   const metadataStore = $derived(getAppMetadataStore(app.origin));
   const hostname = $derived(originLabel(appUrl(app.origin)));
   const name = $derived(nameOrHostname($metadataStore.name, hostname));
-  const isOff = $derived(app.isMuted || app.delivery === "own-app-off");
+  const isOff = $derived(
+    app.delivery === "own-app-off" ||
+      (app.delivery === "icp-alerts" && app.isMuted),
+  );
   const isDuplicate = $derived(app.maybeNotifiesTwice && !app.isMuted);
 
   const switchLabel = $derived(
