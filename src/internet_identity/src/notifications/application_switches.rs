@@ -31,9 +31,6 @@ pub(crate) enum SwitchApplicationError {
 /// Switches the app at `origin` off, or with `is_muted` false back on, for `anchor_number`
 /// on the ICP Alerts install `key` speaks for. Off is stored also where an installed web app of
 /// it notifies the device instead. Switching on an app that is not off changes nothing.
-///
-/// Switching an app off first drops the apps the identity no longer allows from the ones it
-/// has off there, so they never outnumber the apps it allowed at the last switch-off.
 pub(crate) fn set_application_muted(
     anchor_number: AnchorNumber,
     key: NotificationKey,
@@ -49,21 +46,17 @@ pub(crate) fn set_application_muted(
         let app_id =
             find_delivering_app(&anchor, key).ok_or(SwitchApplicationError::NoNotificationApp)?;
         let application_number = storage.lookup_application_number_with_origin(&origin);
-        let is_allowed = |application_number| {
-            storage
-                .anchor_application_config(anchor_number, application_number)
-                .is_some_and(|config| config.notifications_allowed())
+        let is_changed = if is_muted {
+            let application_number =
+                application_number.ok_or(SwitchApplicationError::NotificationsNotAllowed)?;
+            let allowed_applications = storage.applications_allowed_to_notify(anchor_number);
+            anchor
+                .mute_application(app_id, application_number, &allowed_applications)
+                .map_err(|_| SwitchApplicationError::NotificationsNotAllowed)?
+        } else {
+            application_number.is_some_and(|number| anchor.unmute_application(app_id, number))
         };
-        if is_muted && !application_number.is_some_and(is_allowed) {
-            return Err(SwitchApplicationError::NotificationsNotAllowed);
-        }
-        let Some(application_number) = application_number else {
-            return Ok(());
-        };
-
-        let is_any_dropped = is_muted && anchor.retain_muted_applications(app_id, is_allowed);
-        let is_switched = anchor.set_application_muted(app_id, application_number, is_muted);
-        if !is_any_dropped && !is_switched {
+        if !is_changed {
             return Ok(());
         }
         storage

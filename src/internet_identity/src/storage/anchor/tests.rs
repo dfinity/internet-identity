@@ -1299,11 +1299,11 @@ mod browser_tests {
         NotificationApp, NotificationAppId, NotificationAppRef,
     };
     use crate::storage::anchor::{
-        BrowserError, InboxNotification, InboxNotificationKind, MAX_BROWSERS,
+        ApplicationNotAllowed, BrowserError, InboxNotification, InboxNotificationKind, MAX_BROWSERS,
     };
     use internet_identity_interface::internet_identity::types::{
-        BrowserBrand, BrowserDescription, BrowserId, FormFactor, NotificationAppInfo,
-        NotificationAppStatus, OperatingSystem, PublicKey,
+        ApplicationNumber, BrowserBrand, BrowserDescription, BrowserId, FormFactor,
+        NotificationAppInfo, NotificationAppStatus, OperatingSystem, PublicKey,
     };
 
     fn anchor() -> Anchor {
@@ -1484,6 +1484,52 @@ mod browser_tests {
         anchor.point_at_notification_app(id, 7);
 
         assert_eq!(anchor.browser_awaiting_link(link_principal(1), 2_000), None);
+    }
+
+    #[test]
+    fn switching_an_app_off_drops_the_ones_no_longer_allowed() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        for application_number in [1, 2] {
+            assert_eq!(
+                anchor.mute_application(7, application_number, &BTreeSet::from([1, 2])),
+                Ok(true)
+            );
+        }
+
+        assert_eq!(
+            anchor.mute_application(7, 3, &BTreeSet::from([2, 3])),
+            Ok(true)
+        );
+
+        assert_eq!(muted_applications(&anchor, id), BTreeSet::from([2, 3]));
+    }
+
+    #[test]
+    fn an_app_that_is_not_allowed_is_not_switched_off() {
+        let (mut anchor, id) = anchor_with_browser();
+        anchor.point_at_notification_app(id, 7);
+        assert_eq!(
+            anchor.mute_application(7, 1, &BTreeSet::from([1])),
+            Ok(true)
+        );
+
+        assert_eq!(
+            anchor.mute_application(7, 2, &BTreeSet::new()),
+            Err(ApplicationNotAllowed)
+        );
+
+        assert_eq!(muted_applications(&anchor, id), BTreeSet::from([1]));
+    }
+
+    /// The apps switched off on the install the browser `id` points at.
+    fn muted_applications(anchor: &Anchor, id: BrowserId) -> BTreeSet<ApplicationNumber> {
+        match anchor.notification_app(id) {
+            Some(NotificationAppRef::Linked {
+                muted_applications, ..
+            }) => muted_applications.clone(),
+            other => panic!("not pointing at an install: {other:?}"),
+        }
     }
 
     /// A browser points at the record it was pointed at last, and lets go of the one it

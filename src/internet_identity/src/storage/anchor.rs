@@ -1473,54 +1473,60 @@ impl Anchor {
         *current = enabled;
     }
 
-    /// Switches the app numbered `application_number` off, or back on, on the ICP Alerts
-    /// install `app_id` this identity points at. Answers whether that changed anything.
-    pub fn set_application_muted(
+    /// Switches the app numbered `application_number` off on the ICP Alerts install `app_id`
+    /// this identity points at. Answers whether that changed anything.
+    ///
+    /// `allowed_applications` are the apps this identity allows to notify it. An app that
+    /// isn't one of them is refused, and those switched off there before are dropped, so the
+    /// apps an install has off never outnumber the ones allowed at the last switch-off.
+    pub fn mute_application(
         &mut self,
         app_id: NotificationAppId,
         application_number: ApplicationNumber,
-        is_muted: bool,
-    ) -> bool {
-        let Some(browser) = self
-            .browsers
-            .iter_mut()
-            .find(|browser| browser.is_pointing_at(app_id))
-        else {
-            return false;
-        };
-        let Some(NotificationAppRef::Linked {
-            muted_applications, ..
-        }) = browser.notification_app.as_mut()
-        else {
-            return false;
-        };
-        if is_muted {
-            muted_applications.insert(application_number)
-        } else {
-            muted_applications.remove(&application_number)
+        allowed_applications: &BTreeSet<ApplicationNumber>,
+    ) -> Result<bool, ApplicationNotAllowed> {
+        if !allowed_applications.contains(&application_number) {
+            return Err(ApplicationNotAllowed);
         }
-    }
-
-    /// Keeps only the apps `is_kept` holds for switched off on the ICP Alerts install `app_id`
-    /// this identity points at. Answers whether that changed anything.
-    pub fn retain_muted_applications(
-        &mut self,
-        app_id: NotificationAppId,
-        is_kept: impl Fn(ApplicationNumber) -> bool,
-    ) -> bool {
-        let Some(NotificationAppRef::Linked {
-            muted_applications, ..
-        }) = self
-            .browsers
-            .iter_mut()
-            .find(|browser| browser.is_pointing_at(app_id))
-            .and_then(|browser| browser.notification_app.as_mut())
-        else {
-            return false;
+        let Some(muted_applications) = self.muted_applications_mut(app_id) else {
+            return Ok(false);
         };
         let previous_count = muted_applications.len();
-        muted_applications.retain(|application_number| is_kept(*application_number));
-        muted_applications.len() != previous_count
+        muted_applications.retain(|muted| allowed_applications.contains(muted));
+        let is_any_dropped = muted_applications.len() != previous_count;
+        let is_added = muted_applications.insert(application_number);
+        Ok(is_any_dropped || is_added)
+    }
+
+    /// Switches the app numbered `application_number` back on on the ICP Alerts install
+    /// `app_id` this identity points at. Answers whether that changed anything.
+    pub fn unmute_application(
+        &mut self,
+        app_id: NotificationAppId,
+        application_number: ApplicationNumber,
+    ) -> bool {
+        self.muted_applications_mut(app_id)
+            .is_some_and(|muted_applications| muted_applications.remove(&application_number))
+    }
+
+    /// The apps this identity switched off on the ICP Alerts install `app_id`. None where it
+    /// doesn't point at that install.
+    fn muted_applications_mut(
+        &mut self,
+        app_id: NotificationAppId,
+    ) -> Option<&mut BTreeSet<ApplicationNumber>> {
+        use NotificationAppRef::*;
+
+        let browser = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.is_pointing_at(app_id))?;
+        match browser.notification_app.as_mut()? {
+            Pending { .. } => None,
+            Linked {
+                muted_applications, ..
+            } => Some(muted_applications),
+        }
     }
 
     /// Forgets `app_id` on every entry of this identity that points at it.
@@ -2519,6 +2525,10 @@ fn check_device_limits(device: &Device) -> Result<(), AnchorError> {
     }
     Ok(())
 }
+
+/// The identity doesn't allow the app to notify it, so there is nothing to switch off.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ApplicationNotAllowed;
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum AnchorError {

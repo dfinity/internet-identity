@@ -3374,6 +3374,17 @@ impl<M: Memory + Clone> Storage<M> {
         Ok(())
     }
 
+    /// The numbers of the apps `anchor_number` allows to notify it.
+    pub fn applications_allowed_to_notify(
+        &self,
+        anchor_number: AnchorNumber,
+    ) -> BTreeSet<ApplicationNumber> {
+        self.anchor_application_configs(anchor_number)
+            .filter(|(_, config)| config.notifications_allowed())
+            .map(|(application_number, _)| application_number)
+            .collect()
+    }
+
     /// The config `anchor_number` holds for the app numbered `application_number`, which
     /// holds its notification decision and its installed web app subscriptions.
     pub fn anchor_application_config(

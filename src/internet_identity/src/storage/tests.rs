@@ -8061,7 +8061,15 @@ fn switch_application(
     is_muted: bool,
 ) {
     let mut anchor = storage.read(anchor_number).expect("reading the anchor");
-    assert!(anchor.set_application_muted(app_id, application_number, is_muted));
+    let is_changed = if is_muted {
+        let allowed_applications = storage.applications_allowed_to_notify(anchor_number);
+        anchor
+            .mute_application(app_id, application_number, &allowed_applications)
+            .expect("the app is allowed")
+    } else {
+        anchor.unmute_application(app_id, application_number)
+    };
+    assert!(is_changed);
     storage.write(anchor).expect("switching the app");
 }
 
