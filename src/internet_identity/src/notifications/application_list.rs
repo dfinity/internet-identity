@@ -193,15 +193,19 @@ fn find_signed_out_routes(
         config.pwa_webpush_subscriptions_of_browser(browser.id)
     {
         let route = (held_subscription.account_principal, frontend_origin_hash);
-        let is_answering = held_subscription
+        if handled_routes.contains(&route) {
+            continue;
+        }
+        let Some(ready_subscription) = held_subscription
             .subscription
             .and_then(WebPushSubscription::into_ready)
-            .is_some_and(|ready_subscription| {
-                !ready_subscription
-                    .unanswered_pushes
-                    .is_some_and(|push_count| push_count.is_past_limit(now_ns))
-            });
-        if is_answering && !handled_routes.contains(&route) {
+        else {
+            continue;
+        };
+        let is_past_limit = ready_subscription
+            .unanswered_pushes
+            .is_some_and(|push_count| push_count.is_past_limit(now_ns));
+        if !is_past_limit {
             signed_out_routes.insert(route);
         }
     }

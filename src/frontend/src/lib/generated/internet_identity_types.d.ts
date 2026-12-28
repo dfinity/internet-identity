@@ -2044,9 +2044,9 @@ export interface NotificationAppApplication {
   /**
    * The devices of the app's installed web apps that are signed out but still have their
    * notifications set up, and are not known to be on another device than this ICP Alerts
-   * install. Not one that stopped answering its notifications. One known to be on this
-   * device is only listed where it and the others there notify all of the identity's
-   * accounts at the app once signed in.
+   * install. Not one that stopped answering its notifications, or whose browser the
+   * identity has not used for 60 days. One known to be on this device is only listed where
+   * it and the others there notify all of the identity's accounts at the app once signed in.
    */
   'signed_out_installed_apps' : [] | [Array<BrowserDescription>],
   /**
