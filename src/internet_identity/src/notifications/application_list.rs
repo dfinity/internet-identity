@@ -42,12 +42,11 @@ pub(crate) fn list_applications<M: Memory + Clone>(
     let install = Install { anchor, browser };
 
     let mut applications = Vec::new();
-    for (origin, _, config) in storage.list_applications(anchor.anchor_number()) {
-        if !config.notifications_allowed() {
-            continue;
-        }
-        let Some(application_number) = storage.lookup_application_number_with_origin(&origin)
-        else {
+    for application_number in storage.applications_allowed_to_notify(anchor.anchor_number()) {
+        let (Some(origin), Some(config)) = (
+            storage.lookup_application_origin_with_number(application_number),
+            storage.anchor_application_config(anchor.anchor_number(), application_number),
+        ) else {
             continue;
         };
         applications.push(describe_application(

@@ -1,7 +1,9 @@
 //! Listing the apps ICP Alerts notifies an identity for on one device: who may ask, which
 //! apps are listed, and what is said to notify the identity for each.
 
-use super::disable::{another_accounts_installed_app_session, disable};
+use super::disable::{
+    another_accounts_installed_app_session, disable, end_the_installed_apps_session,
+};
 use super::same_device::{link, phone, shared_entry_phone, Phone};
 use super::suite::subscribe_suite_frontend;
 use super::switch_off::{
@@ -375,6 +377,43 @@ fn should_say_icp_alerts_delivers_while_an_account_is_not_the_installed_web_apps
     assert_eq!(
         only_application_on_phone(&env, &phone).delivery,
         NotificationAppApplicationDelivery::NotificationApp
+    );
+}
+
+#[test]
+fn should_say_icp_alerts_delivers_once_the_linked_installed_web_app_is_signed_out() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    let phone = link(&env, phone);
+    assert_eq!(
+        only_application_on_phone(&env, &phone).delivery,
+        NotificationAppApplicationDelivery::InstalledApp
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
+fn should_not_name_the_device_of_an_unlinked_installed_web_app_once_it_is_signed_out() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+    assert_eq!(
+        only_application_on_phone(&env, &phone).unlinked_installed_apps,
+        vec![chrome_on_a_mac()]
+    );
+
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
     );
 }
 
