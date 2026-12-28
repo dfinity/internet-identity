@@ -8064,10 +8064,10 @@ fn switch_application(
     let is_changed = if is_muted {
         let allowed_applications = storage.applications_allowed_to_notify(anchor_number);
         anchor
-            .mute_application(app_id, application_number, &allowed_applications)
+            .mute_application_on_notification_app(app_id, application_number, &allowed_applications)
             .expect("the app is allowed")
     } else {
-        anchor.unmute_application(app_id, application_number)
+        anchor.unmute_application_on_notification_app(app_id, application_number)
     };
     assert!(is_changed);
     storage.write(anchor).expect("switching the app");

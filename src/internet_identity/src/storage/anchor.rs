@@ -1474,12 +1474,13 @@ impl Anchor {
     }
 
     /// Switches the app numbered `application_number` off on the ICP Alerts install `app_id`
-    /// this identity points at. Answers whether that changed anything.
+    /// this identity points at, and drops the apps switched off there that are no longer
+    /// among `allowed_applications`, the ones this identity allows to notify it. Answers
+    /// whether that changed anything.
     ///
-    /// `allowed_applications` are the apps this identity allows to notify it. An app that
-    /// isn't one of them is refused, and those switched off there before are dropped, so the
-    /// apps an install has off never outnumber the ones allowed at the last switch-off.
-    pub fn mute_application(
+    /// An app that isn't allowed is refused. The apps an install has off never outnumber the
+    /// ones allowed at the last switch-off.
+    pub fn mute_application_on_notification_app(
         &mut self,
         app_id: NotificationAppId,
         application_number: ApplicationNumber,
@@ -1500,7 +1501,7 @@ impl Anchor {
 
     /// Switches the app numbered `application_number` back on on the ICP Alerts install
     /// `app_id` this identity points at. Answers whether that changed anything.
-    pub fn unmute_application(
+    pub fn unmute_application_on_notification_app(
         &mut self,
         app_id: NotificationAppId,
         application_number: ApplicationNumber,

@@ -51,10 +51,15 @@ pub(crate) fn set_application_muted(
                 application_number.ok_or(SwitchApplicationError::NotificationsNotAllowed)?;
             let allowed_applications = storage.applications_allowed_to_notify(anchor_number);
             anchor
-                .mute_application(app_id, application_number, &allowed_applications)
+                .mute_application_on_notification_app(
+                    app_id,
+                    application_number,
+                    &allowed_applications,
+                )
                 .map_err(|_| SwitchApplicationError::NotificationsNotAllowed)?
         } else {
-            application_number.is_some_and(|number| anchor.unmute_application(app_id, number))
+            application_number
+                .is_some_and(|number| anchor.unmute_application_on_notification_app(app_id, number))
         };
         if !is_changed {
             return Ok(());

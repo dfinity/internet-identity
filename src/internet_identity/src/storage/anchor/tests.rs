@@ -1492,13 +1492,17 @@ mod browser_tests {
         anchor.point_at_notification_app(id, 7);
         for application_number in [1, 2] {
             assert_eq!(
-                anchor.mute_application(7, application_number, &BTreeSet::from([1, 2])),
+                anchor.mute_application_on_notification_app(
+                    7,
+                    application_number,
+                    &BTreeSet::from([1, 2])
+                ),
                 Ok(true)
             );
         }
 
         assert_eq!(
-            anchor.mute_application(7, 3, &BTreeSet::from([2, 3])),
+            anchor.mute_application_on_notification_app(7, 3, &BTreeSet::from([2, 3])),
             Ok(true)
         );
 
@@ -1510,12 +1514,12 @@ mod browser_tests {
         let (mut anchor, id) = anchor_with_browser();
         anchor.point_at_notification_app(id, 7);
         assert_eq!(
-            anchor.mute_application(7, 1, &BTreeSet::from([1])),
+            anchor.mute_application_on_notification_app(7, 1, &BTreeSet::from([1])),
             Ok(true)
         );
 
         assert_eq!(
-            anchor.mute_application(7, 2, &BTreeSet::new()),
+            anchor.mute_application_on_notification_app(7, 2, &BTreeSet::new()),
             Err(ApplicationNotAllowed)
         );
 
