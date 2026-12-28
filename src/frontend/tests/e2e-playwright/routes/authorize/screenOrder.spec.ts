@@ -8,7 +8,11 @@ import {
 } from "../../fixtures/authorizeScreens";
 import { DEFAULT_OPENID_PORT } from "../../fixtures/openid";
 import { SSO_DISCOVERY_DOMAIN, SSO_OPENID_PORT } from "../../fixtures/sso";
-import { armPushNotifications } from "../../fixtures/notifications";
+import {
+  allowNotificationsAndContinue,
+  armPushNotifications,
+  liftPermissionInSettings,
+} from "../../fixtures/notifications";
 import {
   attributesRequest,
   notificationsRequest,
@@ -131,6 +135,43 @@ test.describe("requests sent together", () => {
     expect((await scriptedApp.response("sign-in")).result).toBeDefined();
     expect((await scriptedApp.response("notifications")).result).toEqual({
       granted: false,
+    });
+    await authorizeScreens.expectShown(authPage, [
+      "account picker",
+      "redirect",
+    ]);
+  });
+
+  test("goes from the account picker to the redirect once notifications are allowed there and the browser already may notify", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+  }) => {
+    const firstAuthPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(firstAuthPage);
+    await expect(declineNotificationsButton(firstAuthPage)).toBeVisible();
+    await liftPermissionInSettings(firstAuthPage);
+    await declineNotificationsButton(firstAuthPage).click();
+    await scriptedApp.response("notifications");
+    await firstAuthPage.close();
+
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      notificationsRequest(),
+    ]);
+    await signInWithIdentity(authPage, identities[0].identityNumber);
+    await allowNotificationsAndContinue(authPage);
+
+    expect((await scriptedApp.response("sign-in")).result).toBeDefined();
+    expect((await scriptedApp.response("notifications")).result).toEqual({
+      granted: true,
     });
     await authorizeScreens.expectShown(authPage, [
       "account picker",
