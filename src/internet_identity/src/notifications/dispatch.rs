@@ -1005,6 +1005,14 @@ pub(crate) struct InstalledAppSubscription {
     pub(crate) state: PathState,
 }
 
+impl InstalledAppSubscription {
+    /// The account it delivers for, by its principal, and the frontend it was subscribed
+    /// from, by the hash of its origin.
+    pub(crate) fn route(&self) -> (Principal, OriginSha256) {
+        (self.account_principal, self.frontend_origin_hash)
+    }
+}
+
 /// Whether a subscription on one of a device's notification paths is woken or its app
 /// disabled it.
 pub(crate) enum PathState {
@@ -1017,22 +1025,19 @@ pub(crate) enum PathState {
 }
 
 /// The subscriptions `browser`'s installed web apps of the app numbered
-/// `application_number`, one per frontend, can be woken at right now, and the ones the
-/// app disabled, whether or not they hold a subscription that can be woken. Leaves out
-/// each one that is not disabled and whose account has no session on `browser` live past
-/// [`PWA_SESSION_MARGIN_NS`].
+/// `application_number`, whose config for `anchor_number` is `config`, can be woken at
+/// right now, one per frontend, and the ones the app disabled, whether or not they hold a
+/// subscription that can be woken. Leaves out each one that is not disabled and whose
+/// account has no session on `browser` live past [`PWA_SESSION_MARGIN_NS`].
 pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
     storage: &Storage<M>,
     anchor_number: AnchorNumber,
     application_number: ApplicationNumber,
+    config: &AnchorApplicationConfig,
     browser: &Browser,
     now_ns: Timestamp,
 ) -> Vec<InstalledAppSubscription> {
     use InstalledAppDelivery::*;
-
-    let Some(config) = storage.anchor_application_config(anchor_number, application_number) else {
-        return Vec::new();
-    };
 
     let mut sessions_by_account: BTreeMap<Principal, Vec<Session>> = BTreeMap::new();
     let mut installed_app_subscriptions = Vec::new();
@@ -1052,7 +1057,7 @@ pub(crate) fn installed_app_subscriptions<M: Memory + Clone>(
                 )
             });
         let route = PwaRoute::new(
-            &config,
+            config,
             sessions,
             application_number,
             frontend_origin_hash,

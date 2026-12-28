@@ -37,7 +37,7 @@ pub(super) fn disable_as(
 }
 
 /// `phone`'s installed web app disables its subscription.
-fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
+pub(super) fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
     disable_as(env, phone.canister_id, phone.pwa).expect("disable rejected")
 }
 
@@ -79,7 +79,7 @@ fn prepare(env: &PocketIc, canister_id: CanisterId, session: Principal) {
 
 /// A session of another account of `phone`'s identity at [`APP`], signed in on the
 /// installed web app's browser entry.
-fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
+pub(super) fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
     let other_account_number = create_account(
         env,
         phone.canister_id,

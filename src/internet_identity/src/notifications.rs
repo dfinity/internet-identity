@@ -4,6 +4,7 @@
 //! authorizes first, so everything here acts on an origin already folded to the
 //! spelling consent is keyed by.
 
+pub(crate) mod application_list;
 pub(crate) mod application_switches;
 pub(crate) mod backlog;
 pub(crate) mod browser_inbox;
