@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { AlertsAppsFlow } from "./alertsAppsFlow.svelte";
 import { listApps, switchApp, type AppsScreen } from "./screen";
 
+vi.mock("$lib/components/utils/error", () => ({ handleError: vi.fn() }));
 vi.mock("./screen", () => ({ listApps: vi.fn(), switchApp: vi.fn() }));
 
 const IDENTITY_NUMBER = BigInt(10_000);
@@ -55,4 +56,29 @@ it("keeps an app switched off when a list from before the switch arrives after i
   answerList(appsScreen(false));
   await refreshed;
   expect(page.screen).toEqual(appsScreen(true));
+});
+
+it("launches again after a switch where the launch before it failed", async () => {
+  vi.mocked(listApps).mockReset().mockResolvedValue(appsScreen(true));
+  vi.mocked(switchApp).mockReset().mockResolvedValue("switched");
+  const launch = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: "failed", reason: "offline" })
+    .mockResolvedValue({
+      kind: "ready",
+      inTheApp: true,
+      identityNumbers: [IDENTITY_NUMBER],
+    });
+  const page: ConstructorParameters<typeof AlertsAppsFlow>[0] = {
+    launch,
+    screen: appsScreen(false),
+    isSetupUnderway: false,
+  };
+  const flow = new AlertsAppsFlow(page);
+  await flow.refresh();
+  expect(launch).toHaveBeenCalledOnce();
+
+  await flow.switchApp(IDENTITY_NUMBER, ORIGIN, true);
+
+  expect(launch).toHaveBeenCalledTimes(2);
 });

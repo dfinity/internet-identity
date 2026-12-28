@@ -51,7 +51,8 @@ export class AlertsAppsFlow {
   /** How many switches the canister has yet to answer. */
   #numPendingSwitches = 0;
   /** A launch has yet to run again: a switch was refused because the list is outdated,
-   *  something else stopped a launch, or the user came back while a switch was pending. */
+   *  a launch failed or something else stopped it, or the user came back while a switch
+   *  was pending. */
   #isRefreshOwed = false;
   /** The last switch the canister stored for each app since the list was last read. */
   #storedSwitches: AppSwitch[] = [];
@@ -169,6 +170,7 @@ export class AlertsAppsFlow {
     } catch (error) {
       if (!controller.signal.aborted) {
         showAppsError(t`Couldn't load your apps`, error);
+        this.#isRefreshOwed ||= this.#isLaunch(loadScreen);
       }
       return false;
     } finally {
@@ -181,6 +183,7 @@ export class AlertsAppsFlow {
     }
     if (loadedScreen.kind === "failed" && this.#page.screen.kind === "apps") {
       handleError(new Error(loadedScreen.reason));
+      this.#isRefreshOwed ||= this.#isLaunch(loadScreen);
       return false;
     }
     if (loadedScreen.kind === "apps") {
