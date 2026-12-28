@@ -10,7 +10,7 @@ use crate::authz_utils::NotificationKey;
 use crate::notifications::installed_app::NotificationAppRef;
 use crate::origin::ApplicationOrigin;
 use crate::state;
-use crate::storage::anchor::Anchor;
+use crate::storage::anchor::{Anchor, Browser};
 use crate::storage::StorageError;
 use internet_identity_interface::internet_identity::types::{
     AnchorNumber, FrontendHostname, NotificationAppId,
@@ -43,7 +43,7 @@ pub(crate) fn set_application_muted(
         let mut anchor = storage
             .read(anchor_number)
             .map_err(SwitchApplicationError::StorageError)?;
-        let app_id =
+        let (_, app_id) =
             find_delivering_app(&anchor, key).ok_or(SwitchApplicationError::NoNotificationApp)?;
         let application_number = storage.lookup_application_number_with_origin(&origin);
         let is_changed = if is_muted {
@@ -70,10 +70,19 @@ pub(crate) fn set_application_muted(
     })
 }
 
-/// The ICP Alerts install `key` speaks for, where it delivers to `anchor`: the install itself,
-/// or the one the browser entry points at. None where the entry it delivers through is signed
-/// out or the identity switched delivery off there.
-fn find_delivering_app(anchor: &Anchor, key: NotificationKey) -> Option<NotificationAppId> {
+/// Whether `browser` is known to be on the device of `install_browser`: the same entry, or
+/// one linked to it.
+fn is_on_the_device_of(browser: &Browser, install_browser: &Browser) -> bool {
+    browser.id == install_browser.id || browser.same_device_browser_id == Some(install_browser.id)
+}
+
+/// The ICP Alerts install `key` speaks for that delivers to `anchor`, with the browser entry
+/// it delivers through: the install itself, or the one the browser entry points at. None
+/// where the entry is signed out or the identity switched delivery off there.
+fn find_delivering_app(
+    anchor: &Anchor,
+    key: NotificationKey,
+) -> Option<(&Browser, NotificationAppId)> {
     use NotificationKey::*;
 
     let app_id = match key {
@@ -83,9 +92,9 @@ fn find_delivering_app(anchor: &Anchor, key: NotificationKey) -> Option<Notifica
         App(app_id) => Some(app_id),
     }?;
     let browser_id = anchor.browser_delivering_through(app_id)?;
-    let is_signed_in = anchor
+    let browser = anchor
         .browsers()
         .iter()
-        .any(|browser| browser.id == browser_id && browser.session_count > 0);
-    is_signed_in.then_some(app_id)
+        .find(|browser| browser.id == browser_id && browser.session_count > 0)?;
+    Some((browser, app_id))
 }
