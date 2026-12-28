@@ -5,6 +5,7 @@ import type {
   NotificationAppApplications,
 } from "$lib/generated/internet_identity_types";
 import {
+  distinctionOf,
   identityFrom,
   nameOrHostname,
   originsSharingAName,
@@ -12,6 +13,7 @@ import {
   sortIdentities,
   withAppMuted,
   withShownOrder,
+  type AlertsIdentity,
   type AppSwitch,
 } from "./alertsApps";
 
@@ -434,5 +436,66 @@ describe("originsSharingAName", () => {
         { origin: "https://other.example", name: "Wallet Pro" },
       ]),
     ).toEqual(new Set());
+  });
+});
+
+describe("distinctionOf", () => {
+  const identity = (
+    identityNumber: number,
+    name: string | undefined,
+    createdAtMillis: number | undefined,
+  ): AlertsIdentity => ({
+    identityNumber: BigInt(identityNumber),
+    name,
+    createdAtMillis,
+    apps: [],
+  });
+  const createdLabelOf = ({
+    createdAtMillis,
+  }: AlertsIdentity): string | undefined =>
+    createdAtMillis !== undefined
+      ? `Created on day ${Math.floor(createdAtMillis / 1_000)}`
+      : undefined;
+  const distinctionsOf = (...identities: AlertsIdentity[]) =>
+    identities.map((listedIdentity) =>
+      distinctionOf(listedIdentity, identities, createdLabelOf),
+    );
+
+  it("adds nothing to a name of its own, or to an identity without a name", () => {
+    expect(
+      distinctionsOf(
+        identity(10_000, "Alex", 1_000),
+        identity(10_001, "Sam", 2_000),
+        identity(10_002, undefined, 3_000),
+        identity(10_003, undefined, 4_000),
+      ),
+    ).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("tells namesakes apart by when they were created", () => {
+    expect(
+      distinctionsOf(
+        identity(10_000, "Alex", 1_000),
+        identity(10_001, "Alex", 2_000),
+      ),
+    ).toEqual(["Created on day 1", "Created on day 2"]);
+  });
+
+  it("tells namesakes apart by number where that reads the same", () => {
+    expect(
+      distinctionsOf(
+        identity(10_000, "Alex", 1_000),
+        identity(10_001, "Alex", 1_500),
+      ),
+    ).toEqual(["10000", "10001"]);
+  });
+
+  it("tells namesakes apart by number where it is unknown for one of them", () => {
+    expect(
+      distinctionsOf(
+        identity(10_000, "Alex", 1_000),
+        identity(10_001, "Alex", undefined),
+      ),
+    ).toEqual(["10000", "10001"]);
   });
 });

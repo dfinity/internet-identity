@@ -11,6 +11,7 @@
   import { derived } from "svelte/store";
   import { getAppMetadataStore } from "$lib/stores/app-metadata.store";
   import {
+    distinctionOf,
     nameOrHostname,
     originsSharingAName,
     type AlertsIdentity,
@@ -63,21 +64,6 @@
       ? $t`Created ${$formatRelative(new Date(createdAtMillis), { style: "long" })}`
       : undefined;
 
-  /** What tells `identity` apart from the others with its name: when it was created, or
-   *  its number where that reads the same for two of them. */
-  const distinctionOf = (identity: AlertsIdentity): string | undefined => {
-    const namesakes = identities.filter(({ name }) => name === identity.name);
-    if (identity.name === undefined || namesakes.length === 1) {
-      return undefined;
-    }
-    const labels = namesakes.map(createdLabel);
-    const isDistinct =
-      new Set(labels).size === labels.length && !labels.includes(undefined);
-    return isDistinct
-      ? createdLabel(identity)
-      : identity.identityNumber.toString();
-  };
-
   const heading =
     "text-text-primary text-[1.75rem]/8.5 font-medium tracking-[-0.02em] text-balance";
   const body = "text-text-tertiary mt-3 px-3 text-base text-balance";
@@ -121,7 +107,7 @@
       {#each identities as identity (identity.identityNumber)}
         {@const identityName =
           identity.name ?? identity.identityNumber.toString()}
-        {@const distinction = distinctionOf(identity)}
+        {@const distinction = distinctionOf(identity, identities, createdLabel)}
         {@const identityLabel =
           distinction === undefined
             ? identityName

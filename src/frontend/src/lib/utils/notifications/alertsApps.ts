@@ -88,6 +88,27 @@ export const originsSharingAName = (
   );
 };
 
+/** What tells `identity` apart from the others among `identities` with its name: what
+ *  `createdLabelOf` says of when it was created, or its number where that is unknown or reads
+ *  the same for two of them. `undefined` where its name is its own, or where it has none and
+ *  goes by its number already. */
+export const distinctionOf = (
+  identity: AlertsIdentity,
+  identities: AlertsIdentity[],
+  createdLabelOf: (identity: AlertsIdentity) => string | undefined,
+): string | undefined => {
+  const namesakes = identities.filter(({ name }) => name === identity.name);
+  if (identity.name === undefined || namesakes.length === 1) {
+    return undefined;
+  }
+  const labels = namesakes.map(createdLabelOf);
+  const isDistinct =
+    new Set(labels).size === labels.length && !labels.includes(undefined);
+  return isDistinct
+    ? createdLabelOf(identity)
+    : identity.identityNumber.toString();
+};
+
 const isSameVariant = (a: object, b: object): boolean =>
   Object.keys(a)[0] === Object.keys(b)[0];
 
