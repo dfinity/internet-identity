@@ -598,7 +598,7 @@ describe("ssoDiscovery", () => {
       vi.mocked(anonymousActor.discover_sso).mockImplementation(
         () =>
           new Promise((resolve) =>
-            setTimeout(() => resolve(undefined), 29_500),
+            setTimeout(() => resolve(undefined), 30_000),
           ),
       );
       vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({

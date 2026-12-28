@@ -10,10 +10,12 @@ import { POLL_INTERVAL_MS } from "$lib/constants/polling.constants";
 import { authnMethodEqual } from "$lib/utils/webAuthn";
 import { promiseQueue } from "$lib/utils/promiseQueue";
 
-/** Runs the calls that open and close registrations one at a time. An identity has one
- *  registration and closing it names no registration id, so a late close would otherwise
- *  end a registration that was opened after it. */
-const serializeRegistrationChange = promiseQueue();
+/** The queue per identity number that runs the calls that open and close its registration
+ *  one at a time. An identity has one registration and closing it names no registration
+ *  id, so a late close would otherwise end a registration that was opened after it. */
+const registrationChangeQueues: Partial<
+  Record<string, ReturnType<typeof promiseQueue>>
+> = {};
 
 export class ConfirmAccessMethodFlow {
   #view = $state<
@@ -23,6 +25,7 @@ export class ConfirmAccessMethodFlow {
   #sessionExpiration = $state<bigint>();
   #abortController = new AbortController();
   readonly #identityNumber: bigint;
+  readonly #serializeRegistrationChange: ReturnType<typeof promiseQueue>;
   /** Signs as the identity the flow was created for, also after the user has switched
    *  identity: the actor in `authenticatedStore` then signs as the other one. */
   readonly #actor: ActorSubclass<_SERVICE>;
@@ -30,6 +33,9 @@ export class ConfirmAccessMethodFlow {
   constructor() {
     const { identity, identityNumber } = get(authenticatedStore);
     this.#identityNumber = identityNumber;
+    this.#serializeRegistrationChange = registrationChangeQueues[
+      identityNumber.toString()
+    ] ??= promiseQueue();
     this.#actor = Actor.createActor<_SERVICE>(internetIdentityIDL, {
       agent: HttpAgent.createSync({ ...agentOptions, identity }),
       canisterId,
@@ -56,7 +62,7 @@ export class ConfirmAccessMethodFlow {
     this.#view = "continueOnNewDevice";
 
     try {
-      const expiration = await serializeRegistrationChange(() =>
+      const expiration = await this.#serializeRegistrationChange(() =>
         this.#replaceRegistration(registrationId),
       );
       if (expiration === undefined || this.#abortController.signal.aborted) {
@@ -123,7 +129,7 @@ export class ConfirmAccessMethodFlow {
         return;
       }
       // Close registration window if error was thrown
-      await serializeRegistrationChange(this.#exitRegistrationMode);
+      await this.#serializeRegistrationChange(this.#exitRegistrationMode);
       throw error;
     }
   };
@@ -200,7 +206,7 @@ export class ConfirmAccessMethodFlow {
       return;
     }
     this.#abortController.abort();
-    await serializeRegistrationChange(this.#exitRegistrationMode);
+    await this.#serializeRegistrationChange(this.#exitRegistrationMode);
   };
 
   #exitRegistrationMode = async (): Promise<void> => {

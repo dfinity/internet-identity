@@ -426,6 +426,29 @@ describe("ConfirmAccessMethodFlow with a registration that opens late", () => {
     expect(canister.registrationIds).toEqual(new Map([[BigInt(2), "other"]]));
   });
 
+  it("opens a registration of another identity while the late one is still opening", async () => {
+    const canister = makeCanister("call");
+    const signIn = makeSignIn(canister);
+    signIn(BigInt(1));
+    const lateFlow = new ConfirmAccessMethodFlow();
+    const lateEntry = lateFlow.enterRegistrationMode("first");
+    await vi.waitFor(() => expect(canister.enter).toHaveBeenCalledOnce());
+    const cancellation = lateFlow.cancelRegistration();
+
+    signIn(BigInt(2));
+    const flow = new ConfirmAccessMethodFlow();
+    const entry = flow.enterRegistrationMode("second");
+    await new Promise((resolve) => setTimeout(resolve));
+    const registrationIdsBeforeRelease = new Map(canister.registrationIds);
+    canister.releaseFirstEntry();
+    await Promise.all([lateEntry, cancellation, entry]);
+
+    expect(registrationIdsBeforeRelease).toEqual(
+      new Map([[BigInt(2), "second"]]),
+    );
+    expect(canister.registrationIds).toEqual(new Map([[BigInt(2), "second"]]));
+  });
+
   it("ends nothing more when cancelled a second time", async () => {
     const canister = makeCanister("response");
     makeSignIn(canister)(BigInt(1));
