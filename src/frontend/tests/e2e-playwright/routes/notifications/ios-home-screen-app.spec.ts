@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import { test } from "../../fixtures";
 import {
+  allowNotificationsAndContinue,
   armRealWorkerPush,
   deliverNewPushes,
   shownByTheWorker,
@@ -14,16 +15,23 @@ import {
 } from "../../fixtures/notifications";
 import {
   addToHomeScreen,
+  comeBackTo,
   askToNotify,
   reportShown,
+  expectAppList,
   expectSetUp,
+  losePushSubscription,
   IPHONE_AGENT,
+  switchTheListedApp,
+  withdrawPermission,
   type HomeScreenApp,
 } from "../../fixtures/homeScreenApp";
 import type { TestApp } from "../../fixtures/testApp";
 import {
   APP_URL,
   counted,
+  countRefusedNotifications,
+  expectOneMoreRefused,
   expectOneMoreShown,
   someoneElseSends,
 } from "../../fixtures/chatRoom";
@@ -523,6 +531,240 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
+  test("stop for an app switched off in the app's own list, until it is switched on again @slow", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await joinTheRoomAndLeave(page);
+
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+
+    // Opening the app again lands on the list, and the canister still has it off.
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // Coming back to it without a connection leaves the list up.
+    await app.context.setOffline(true);
+    await comeBackTo(app.page);
+    await expect(app.page.getByText("Couldn't load your apps")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // A switch that can't be saved flips back.
+    await app.page.getByRole("switch").click();
+    await expect(app.page.getByText("Couldn't switch this app")).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(app.page.getByRole("switch")).toBeEnabled();
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+    await app.context.setOffline(false);
+
+    const numRefusedBefore = await countRefusedNotifications();
+    await someoneElseSends("while the app was off");
+    // Switched on before Internet Identity refused the message, the app would show it.
+    await expectOneMoreRefused(numRefusedBefore);
+
+    await switchTheListedApp(app.page, true);
+    await expectDelivery(
+      app,
+      relay,
+      "the app is on again",
+      "nothing arrived after the app was switched on again",
+    );
+    expect(
+      (await shownByTheWorker(app.context)).map(({ body }) => body),
+      "the message that arrived while the app was off was delivered anyway",
+    ).not.toContain("while the app was off");
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are listed in the app as the canister has them after each switch @slow", async ({
+    browser,
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+    holdCanisterCalls,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+
+    await switchTheListedApp(app.page, false);
+    await expect(app.page.getByText("Off in ICP Alerts")).toBeVisible();
+
+    // Come back to while a switch is still being saved.
+    const saving = await holdCanisterCalls(
+      "set_notification_app_application_muted",
+      app.context,
+    );
+    const toggle = app.page.getByRole("switch");
+    await toggle.click();
+    await saving.waitForCall();
+    await comeBackTo(app.page);
+    await expect(toggle).toBeDisabled();
+    await expect(toggle).toBeChecked();
+    saving.release();
+    await expect(toggle).toBeEnabled({ timeout: 30_000 });
+    await expect(toggle).toBeChecked();
+    await switchTheListedApp(app.page, false);
+
+    // Switching an app on is never refused, but one that may no longer notify the identity
+    // is not on either.
+    await withdrawPermission(context, (managePage) =>
+      signInWithIdentity(managePage, identities[0].identityNumber),
+    );
+    await toggle.click();
+    await expect(
+      app.page.getByRole("heading", { name: "No apps yet" }),
+    ).toBeVisible({ timeout: 30_000 });
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are set up again after the list of apps is opened while the app was doing that", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+    holdCanisterCalls,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    await joinTheRoomAndLeave(page);
+    await losePushSubscription(app.page);
+    const launchCalls = await holdCanisterCalls(
+      "notification_app_anchors",
+      app.context,
+    );
+    const registrationCalls = await holdCanisterCalls(
+      "set_webpush_subscription",
+      app.context,
+    );
+
+    await comeBackTo(app.page);
+    await launchCalls.waitForCall();
+    launchCalls.passLaterCalls();
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    launchCalls.release();
+
+    await registrationCalls.waitForCall();
+    registrationCalls.release();
+    await registrationCalls.waitForAnswer();
+    await expectDelivery(
+      app,
+      relay,
+      "set up again",
+      "nothing arrived after ICP Alerts was set up again",
+    );
+
+    await app.delete();
+    await relay.close();
+  });
+
+  test("are offered again by an app switched off in the list, and come back on Allow or from the Continue screen @slow", async ({
+    browser,
+    context,
+    page,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+    const authenticate = continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    );
+    // Installed and allowed, so asking puts no question on screen.
+    await askToNotify(testApp.page, authenticate);
+    await testApp.expectMayNotify();
+
+    await app.page.getByRole("button", { name: "Manage apps" }).click();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage
+        .getByRole("button", { name: "Allow", exact: true })
+        .click();
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await switchTheListedApp(app.page, false);
+
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await authenticate(authPage);
+      await authPage.getByRole("button", { name: "Not now" }).click();
+    });
+    await testApp.expectMayNotNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).not.toBeChecked();
+
+    // Nothing is pressed after Continue: ICP Alerts is there to switch the app on in.
+    await askToNotify(testApp.page, async (authPage: Page) => {
+      await signInWithIdentity(authPage, identities[0].identityNumber);
+      await allowNotificationsAndContinue(authPage);
+    });
+    await testApp.expectMayNotify();
+    await app.page.reload();
+    await expectAppList(app.page);
+    await expect(app.page.getByRole("switch")).toBeChecked();
+
+    await joinTheRoomAndLeave(page);
+    await expectDelivery(
+      app,
+      relay,
+      "allowed again",
+      "nothing arrived after the app was allowed again",
+    );
+
+    await app.delete();
+    await relay.close();
+  });
+
   test("offer the install from settings once the app has been deleted", async ({
     browser,
     context,
@@ -767,7 +1009,7 @@ test.describe("notifications on a Home Screen app", () => {
    * is what you came here for, it is not here.
    *
    * Both halves of carrying on are asserted. The screen is the visible half: a refused
-   * token leaves the app on the ready screen rather than on an error. The half that
+   * token leaves the app on its list of apps rather than on an error. The half that
    * matters is that the launch still calls `registerForAnyAnchor`, so a push endpoint
    * the service has moved reaches the canister and delivery survives it.
    */
@@ -807,9 +1049,7 @@ test.describe("notifications on a Home Screen app", () => {
     // app exactly as the launch before it found it.
     const relaunched = await app.context.newPage();
     await relaunched.goto(await withAKeyNothingIsWaitingFor(installUrl));
-    await expect(
-      relaunched.getByRole("heading", { name: "You're all set" }),
-    ).toBeVisible({ timeout: 60_000 });
+    await expectAppList(relaunched);
 
     // The token is dropped from the URL only where the canister took it, so a fragment
     // still there is this launch having spent one that was refused. Read after the

@@ -57,7 +57,7 @@ Internet Identity is an authentication service: a bug here hands someone else's 
 - `sec/capped-fetch` Size caps stop the download (`fetchCapped`), not check the size after buffering.
 - `sec/sensitive-fetch-options` Sensitive fetches use `redirect: "error"` and `credentials: "omit"`.
 - `sec/validate-messages` Validate every untrusted message and stored value with zod. Every `postMessage` listener checks the origin.
-- `sec/app-metadata` Show app-supplied metadata next to the origin it came from. Never inline SVG from an app; re-encode images and use `blob:` URLs.
+- `sec/app-metadata` Show app-supplied metadata next to the origin it came from. The app list in ICP Alerts (`AlertsAppCard`) is an exception: it shows the app's name and logo without the origin, and adds the address only where an app has no name or shares its name with another app in the list. Never inline SVG from an app; re-encode images and use `blob:` URLs.
 - `sec/globals-and-fragments` Read globals through `globalThis` (`globalThis.location.origin`), and strip a secret-bearing URL fragment as soon as it is no longer needed. The ICP Alerts install page keeps it until iOS has saved the URL, and rereads it on retry.
 - `sec/tight-csp` Keep the CSP exactly as wide as what the code accepts, and scope relaxations per route.
 - `sec/noopener` Cross-origin `target="_blank"` links get `rel="noopener noreferrer"`.

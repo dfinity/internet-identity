@@ -10,7 +10,7 @@
  *    chain, and sends the response.
  *  - Exposing error and idle state for the UI to react to.
  */
-import { derived, get, type Readable, writable } from "svelte/store";
+import { get, type Readable, writable } from "svelte/store";
 import type { ChannelOptions, Transport } from "$lib/utils/transport/utils";
 import { PostMessageTransport } from "$lib/utils/transport/postMessage";
 import { PostMessageUnsupportedError } from "$lib/utils/transport/postMessage";
@@ -31,6 +31,7 @@ import {
   handleIcrc3OneClickSsoAttributes,
   handleIcrc3ConsentAttributes,
 } from "$lib/stores/channelHandlers/attributes";
+import { channelInternalStore } from "$lib/stores/establishedChannel.store";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -86,8 +87,6 @@ const getTransports = (): Transport[] => {
 
 /** Set when the channel encounters an unrecoverable error. */
 export const channelErrorStore = writable<ChannelError | undefined>();
-
-const channelInternalStore = writable<Channel | undefined>();
 
 export const channelStore: ChannelStore = {
   subscribe: channelInternalStore.subscribe,
@@ -152,14 +151,3 @@ export const channelStore: ChannelStore = {
     });
   },
 };
-
-/** Convenience derived store that throws when the channel is not yet established. */
-export const establishedChannelStore: Readable<Channel> = derived(
-  channelStore,
-  (channel) => {
-    if (channel === undefined) {
-      throw new Error("Channel has not been established yet");
-    }
-    return channel;
-  },
-);

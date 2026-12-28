@@ -13,7 +13,7 @@ vi.mock("plausible-tracker", () => ({ default: plausibleFactory }));
 
 // Keep `withAuthorizationOrigin` deterministic and free of app deps: an empty
 // channel store means no `authorizationOrigin` is added to props.
-vi.mock("$lib/stores/channelStore", async () => {
+vi.mock("$lib/stores/establishedChannel.store", async () => {
   const { writable } = await import("svelte/store");
   return { establishedChannelStore: writable(undefined) };
 });

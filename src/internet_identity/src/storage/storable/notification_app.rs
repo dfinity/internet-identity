@@ -2,6 +2,7 @@ use crate::notifications::installed_app::{
     NotificationApp, NotificationAppId, NotificationAppRef, PendingProbe,
 };
 use crate::storage::anchor::WebPushSubscription;
+use crate::storage::storable::application_number::StorableApplicationNumber;
 use crate::storage::storable::notifications::webpush::subscription::StorableWebPushSubscription;
 use candid::Principal;
 use ic_stable_structures::storable::Bound;
@@ -33,6 +34,7 @@ pub struct StorableNotificationApp {
     #[n(7)]
     pub webpush_subscription: Option<StorableWebPushSubscription>,
     // #[n(5)] RETIRED, never reuse: the Web Push registration before a push carried a payload.
+    // #[n(8)] RETIRED, never reuse: the apps each identity switched off on this install.
 }
 
 /// A probe an entry sent to this record, and when it sent it.
@@ -118,7 +120,14 @@ pub enum StorableNotificationAppRef {
         #[n(1)] Timestamp,
     ),
     #[n(1)]
-    Linked(#[n(0)] StorableNotificationAppId, #[n(1)] bool),
+    Linked(
+        #[n(0)] StorableNotificationAppId,
+        #[n(1)] bool,
+        /// The apps the identity switched off on that install. `None` where it switched
+        /// none off.
+        #[n(2)]
+        Option<BTreeSet<StorableApplicationNumber>>,
+    ),
 }
 
 impl From<NotificationAppRef> for StorableNotificationAppRef {
@@ -131,8 +140,14 @@ impl From<NotificationAppRef> for StorableNotificationAppRef {
                 link_principal.as_slice().to_vec(),
                 expires_at_ns,
             ),
-            NotificationAppRef::Linked { app_id, enabled } => {
-                StorableNotificationAppRef::Linked(app_id, enabled)
+            NotificationAppRef::Linked {
+                app_id,
+                enabled,
+                muted_applications,
+            } => {
+                let muted_applications =
+                    (!muted_applications.is_empty()).then_some(muted_applications);
+                StorableNotificationAppRef::Linked(app_id, enabled, muted_applications)
             }
         }
     }
@@ -147,8 +162,12 @@ impl From<StorableNotificationAppRef> for NotificationAppRef {
                     expires_at_ns,
                 }
             }
-            StorableNotificationAppRef::Linked(app_id, enabled) => {
-                NotificationAppRef::Linked { app_id, enabled }
+            StorableNotificationAppRef::Linked(app_id, enabled, muted_applications) => {
+                NotificationAppRef::Linked {
+                    app_id,
+                    enabled,
+                    muted_applications: muted_applications.unwrap_or_default(),
+                }
             }
         }
     }

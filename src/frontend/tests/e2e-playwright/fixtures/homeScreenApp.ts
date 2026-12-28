@@ -71,6 +71,63 @@ export const expectSetUp = async (app: HomeScreenApp): Promise<void> => {
   ).toBeVisible({ timeout: 30_000 });
 };
 
+/** Waits until the app shows the list of apps that notify through it, which is where
+ *  every launch after the setup lands. */
+export const expectAppList = async (page: Page): Promise<void> => {
+  await expect(page.getByRole("heading", { name: "Your apps" })).toBeVisible({
+    timeout: 60_000,
+  });
+};
+
+/** What the page is told when the user returns to the app: iOS keeps it alive across a
+ *  close, and the document it was left on becomes visible again. */
+export const comeBackTo = async (page: Page): Promise<void> => {
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+};
+
+/** Drops the app's push subscription, as iOS does now and then. The next launch makes a new
+ *  one and registers it. */
+export const losePushSubscription = async (page: Page): Promise<void> => {
+  const isDropped = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    return (await subscription?.unsubscribe()) ?? false;
+  });
+  expect(isDropped, "the app held no push subscription").toBe(true);
+};
+
+/** Withdraws the permission of the only app the identity uses to notify it, in the
+ *  browser. `signIn` signs the identity in on the manage page. */
+export const withdrawPermission = async (
+  context: BrowserContext,
+  signIn: (managePage: Page) => Promise<void>,
+): Promise<void> => {
+  const managePage = await context.newPage();
+  await managePage.goto(`${II_URL}/manage/applications`);
+  await signIn(managePage);
+  await managePage.getByRole("button", { name: "Manage" }).click();
+  const permission = managePage.getByRole("switch", { name: "Notifications" });
+  await expect(permission).toBeChecked({ timeout: 30_000 });
+  await permission.click();
+  await expect(permission).toBeEnabled({ timeout: 30_000 });
+  await expect(permission).not.toBeChecked();
+  await managePage.close();
+};
+
+/** Switches the only app in the list, and waits until the canister has taken it. */
+export const switchTheListedApp = async (
+  page: Page,
+  isOn: boolean,
+): Promise<void> => {
+  const toggle = page.getByRole("switch");
+  await expect(toggle).toBeChecked({ checked: !isOn });
+  await toggle.click();
+  await expect(toggle).toBeEnabled({ timeout: 30_000 });
+  await expect(toggle).toBeChecked({ checked: isOn });
+};
+
 /**
  * Asks the app to request notification consent, and says what happened if the ceremony
  * does not finish.

@@ -6,6 +6,7 @@
     _SERVICE,
     RemoveUnansweredPwaWebPushSubscriptionsRequest,
   } from "$lib/generated/internet_identity_types";
+  import type { NotificationConsentOutcome } from "$lib/stores/notificationConsent.store";
   import { t } from "$lib/stores/locale.store";
   import { Trans } from "$lib/components/locale";
   import FeaturedIcon from "$lib/components/ui/FeaturedIcon.svelte";
@@ -36,6 +37,11 @@
     BrowserNotificationsEvents,
     browserNotificationsFunnel,
   } from "$lib/utils/analytics/browserNotificationsFunnel";
+  import {
+    notificationsOptInFunnelOf,
+    triggerNotificationsOptInFailure,
+    triggerNotificationsOptInResult,
+  } from "$lib/utils/analytics/notificationsOptIn";
   import {
     IcpAlertsEvents,
     icpAlertsFunnel,
@@ -74,7 +80,7 @@
      *  input. */
     isHeld: boolean;
     /** Continues sign-in: after enabling, allowing, skipping, or handing the user to the install. */
-    onDone: () => void;
+    onDone: (outcome: NotificationConsentOutcome) => void;
   }
 
   const {
@@ -93,26 +99,7 @@
     onDone,
   }: Props = $props();
 
-  /**
-   * Which story this device is in follows from where its notifications arrive.
-   *
-   * None for an installed web app: it subscribes in its own page, after this screen, so
-   * this screen records only the consent, and either funnel would count a device step
-   * that never happens here.
-   */
-  const funnelOf = (
-    deviceState: DeviceNotificationState,
-  ): typeof icpAlertsFunnel | typeof browserNotificationsFunnel | undefined => {
-    switch (deviceState.source) {
-      case "app":
-        return icpAlertsFunnel;
-      case "browser":
-        return installFirst ? icpAlertsFunnel : browserNotificationsFunnel;
-      case "installed-app":
-        return undefined;
-    }
-  };
-  const funnel = $derived(funnelOf(device));
+  const funnel = $derived(notificationsOptInFunnelOf(device, installFirst));
   /** Repair-mode screens are counted apart from the ones an app asked for. */
   const source: NotificationsSource = isRepair ? "repair" : "authorize";
   onMount(() => {
@@ -133,13 +120,13 @@
       });
       busy = false;
     }
-    done();
+    done("declined");
   };
 
   /** Hands sign-in back, which is where this screen's funnel ends. */
-  const done = () => {
+  const done = (outcome: NotificationConsentOutcome) => {
     funnel?.close();
-    onDone();
+    onDone(outcome);
   };
 
   // Always opens on the ask, so the unblock guidance is only ever reached by asking
@@ -215,9 +202,7 @@
    * message is shown as it came, which makes a screenshot enough to act on.
    */
   const reportFailure = (error: unknown) => {
-    funnel?.trigger(BrowserNotificationsEvents.Failed, {
-      reason: isCanisterError(error) ? "canister-error" : "browser-error",
-    });
+    triggerNotificationsOptInFailure(funnel, error);
     if (isCanisterError(error)) {
       recordFailure("register-failed", failureMessage(error));
       handleError(error);
@@ -235,7 +220,7 @@
     try {
       await granting;
       clearFailure();
-      done();
+      done("unfinished");
     } catch (error) {
       variant = "enable";
       reportFailure(error);
@@ -246,19 +231,15 @@
 
   /** Every arm answers and none falls through, so a status this screen has never seen cannot reach the path that settles sign-in. */
   const enabledBy = (result: EnableNotificationsResult): boolean => {
+    triggerNotificationsOptInResult(funnel, result);
     switch (result.status) {
       case "enabled":
-        funnel?.trigger(BrowserNotificationsEvents.Enabled);
         return true;
       case "denied":
-        funnel?.trigger(BrowserNotificationsEvents.PermissionDenied);
         recordFailure("permission-denied");
         variant = "blocked";
         return false;
       case "unanswered":
-        funnel?.trigger(BrowserNotificationsEvents.Failed, {
-          reason: "unanswered",
-        });
         // Nothing was read about this device's app, so the reason is shown and Allow stays in front of the user.
         toaster.error({
           title: $t`Notifications unavailable`,
@@ -270,7 +251,6 @@
         needsInstall = true;
         return false;
       case "dismissed":
-        funnel?.trigger(BrowserNotificationsEvents.PermissionDismissed);
         // The permission is still `default`, so the prompt can be raised again.
         // Stay where the user is, with Allow still in front of them.
         return false;
@@ -300,7 +280,7 @@
         funnel?.trigger(BrowserNotificationsEvents.Enabled);
       }
       clearFailure();
-      done();
+      done("enabled");
     } catch (error) {
       reportFailure(error);
     } finally {

@@ -43,6 +43,7 @@ use internet_identity_interface::internet_identity::types::vc_mvp::{
     PrepareIdAliasRequest, PreparedIdAlias,
 };
 use internet_identity_interface::internet_identity::types::*;
+use notifications::application_switches::SwitchApplicationError;
 use notifications::installed_app::NotificationAppRef;
 use notifications::same_device_link::ClaimRefusal;
 use notifications::submission::BatchRefusal;
@@ -439,11 +440,12 @@ fn prepare_notification_app_link(
     if let Some(NotificationAppRef::Linked {
         app_id,
         enabled: true,
+        ..
     }) = anchor.notification_app(browser_id)
     {
         // A repair probe through the app that had its window and was never removed is the
         // same evidence as an enable probe nobody answered.
-        let is_app_delivering = state::storage_borrow(|storage| storage.notification_app(app_id))
+        let is_app_delivering = state::storage_borrow(|storage| storage.notification_app(*app_id))
             .is_some_and(|app| app.is_still_delivering(now));
         if is_app_delivering {
             return Err(PrepareNotificationAppLinkError::AppAlreadyDelivering);
@@ -582,6 +584,63 @@ fn disable_notification_app(
             .write(anchor)
             .map_err(|err| DisableNotificationAppError::InternalCanisterError(format!("{err:?}")))
     })
+}
+
+/// Authorized by the browser key, or by the ICP Alerts install's own key. The latter only
+/// ever switches what that install shows: it neither grants nor revokes an app's permission.
+#[update]
+fn set_notification_app_application_muted(
+    request: SetNotificationAppApplicationMutedRequest,
+) -> Result<(), SetNotificationAppApplicationMutedError> {
+    let SetNotificationAppApplicationMutedRequest {
+        anchor_number,
+        origin,
+        muted,
+    } = request;
+    check_notifications_enabled(SetNotificationAppApplicationMutedError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
+        .map_err(|_| SetNotificationAppApplicationMutedError::InvalidBrowserKey)?;
+    let origin = ApplicationOrigin::try_from(origin.as_str())
+        .map_err(SetNotificationAppApplicationMutedError::InternalCanisterError)?;
+
+    // A call by an install shows that it is still there.
+    if let NotificationKey::App(app_id) = key {
+        state::storage_borrow_mut(|storage| {
+            storage.stamp_notification_app_use(app_id, caller(), time())
+        });
+    }
+    notifications::application_switches::set_application_muted(anchor_number, key, origin, muted)
+        .map_err(|err| {
+            use SwitchApplicationError::*;
+
+            match err {
+                NoNotificationApp => SetNotificationAppApplicationMutedError::NoNotificationApp,
+                NotificationsNotAllowed => {
+                    SetNotificationAppApplicationMutedError::NotificationsNotAllowed
+                }
+                StorageError(err) => {
+                    SetNotificationAppApplicationMutedError::InternalCanisterError(err.to_string())
+                }
+            }
+        })
+}
+
+/// Authorized as switching an app is: by the browser key, or by the ICP Alerts install's own.
+/// An install serves several identities, so it asks for each in turn.
+#[query]
+fn list_notification_app_applications(
+    request: ListNotificationAppApplicationsRequest,
+) -> Result<NotificationAppApplications, ListNotificationAppApplicationsError> {
+    let ListNotificationAppApplicationsRequest { anchor_number } = request;
+    check_notifications_enabled(ListNotificationAppApplicationsError::InternalCanisterError)?;
+    let key = check_browser_or_notification_app_authorization(anchor_number)
+        .map_err(|_| ListNotificationAppApplicationsError::InvalidBrowserKey)?;
+
+    let anchor = state::anchor(anchor_number);
+    state::storage_borrow(|storage| {
+        notifications::application_list::list_applications(storage, &anchor, key, time())
+    })
+    .ok_or(ListNotificationAppApplicationsError::NoNotificationApp)
 }
 
 /// The probe still inside its window on the record this entry points at.

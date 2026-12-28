@@ -42,7 +42,8 @@ pub(crate) enum ClaimRefusal {
 }
 
 /// Whether `browser_id`'s entry of `anchor` is linked to an entry the identity still has,
-/// or whether another entry of the identity may deliver notifications at `now_ns`.
+/// or whether another entry of the identity may deliver the app's notifications at `now_ns`.
+/// An entry whose ICP Alerts install has the app switched off is not one that may.
 /// `NoOtherPath` whatever the entries hold where the identity has not allowed the app
 /// numbered `application_number` to notify it, so an app is told nothing about the
 /// identity's other devices without that consent.
@@ -65,7 +66,13 @@ pub(crate) fn status(
     }
     let is_other_path = storage_borrow(|storage| {
         anchor.browsers().iter().any(|other_browser| {
-            other_browser.id != browser_id && dispatch::can_wake(storage, other_browser, now_ns)
+            other_browser.id != browser_id
+                && dispatch::can_wake_outside_installed_app(
+                    storage,
+                    application_number,
+                    other_browser,
+                    now_ns,
+                )
         })
     });
     if is_other_path {

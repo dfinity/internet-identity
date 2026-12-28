@@ -1854,6 +1854,26 @@ export interface ListAvailableAttributesRequest {
 export type ListAvailableAttributesResponse = Array<
   [string, Uint8Array | number[], [] | [AttributeMetadata]]
 >;
+export type ListNotificationAppApplicationsError = {
+    /**
+     * No signed-in browser of the identity has ICP Alerts delivering through that key.
+     */
+    'NoNotificationApp' : null
+  } |
+  {
+    /**
+     * The caller signs with no key this identity is signed in from, nor with that of an ICP
+     * Alerts install one of its browsers points at.
+     */
+    'InvalidBrowserKey' : null
+  } |
+  { 'InternalCanisterError' : string };
+/**
+ * Asks which apps may notify this identity in one ICP Alerts install.
+ */
+export interface ListNotificationAppApplicationsRequest {
+  'anchor_number' : UserNumber,
+}
 export type LookupByRegistrationIdError = { 'InvalidRegistrationId' : string };
 /**
  * The identity's synced trusted-MCP-server configuration: a master toggle and
@@ -1977,6 +1997,69 @@ export interface Notification {
  * Asks which identities a Home Screen app delivers for, named by the app's own record.
  */
 export interface NotificationAppAnchorsRequest { 'app_id' : NotificationAppId }
+export interface NotificationAppApplication {
+  /**
+   * Whether set_notification_app_application_muted switched it off here.
+   */
+  'muted' : boolean,
+  /**
+   * As list_applications spells it.
+   */
+  'origin' : FrontendHostname,
+  /**
+   * When the app last had a notification queued for one of the identity's browsers, or
+   * null where it never has.
+   */
+  'last_notified' : [] | [Timestamp],
+  /**
+   * The devices of the app's installed web apps that are signed out but still have their
+   * notifications set up, and are not known to be on another device than this ICP Alerts
+   * install. Not one that stopped answering its notifications, or whose browser the
+   * identity has not used for 60 days. One known to be on this device is only listed where
+   * it and the others there notify all of the identity's accounts at the app once signed in.
+   */
+  'signed_out_installed_apps' : [] | [Array<BrowserDescription>],
+  /**
+   * The devices of the app's installed web apps that notify this identity and are not
+   * known to be on another device than this ICP Alerts install. One of them may be on
+   * the same device, which is then notified twice where ICP Alerts delivers the app too.
+   */
+  'unlinked_installed_apps' : Array<BrowserDescription>,
+  'delivery' : NotificationAppApplicationDelivery,
+}
+/**
+ * What notifies this identity for an app on the device of the ICP Alerts install.
+ */
+export type NotificationAppApplicationDelivery = {
+    /**
+     * Nothing: the app turned its installed web app's notifications off for all of them.
+     */
+    'InstalledAppDisabled' : null
+  } |
+  {
+    /**
+     * ICP Alerts, unless the app is switched off, for at least some of the identity's
+     * accounts at the app.
+     */
+    'NotificationApp' : null
+  } |
+  {
+    /**
+     * Only the app's own installed web app, for all of them but the ones it turned off.
+     */
+    'InstalledApp' : null
+  };
+export interface NotificationAppApplications {
+  /**
+   * What tells this identity apart from the others the same install notifies.
+   */
+  'identity_name' : [] | [string],
+  'identity_created_at' : [] | [Timestamp],
+  /**
+   * Every app this identity allows to notify it.
+   */
+  'applications' : Array<NotificationAppApplication>,
+}
 /**
  * Numbers a Home Screen app's record. Public, so every call naming one is checked
  * against the principal the record belongs to.
@@ -2805,7 +2888,8 @@ export type Salt = Uint8Array | number[];
 export type SameDeviceLinkStatus = {
     /**
      * Another signed-in entry of the identity may deliver this app's notifications:
-     * through ICP Alerts it has switched on, or through its own subscription.
+     * through ICP Alerts it has switched on, where this app is not switched off, or through
+     * its own subscription.
      */
     'OtherPathMayDeliver' : null
   } |
@@ -2881,6 +2965,41 @@ export type SetDefaultAccountError = {
       'anchor_number' : UserNumber,
     }
   };
+export type SetNotificationAppApplicationMutedError = {
+    /**
+     * No signed-in browser of the identity has ICP Alerts delivering through that key.
+     */
+    'NoNotificationApp' : null
+  } |
+  {
+    /**
+     * The caller signs with no key this identity is signed in from, nor with that of an ICP
+     * Alerts install one of its browsers points at.
+     */
+    'InvalidBrowserKey' : null
+  } |
+  { 'InternalCanisterError' : string } |
+  {
+    /**
+     * The identity has not allowed this app to notify it. Switching it back on is never refused for that.
+     */
+    'NotificationsNotAllowed' : null
+  };
+/**
+ * Switches one app off, or back on, for this identity in one ICP Alerts install. The
+ * identity's other devices, and the app's permission to notify it, stay as they are.
+ */
+export interface SetNotificationAppApplicationMutedRequest {
+  /**
+   * Whether ICP Alerts stops notifying this identity for the app on this device.
+   */
+  'muted' : boolean,
+  /**
+   * The app's origin.
+   */
+  'origin' : FrontendHostname,
+  'anchor_number' : UserNumber,
+}
 export type SetWebPushSubscriptionError = {
     /**
      * The caller signs with no key this identity is signed in from.
@@ -3854,6 +3973,11 @@ export interface _SERVICE {
     { 'Ok' : ListAvailableAttributesResponse } |
       { 'Err' : ListAvailableAttributesError }
   >,
+  'list_notification_app_applications' : ActorMethod<
+    [ListNotificationAppApplicationsRequest],
+    { 'Ok' : NotificationAppApplications } |
+      { 'Err' : ListNotificationAppApplicationsError }
+  >,
   /**
    * Returns all devices of the user (authentication and recovery) but no information about device registrations.
    * Note: Clears out the 'alias' fields on the devices. Use 'get_anchor_info' to obtain the full information.
@@ -4223,6 +4347,14 @@ export interface _SERVICE {
     [UserNumber, FrontendHostname, [] | [AccountNumber]],
     { 'Ok' : AccountInfo } |
       { 'Err' : SetDefaultAccountError }
+  >,
+  /**
+   * Called by the browser that points at ICP Alerts, or by ICP Alerts itself.
+   */
+  'set_notification_app_application_muted' : ActorMethod<
+    [SetNotificationAppApplicationMutedRequest],
+    { 'Ok' : null } |
+      { 'Err' : SetNotificationAppApplicationMutedError }
   >,
   /**
    * Called by the browser, or by the Home Screen app it points at: what the app

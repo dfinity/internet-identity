@@ -29,10 +29,12 @@ use internet_identity_interface::internet_identity::types::{
 use pocket_ic::common::rest::{CanisterHttpMethod, CanisterHttpRequest};
 use std::time::Duration;
 
+mod application_list;
 mod disable;
 mod dispatch;
 mod same_device;
 mod suite;
+mod switch_off;
 
 /// An app whose sender list names [`app_sender`].
 const APP: &str = "https://listed-app.example";

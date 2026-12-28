@@ -21,7 +21,7 @@ use internet_identity_interface::internet_identity::types::{
 use std::time::Duration;
 
 /// `session` disables its installed web app of [`APP`]'s own origin.
-fn disable_as(
+pub(super) fn disable_as(
     env: &PocketIc,
     canister_id: CanisterId,
     session: Principal,
@@ -37,7 +37,7 @@ fn disable_as(
 }
 
 /// `phone`'s installed web app disables its subscription.
-fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
+pub(super) fn disable(env: &PocketIc, phone: &Phone) -> AppDisablePwaWebPushSubscriptionResult {
     disable_as(env, phone.canister_id, phone.pwa).expect("disable rejected")
 }
 
@@ -79,7 +79,7 @@ fn prepare(env: &PocketIc, canister_id: CanisterId, session: Principal) {
 
 /// A session of another account of `phone`'s identity at [`APP`], signed in on the
 /// installed web app's browser entry.
-fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
+pub(super) fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
     let other_account_number = create_account(
         env,
         phone.canister_id,
@@ -108,7 +108,7 @@ const PAST_THE_DEFAULT_IDLE_TIME: Duration = Duration::from_secs(8 * 24 * 60 * 6
 
 /// Moves the clock past the end of `phone`'s installed web app's session, and signs Safari
 /// in again, so only the installed app's session has ended.
-fn end_the_installed_apps_session(env: &PocketIc, phone: &Phone) {
+pub(super) fn end_the_installed_apps_session(env: &PocketIc, phone: &Phone) {
     env.advance_time(PAST_THE_DEFAULT_IDLE_TIME);
     sign_in(
         env,

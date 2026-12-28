@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import ArrowUpRightIcon from "@lucide/svelte/icons/arrow-up-right";
   import CircleAlertIcon from "@lucide/svelte/icons/circle-alert";
   import LockIcon from "@lucide/svelte/icons/lock";
   import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
@@ -31,6 +30,8 @@
     settleFromSettings,
     settleWithTheApp,
   } from "./screen";
+  import AlertsApps from "./AlertsApps.svelte";
+  import { AlertsAppsFlow } from "./alertsAppsFlow.svelte";
   import { openInSafari } from "./openInSafari";
   import { watchForInstall } from "./watchInstall";
   import { watchProbe } from "$lib/utils/notifications/watchProbe";
@@ -73,6 +74,9 @@
    * draws the wait when one is.
    */
   let waitIsWorthDrawing = $state(false);
+  /** A launch with nothing to send lands on the list of apps, so its wait is shaped like
+   *  that and not like the setup screens. */
+  let isWaitForApps = $state(false);
   let waitBackstop: ReturnType<typeof setTimeout> | undefined;
   /** However fast it was meant to be: a blank page held longer than this says less than
    *  a skeleton does. */
@@ -81,8 +85,10 @@
   /** Asked again by every path that puts the page back into `working`. */
   const beginWaiting = () => {
     waitIsWorthDrawing = false;
+    isWaitForApps = false;
     clearTimeout(waitBackstop);
     void launchWillWrite(window.location.hash).then((willWrite) => {
+      isWaitForApps = !willWrite;
       if (willWrite) {
         waitIsWorthDrawing = true;
       }
@@ -118,8 +124,10 @@
     }
   };
 
-  /** The whole of what a launch does, which is also the whole of what retrying it is. */
-  const launch = async (): Promise<Screen> => {
+  /** What a launch settles before the apps are listed, which retrying it does again.
+   *  Throws where it fails while the list of apps is on screen, and once `signal` is
+   *  aborted because something newer took over. Nothing is reported after that. */
+  const launch = async (signal: AbortSignal): Promise<Screen> => {
     if (!isStandalone()) {
       return await insideTheBrowser(window.location.hash).catch(failed);
     }
@@ -139,12 +147,34 @@
             : `${window.location.pathname}?${installSourceParam(source)}`,
         );
       },
-    ).catch(failed);
+      signal,
+    ).catch((error: unknown) => {
+      if (screen.kind === "apps" || signal.aborted) {
+        throw error;
+      }
+      return failed(error);
+    });
     if (landed.kind === "stale-link" || landed.kind === "unusable-key") {
       track(IcpAlertsEvents.AppLinkRefused, { reason: landed.kind });
     }
     return landed;
   };
+
+  const appsFlow = new AlertsAppsFlow({
+    launch,
+    get screen() {
+      return screen;
+    },
+    set screen(nextScreen) {
+      screen = nextScreen;
+    },
+    get isSetupUnderway() {
+      return setupUnderway;
+    },
+    set isSetupUnderway(isUnderway) {
+      setupUnderway = isUnderway;
+    },
+  });
 
   onMount(() => {
     void (async () => {
@@ -167,7 +197,7 @@
       ) {
         return;
       }
-      screen = await launch();
+      await appsFlow.launch();
       if (screen.kind === "install" && screen.staleKey === true) {
         // The steps are about to be followed on a fragment nothing is waiting for.
         void offerAFreshInstall();
@@ -184,7 +214,7 @@
   const retryLaunch = async () => {
     screen = { kind: "working" };
     beginWaiting();
-    screen = await launch();
+    await appsFlow.launch();
   };
 
   /** iOS keeps a Home Screen app's page alive across a close, so coming back to it runs
@@ -201,12 +231,17 @@
       if (document.visibilityState !== "visible" || asking) {
         return;
       }
-      void (async () => {
-        screen = await launch();
-      })();
+      // Coming back to a finished setup is opening the app like any other time.
+      if (screen.kind === "ready" || screen.kind === "apps") {
+        setupUnderway = false;
+      }
+      void appsFlow.refresh();
     };
     document.addEventListener("visibilitychange", settleAgain);
-    return () => document.removeEventListener("visibilitychange", settleAgain);
+    return () => {
+      appsFlow.abortCurrentLoad();
+      document.removeEventListener("visibilitychange", settleAgain);
+    };
   });
 
   /** The press is answered in the button rather than by swapping the screen: the prompt
@@ -239,7 +274,9 @@
         break;
     }
     try {
-      screen = await settleWithTheApp(permission).catch(failed);
+      await appsFlow.load((signal) =>
+        settleWithTheApp(permission, signal).catch(failed),
+      );
     } finally {
       asking = false;
     }
@@ -254,7 +291,7 @@
     }
     screen = { kind: "working" };
     beginWaiting();
-    screen = await settleFromSettings().catch(failed);
+    await appsFlow.load((signal) => settleFromSettings(signal).catch(failed));
   };
 
   // Only while the tab is waiting for an app to register, and only for the identity whose
@@ -541,7 +578,19 @@
         <!-- `elsewhere` is on its way out of the page, so it waits here too.
              Shaped like the screen it is about to become, so settling moves nothing:
              centred around the notification in the app, bottom-aligned steps in a tab. -->
-        {#if inTheApp === true}
+        {#if inTheApp === true && isWaitForApps}
+          <div class="flex min-w-0 flex-1 flex-col items-stretch pt-7">
+            <div class="flex flex-col items-center gap-3 px-8">
+              <div class="skeleton h-8 w-1/2 rounded"></div>
+              <div class="skeleton h-6 w-full rounded"></div>
+            </div>
+            <div class="mt-8 flex flex-col gap-3">
+              {#each [0, 1, 2] as row (row)}
+                <div class="skeleton h-18 w-full rounded-3xl!"></div>
+              {/each}
+            </div>
+          </div>
+        {:else if inTheApp === true}
           <div class="flex min-w-0 flex-1 flex-col items-stretch">
             <div class={centredBlock}>
               <div class="flex h-[396px] w-[330px] items-center justify-center">
@@ -707,7 +756,13 @@
             </button>
           </div>
         </div>
+      {:else if screen.kind === "apps"}
+        <AlertsApps
+          identities={screen.identities}
+          onSwitch={appsFlow.switchApp}
+        />
       {:else if screen.kind === "ready" && screen.inTheApp}
+        {@const { identityNumbers } = screen}
         <div class="flex min-w-0 flex-1 flex-col items-stretch">
           <div class={centredBlock}>
             <NotificationMock
@@ -726,9 +781,15 @@
             </div>
           </div>
           <div class="{actionBlock} pb-24">
-            <button class="btn btn-primary btn-xl w-full" onclick={openTheHost}>
+            <button
+              class="btn btn-primary btn-xl w-full"
+              onclick={() => void appsFlow.openApps(identityNumbers)}
+              disabled={appsFlow.isOpeningApps}
+            >
+              {#if appsFlow.isOpeningApps}
+                <ProgressRing />
+              {/if}
               {$t`Manage apps`}
-              <ArrowUpRightIcon class="size-5 shrink-0" aria-hidden="true" />
             </button>
           </div>
         </div>

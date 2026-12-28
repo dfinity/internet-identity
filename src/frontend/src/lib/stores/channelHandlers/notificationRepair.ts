@@ -6,6 +6,7 @@ import type {
 import { get } from "svelte/store";
 import { PUSH_NOTIFICATIONS } from "$lib/state/featureFlags";
 import { authenticationStore } from "$lib/stores/authentication.store";
+import { isOneClickStore } from "$lib/stores/authorization.store";
 import {
   notificationConsentSettledStore,
   notificationConsentStore,
@@ -20,12 +21,14 @@ import {
   readBrowserPushState,
   resolveOptIn,
 } from "$lib/utils/notifications/notificationState";
+import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { waitForStore } from "$lib/utils/utils";
 import { showNotificationProbe } from "$lib/stores/notificationProbe.store";
 import {
   browserKeyActor,
   UnregisteredBrowserError,
 } from "$lib/utils/notifications/browserActor";
+import { showRepairFailure } from "$lib/utils/notifications/repairFailure";
 import type { Principal } from "@icp-sdk/core/principal";
 
 /** How the check ended for the sign-in waiting on it: `done` whatever it found, `asked`
@@ -44,8 +47,9 @@ const CHECK_DEADLINE_MS = 40_000;
  * Checks, once the identity has signed in to `origin` from its frontend at
  * `frontendOrigin` as the account `accountPrincipal` names, that this device still
  * receives the app's notifications for that frontend, and puts the allow
- * screen in front of the user where only they can repair it. Holds the sign-in only
- * while a path past its limit is probed, and never past {@link CHECK_DEADLINE_MS}.
+ * screen in front of the user where only they can repair it and no "Not now" to the app
+ * is remembered. Holds the sign-in only while a path past its limit is probed, and never
+ * past {@link CHECK_DEADLINE_MS}.
  * `browserActor` is what signs as this browser.
  *
  * Only a web origin is checked: nothing else is notified. Resolves rather than rejects:
@@ -119,7 +123,10 @@ export const repairNotificationPath = async ({
       }),
     );
     hideProbe?.();
-    if (outcome.kind === "ask" && !isIdentityChanged) {
+    const isDeclined =
+      !get(isOneClickStore) &&
+      notificationDeclinesStore.isDeclined(identityNumber, origin);
+    if (outcome.kind === "ask" && !isIdentityChanged && !isDeclined) {
       // What the screen shows is read under the same deadline and switch as the check:
       // only a screen the user can answer may hold the sign-in for longer.
       const context = await checkWithin(
@@ -136,7 +143,7 @@ export const repairNotificationPath = async ({
       clearTimeout(deadline);
       if (context !== undefined) {
         isAsked = true;
-        await askToRepair(context);
+        await askToRepair(context, stopController.signal);
       }
     }
   } catch (error) {
@@ -152,13 +159,7 @@ export const repairNotificationPath = async ({
   }
   if (failure !== undefined && !(failure instanceof CheckTimedOutError)) {
     console.error(failure);
-    // Loaded only when there is a failure to show: its translations read the feature
-    // flags, and this module is evaluated before them, in the import cycle every channel
-    // handler sits in through the channel store. Not awaited, so the sign-in never waits
-    // on the toast.
-    void import("$lib/utils/notifications/repairFailure")
-      .then(({ showRepairFailure }) => showRepairFailure(failure))
-      .catch(console.error);
+    showRepairFailure(failure);
   }
   return isAsked ? "asked" : "done";
 };
@@ -320,22 +321,32 @@ const repairContext = async ({
 };
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
- *  the identity it asks about is switched away from. */
+ *  the identity it asks about is switched away from. A "Not now" also answers the app's
+ *  own request, which would otherwise ask the same question right after. */
 const askToRepair = async (
   context: NotificationConsentContext,
+  signal: AbortSignal,
 ): Promise<void> => {
-  const { identityNumber } = context;
+  const { identityNumber, effectiveOrigin } = context;
   notificationConsentStore.setContext(context);
   try {
     // The header lets the user switch identity on this screen, and the question was
     // about the identity that signed in, so a switch ends it.
-    await Promise.race([
+    const outcome = await checkWithin(
+      signal,
       waitForStore(notificationConsentSettledStore),
-      waitForStore(
-        authenticationStore,
-        (current) => current?.identityNumber !== identityNumber || undefined,
-      ),
-    ]);
+    );
+    if (signal.aborted) {
+      return;
+    }
+    if (outcome === "declined") {
+      const decline = get(isOneClickStore)
+        ? notificationDeclinesStore.declineOnce
+        : notificationDeclinesStore.decline;
+      decline(identityNumber, effectiveOrigin);
+    } else {
+      notificationDeclinesStore.forget(identityNumber, effectiveOrigin);
+    }
   } finally {
     notificationConsentStore.clear();
   }

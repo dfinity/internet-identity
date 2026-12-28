@@ -18,7 +18,8 @@ export class Funnel<T extends Record<string, string>> {
     this.#properties = properties;
     analytics.event("start-" + this.#name, this.#properties);
 
-    // Start window session tracking
+    // A flow that starts over replaces the session tracking of its earlier start.
+    this.#cleanupSession?.();
     this.#cleanupSession = trackWindowSession({
       onEnterSession: () => {
         analytics.event(

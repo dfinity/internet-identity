@@ -115,6 +115,33 @@ export interface PushBrowserOptions {
  *  opened later finds the subscription and the permission an earlier one left. */
 const STATE_KEY = "ii-e2e-push-state";
 
+/** On the Continue screen, ticks "Allow notifications" and closes the options again, which
+ *  takes the tick back. */
+export const tickAllowNotificationsAndCloseOptions = async (
+  authPage: Page,
+): Promise<void> => {
+  const options = authPage.getByRole("switch", { name: "Show all options" });
+  await options.setChecked(true);
+  await authPage.getByRole("checkbox", { name: "Allow notifications" }).check();
+  await options.setChecked(false);
+};
+
+/** On the Continue screen, ticks "Allow notifications" for an app the user said "Not now"
+ *  to before, and continues. */
+export const allowNotificationsAndContinue = async (
+  authPage: Page,
+): Promise<void> => {
+  await authPage
+    .getByRole("switch", { name: "Show all options" })
+    .setChecked(true);
+  const checkbox = authPage.getByRole("checkbox", {
+    name: "Allow notifications",
+  });
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.check();
+  await authPage.getByRole("button", { name: "Continue", exact: true }).click();
+};
+
 /** How many times II asked for the permission, read back by the scenarios that turn
  *  on the one thing a prompt cannot fix. */
 export const promptCount = (page: Page): Promise<number> =>

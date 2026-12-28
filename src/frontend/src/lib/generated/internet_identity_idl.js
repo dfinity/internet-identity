@@ -1056,6 +1056,32 @@ export const idlFactory = ({ IDL }) => {
     'AuthorizationError' : IDL.Principal,
     'ValidationError' : IDL.Record({ 'problems' : IDL.Vec(IDL.Text) }),
   });
+  const ListNotificationAppApplicationsRequest = IDL.Record({
+    'anchor_number' : UserNumber,
+  });
+  const NotificationAppApplicationDelivery = IDL.Variant({
+    'InstalledAppDisabled' : IDL.Null,
+    'NotificationApp' : IDL.Null,
+    'InstalledApp' : IDL.Null,
+  });
+  const NotificationAppApplication = IDL.Record({
+    'muted' : IDL.Bool,
+    'origin' : FrontendHostname,
+    'last_notified' : IDL.Opt(Timestamp),
+    'signed_out_installed_apps' : IDL.Opt(IDL.Vec(BrowserDescription)),
+    'unlinked_installed_apps' : IDL.Vec(BrowserDescription),
+    'delivery' : NotificationAppApplicationDelivery,
+  });
+  const NotificationAppApplications = IDL.Record({
+    'identity_name' : IDL.Opt(IDL.Text),
+    'identity_created_at' : IDL.Opt(Timestamp),
+    'applications' : IDL.Vec(NotificationAppApplication),
+  });
+  const ListNotificationAppApplicationsError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+  });
   const DeviceKeyWithAnchor = IDL.Record({
     'pubkey' : DeviceKey,
     'anchor_number' : UserNumber,
@@ -1318,6 +1344,17 @@ export const idlFactory = ({ IDL }) => {
       'origin' : FrontendHostname,
       'anchor_number' : UserNumber,
     }),
+  });
+  const SetNotificationAppApplicationMutedRequest = IDL.Record({
+    'muted' : IDL.Bool,
+    'origin' : FrontendHostname,
+    'anchor_number' : UserNumber,
+  });
+  const SetNotificationAppApplicationMutedError = IDL.Variant({
+    'NoNotificationApp' : IDL.Null,
+    'InvalidBrowserKey' : IDL.Null,
+    'InternalCanisterError' : IDL.Text,
+    'NotificationsNotAllowed' : IDL.Null,
   });
   const SetWebPushSubscriptionRequest = IDL.Record({
     'sealed_auth' : IDL.Vec(IDL.Nat8),
@@ -1979,6 +2016,16 @@ export const idlFactory = ({ IDL }) => {
         ],
         ['query'],
       ),
+    'list_notification_app_applications' : IDL.Func(
+        [ListNotificationAppApplicationsRequest],
+        [
+          IDL.Variant({
+            'Ok' : NotificationAppApplications,
+            'Err' : ListNotificationAppApplicationsError,
+          }),
+        ],
+        ['query'],
+      ),
     'lookup' : IDL.Func([UserNumber], [IDL.Vec(DeviceData)], ['query']),
     'lookup_by_registration_mode_id' : IDL.Func(
         [RegistrationId],
@@ -2288,6 +2335,16 @@ export const idlFactory = ({ IDL }) => {
     'set_default_account' : IDL.Func(
         [UserNumber, FrontendHostname, IDL.Opt(AccountNumber)],
         [IDL.Variant({ 'Ok' : AccountInfo, 'Err' : SetDefaultAccountError })],
+        [],
+      ),
+    'set_notification_app_application_muted' : IDL.Func(
+        [SetNotificationAppApplicationMutedRequest],
+        [
+          IDL.Variant({
+            'Ok' : IDL.Null,
+            'Err' : SetNotificationAppApplicationMutedError,
+          }),
+        ],
         [],
       ),
     'set_webpush_subscription' : IDL.Func(
