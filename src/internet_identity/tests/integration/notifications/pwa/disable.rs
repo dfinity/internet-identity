@@ -55,7 +55,7 @@ const PREPARE_ATTEMPTS: usize = 10;
 
 /// `session` prepares a subscription of its installed web app of [`APP`]'s own origin,
 /// asking again while the answer is pending, and leaves it awaiting its set.
-pub(super) fn prepare(env: &PocketIc, canister_id: CanisterId, session: Principal) {
+fn prepare(env: &PocketIc, canister_id: CanisterId, session: Principal) {
     for _ in 0..PREPARE_ATTEMPTS {
         let prepare_result = app_prepare_pwa_webpush_subscription(
             env,
@@ -79,7 +79,7 @@ pub(super) fn prepare(env: &PocketIc, canister_id: CanisterId, session: Principa
 
 /// A session of another account of `phone`'s identity at [`APP`], signed in on the
 /// installed web app's browser entry.
-pub(super) fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
+fn another_accounts_installed_app_session(env: &PocketIc, phone: &Phone) -> Principal {
     let other_account_number = create_account(
         env,
         phone.canister_id,
