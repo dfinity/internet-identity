@@ -271,8 +271,9 @@ const DISPATCH_PASSES_WITHIN_MS = 5_000;
 const HELD_CALL_TIMEOUT_MS = 15_000;
 
 /** How far ahead to pause a page's clock that is still running, since it can't be paused in
- *  its past. */
-const PAUSE_MARGIN_MS = 500;
+ *  its past. The clock jumps there at once, so this costs no time and leaves a slow machine
+ *  plenty to deliver the pause. */
+const PAUSE_MARGIN_MS = 10_000;
 
 /** How long the page waits for the app to answer the probe. */
 const PROBE_WAIT_MS = 6_000;
