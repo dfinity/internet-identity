@@ -3404,8 +3404,7 @@ impl<M: Memory + Clone> Storage<M> {
     }
 
     /// The one writer of the config map, so the endpoint lookup and the identity's count of
-    /// attribute choices follow every insert and remove, and an app is not kept as switched
-    /// off once the identity no longer allows it to notify.
+    /// attribute choices follow every insert and remove.
     fn store_anchor_application_config(
         &mut self,
         key: (AnchorNumber, ApplicationNumber),
@@ -3436,13 +3435,6 @@ impl<M: Memory + Clone> Storage<M> {
             config
                 .as_ref()
                 .map_or(0, AnchorApplicationConfig::attribute_decision_count),
-        );
-
-        self.sync_muted_application_with_permission(
-            anchor_number,
-            application_number,
-            previous_config.as_ref(),
-            config.as_ref(),
         );
     }
 
@@ -3479,32 +3471,6 @@ impl<M: Memory + Clone> Storage<M> {
             .get(&anchor_number)
             .and_then(|anchor_counter| anchor_counter.stored_attribute_decisions)
             .unwrap_or(0)
-    }
-
-    /// Forgets that `anchor_number` switched the app numbered `application_number` off, on
-    /// every ICP Alerts install, where going from `previous_config` to `current_config` ended
-    /// the app's permission to notify the identity.
-    fn sync_muted_application_with_permission(
-        &mut self,
-        anchor_number: AnchorNumber,
-        application_number: ApplicationNumber,
-        previous_config: Option<&AnchorApplicationConfig>,
-        current_config: Option<&AnchorApplicationConfig>,
-    ) {
-        if !is_notifying_allowed(previous_config) || is_notifying_allowed(current_config) {
-            return;
-        }
-        let Some(mut anchor) = self.stable_anchor_memory.get(&anchor_number) else {
-            return;
-        };
-
-        let mut is_any_unmuted = false;
-        for browser in anchor.browsers.iter_mut().flatten() {
-            is_any_unmuted |= unmute_application(browser, application_number);
-        }
-        if is_any_unmuted {
-            self.stable_anchor_memory.insert(anchor_number, anchor);
-        }
     }
 
     /// Adds the endpoints `current_subscriptions` holds that `previous_subscriptions` did
@@ -6123,11 +6089,6 @@ impl From<StorablePwaSubscriptionHolder> for PwaSubscriptionHolder {
     }
 }
 
-/// Whether `config`, an identity's config for an app, allows the app to notify it.
-fn is_notifying_allowed(config: Option<&AnchorApplicationConfig>) -> bool {
-    config.is_some_and(AnchorApplicationConfig::notifications_allowed)
-}
-
 /// The ICP Alerts install `browser` points at. None while an install is still pending.
 fn linked_notification_app_id(browser: &StorableBrowser) -> Option<NotificationAppId> {
     use StorableNotificationAppRef::*;
@@ -6137,26 +6098,6 @@ fn linked_notification_app_id(browser: &StorableBrowser) -> Option<NotificationA
         Linked(app_id, _, _) => Some(*app_id),
         Pending(..) => None,
     }
-}
-
-/// Switches the app numbered `application_number` back on in the link `browser` holds to an
-/// ICP Alerts install, and answers whether it was off there.
-fn unmute_application(
-    browser: &mut StorableBrowser,
-    application_number: StorableApplicationNumber,
-) -> bool {
-    use StorableNotificationAppRef::*;
-
-    let Some(Linked(_, _, muted_applications)) = browser.notification_app.as_mut() else {
-        return false;
-    };
-    let is_unmuted = muted_applications
-        .as_mut()
-        .is_some_and(|application_numbers| application_numbers.remove(&application_number));
-    if muted_applications.as_ref().is_some_and(BTreeSet::is_empty) {
-        *muted_applications = None;
-    }
-    is_unmuted
 }
 
 /// What the endpoint lookup is keyed by: an endpoint is up to 512 bytes, its hash 32.

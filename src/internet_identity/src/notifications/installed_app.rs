@@ -113,8 +113,8 @@ pub enum NotificationAppRef {
         app_id: NotificationAppId,
         /// The subscription is the app's and is shared, so turning off never removes it.
         enabled: bool,
-        /// The apps this identity switched off on that install. Storage keeps an app here
-        /// only while the identity allows it to notify.
+        /// The apps this identity switched off on that install. An app stays here once its
+        /// permission ends, so it is still off where the identity allows it again.
         muted_applications: BTreeSet<ApplicationNumber>,
     },
 }

@@ -8199,52 +8199,6 @@ fn a_browser_the_registry_gives_up_takes_what_was_switched_off_on_its_install() 
 }
 
 #[test]
-fn an_app_one_identity_denies_stays_switched_off_for_the_other_only() {
-    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
-    let (_, application_number) = app_muted_by_two_identities(&mut storage);
-
-    let origin = MUTED_APP_ORIGIN.to_string();
-    storage
-        .write_anchor_application_config(10_000, &origin, AnchorApplicationConfig::default(), 2_000)
-        .expect("denying the app");
-
-    assert_only_the_other_identity_mutes(&storage, application_number);
-}
-
-#[test]
-fn an_app_one_identity_forgets_stays_switched_off_for_the_other_only() {
-    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
-    let (_, application_number) = app_muted_by_two_identities(&mut storage);
-
-    let origins = BTreeSet::from([MUTED_APP_ORIGIN.to_string()]);
-    storage
-        .forget_applications(10_000, &origins, 2_000)
-        .expect("forgetting the app");
-
-    assert_only_the_other_identity_mutes(&storage, application_number);
-}
-
-#[test]
-fn an_app_whose_permission_is_trimmed_does_not_stay_switched_off() {
-    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
-    let (_, application_number) = app_muted_by_two_identities(&mut storage);
-
-    for index in 0..500 {
-        allow_application(
-            &mut storage,
-            10_000,
-            &format!("https://app-{index}.example"),
-        );
-    }
-    assert_eq!(
-        storage.anchor_application_config(10_000, application_number),
-        None
-    );
-
-    assert_only_the_other_identity_mutes(&storage, application_number);
-}
-
-#[test]
 fn an_app_stays_switched_off_where_its_install_moves_to_another_browser_entry() {
     let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
     let (app_id, application_number) = app_muted_by_two_identities(&mut storage);

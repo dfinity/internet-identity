@@ -479,7 +479,7 @@ fn should_not_offer_an_installed_web_app_to_link_to_an_install_that_has_it_switc
 // ---- How long it stays off ----
 
 #[test]
-fn should_not_keep_an_app_switched_off_once_its_permission_was_withdrawn(
+fn should_keep_an_app_switched_off_when_its_permission_is_withdrawn_and_given_again(
 ) -> Result<(), RejectResponse> {
     let env = env();
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
@@ -492,7 +492,15 @@ fn should_not_keep_an_app_switched_off_once_its_permission_was_withdrawn(
     grant_consent(&env, canister_id, principal_1(), anchor, APP.into())?.expect("grant refused");
 
     assert_eq!(
-        deliver(&env, canister_id, recipient, 1, 201),
+        send_refusal(&env, canister_id, recipient, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+    assert_eq!(
+        try_switch_application(&env, canister_id, safari_key(), anchor, false),
+        Ok(())
+    );
+    assert_eq!(
+        deliver(&env, canister_id, recipient, 2, 201),
         vec![ALERTS_ENDPOINT]
     );
     Ok(())
