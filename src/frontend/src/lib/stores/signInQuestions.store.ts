@@ -119,7 +119,8 @@ const hasTurn = (requests: Requests, question: QuestionState): boolean => {
 
 /** What the handler of a question uses to ask it in turn and to release its answer. */
 export interface Question {
-  /** Resolves once the question may be asked, or rejects once `signal` is aborted. */
+  /** Resolves once the question may be asked, and drops an answer given before. Rejects
+   *  once `signal` is aborted. */
   waitForTurn: (signal?: AbortSignal) => Promise<void>;
   /** Resolves once a question asked as `authorized` may no longer be: the user switched
    *  identity, or a sign-in that has to go first arrived. Rejects once `signal` is
@@ -158,6 +159,8 @@ export const receiveQuestion = (kind: QuestionKind): Question => {
   const close = () => releaseQuestions([question]);
   return {
     waitForTurn: async (signal) => {
+      question.answeredAs = undefined;
+      requestsInternal.update((requests) => ({ ...requests }));
       // Another question can take the turn between the store's change and this resuming.
       while (!hasTurn(get(requestsStore), question)) {
         await waitForStore(

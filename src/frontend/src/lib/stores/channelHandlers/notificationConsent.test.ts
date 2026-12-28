@@ -314,6 +314,7 @@ describe("handleNotificationConsentRequest", () => {
     const consent = run({ settle: false });
     const signIn = receiveSignIn();
     await vi.waitFor(() => expect(readBrowserPushState).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve));
     expect(get(notificationConsentStore)).toBeUndefined();
 
     signIn.letNotificationsAsk(authorized, undefined);
@@ -367,6 +368,22 @@ describe("handleNotificationConsentRequest", () => {
     unsubscribe();
 
     expect(numOpened).toBe(0);
+    expect(sent[0].result).toEqual({ granted: true });
+  });
+
+  it("reads the answer again where allowing on the notification check is not visible yet", async () => {
+    vi.mocked(readGranted).mockResolvedValueOnce(false);
+    const authorized = await waitForStore(authorizedStore);
+    const signIn = receiveSignIn();
+    const consent = run({ settle: false });
+
+    signIn.letNotificationsAsk(authorized, ORIGIN);
+    await signIn.waitForAnswers(authorized);
+    signIn.commit();
+    signIn.close(true);
+    const { sent } = await consent;
+
+    expect(readGranted).toHaveBeenCalledTimes(2);
     expect(sent[0].result).toEqual({ granted: true });
   });
 

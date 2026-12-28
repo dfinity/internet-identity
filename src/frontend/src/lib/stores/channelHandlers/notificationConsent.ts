@@ -300,7 +300,7 @@ const askUntilReleased = async ({
       resolution.screen === "skip"
         ? resolution.granted
         : await resolveUnlessSwitched(authorizedIdentity, (signal) =>
-            outcome === "enabled"
+            outcome === "enabled" || outcome === undefined
               ? readUntilGranted(readGrantedState, signal)
               : readGrantedState(),
           );

@@ -148,6 +148,16 @@ describe("an answer", () => {
     await expect(question.settle(authorized)).resolves.toBe("released");
   });
 
+  it("is dropped when the question is asked again", async () => {
+    const question = app.receiveQuestion("attributes");
+    const signIn = app.receiveSignIn();
+    const authorized = app.authorizeAs(BigInt(10_000));
+    void question.settle(authorized);
+
+    expect(await isSettled(question.waitForTurn())).toBe(true);
+    expect(await isSettled(signIn.waitForAnswers(authorized))).toBe(false);
+  });
+
   it("is asked for again when the user switches before the sign-in is settled", async () => {
     const question = app.receiveQuestion("attributes");
     const signIn = app.receiveSignIn();
