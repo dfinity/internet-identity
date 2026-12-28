@@ -127,11 +127,11 @@ describe("turnOnAndProve", () => {
       const proof = expect(turnOnAndProve(IDENTITY_NUMBER)).resolves.toBe(
         false,
       );
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(BEFORE_FIRST_POLL_MS);
       expect(canister.app.enabled).toBe(true);
 
       canister.statusWithoutApp = statusWithoutApp;
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(REST_UNTIL_FIRST_POLL_MS);
 
       await proof;
     },
@@ -147,7 +147,7 @@ describe("turnOnAndProve", () => {
       const proof = expect(
         turnOnAndProve(IDENTITY_NUMBER),
       ).rejects.toMatchObject({ type });
-      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(LATE_ANSWER_MS + REST_OF_THE_WAIT_MS);
 
       await proof;
     },
