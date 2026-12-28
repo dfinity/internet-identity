@@ -2044,7 +2044,7 @@ export interface NotificationAppApplication {
   /**
    * The devices of the app's installed web apps that notify this identity and are not
    * known to be on another device than this ICP Alerts install. One of them may be on
-   * the same device, which is then notified twice.
+   * the same device, which is then notified twice where ICP Alerts delivers the app too.
    */
   'unlinked_installed_apps' : Array<BrowserDescription>,
   'delivery' : NotificationAppApplicationDelivery,
