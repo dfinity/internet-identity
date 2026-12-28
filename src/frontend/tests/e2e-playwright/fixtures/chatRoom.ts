@@ -4,6 +4,8 @@ import { IDL } from "@icp-sdk/core/candid";
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
 import { Principal } from "@icp-sdk/core/principal";
 import { readCanisterId } from "@dfinity/internet-identity-vite-plugins/utils";
+import { idlFactory as internet_identity_idl } from "$lib/generated/internet_identity_idl";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
 
 /**
  * The test app's chatroom, as something other than a browser.
@@ -64,15 +66,18 @@ interface ChatService {
   }>;
 }
 
-export const chatActor = async (
-  identity: AnonymousIdentity | Ed25519KeyIdentity,
-) => {
-  const agent = await HttpAgent.create({
+const createReplicaAgent = (identity: AnonymousIdentity | Ed25519KeyIdentity) =>
+  HttpAgent.create({
     host: REPLICA_URL,
     identity,
     shouldFetchRootKey: true,
     verifyQuerySignatures: false,
   });
+
+export const chatActor = async (
+  identity: AnonymousIdentity | Ed25519KeyIdentity,
+) => {
+  const agent = await createReplicaAgent(identity);
   return Actor.createActor<ChatService>(chatIdl, {
     agent,
     canisterId: Principal.fromText(TEST_APP_CANISTER),
@@ -115,6 +120,47 @@ export const expectOneMoreShown = async (before: {
       timeout: 30_000,
     })
     .toBeGreaterThanOrEqual(before.received + BigInt(1));
+};
+
+/** How many of the app's notifications Internet Identity refused so far because none of
+ *  the recipient's devices could be woken for it. */
+export const countRefusedNotifications = async (): Promise<number> => {
+  const agent = await createReplicaAgent(new AnonymousIdentity());
+  const actor = Actor.createActor<_SERVICE>(internet_identity_idl, {
+    agent,
+    canisterId: readCanisterId({ canisterName: "internet_identity" }),
+  });
+  const { body } = await actor.http_request({
+    url: "/metrics",
+    method: "GET",
+    body: new Uint8Array(),
+    headers: [],
+    certificate_version: [],
+  });
+  return new TextDecoder()
+    .decode(Uint8Array.from(body))
+    .split("\n")
+    .filter(
+      (line) =>
+        line.startsWith("internet_identity_notification_losses{") &&
+        line.includes('reason="no_channel"') &&
+        line.includes(`origin="${APP_URL}"`),
+    )
+    .map((line) => Number(line.slice(line.lastIndexOf("} ") + 2).split(" ")[0]))
+    .reduce((total, numRefused) => total + numRefused, 0);
+};
+
+/** Waits until Internet Identity refused at least one more notification of the app than
+ *  `numRefusedBefore`, as {@link countRefusedNotifications} counts them. */
+export const expectOneMoreRefused = async (
+  numRefusedBefore: number,
+): Promise<void> => {
+  await expect
+    .poll(countRefusedNotifications, {
+      message: "Internet Identity never refused the app's notification",
+      timeout: 60_000,
+    })
+    .toBeGreaterThan(numRefusedBefore);
 };
 
 /** Somebody else writes to the room, since nobody is notified of their own message. */

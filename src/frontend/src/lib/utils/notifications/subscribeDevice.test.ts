@@ -20,12 +20,12 @@ vi.mock("./transportSeal", () => ({
       sealedAuth: new Uint8Array(32).fill(6),
     }),
 }));
+const subscriptionKeys = vi.hoisted(() => ({
+  vapidPublicKey: new Uint8Array(65),
+  transportPublicKey: new Uint8Array(65).fill(7),
+}));
 vi.mock("./prepareSubscription", () => ({
-  prepareSubscription: () =>
-    Promise.resolve({
-      vapidPublicKey: new Uint8Array(65),
-      transportPublicKey: new Uint8Array(65).fill(7),
-    }),
+  prepareSubscription: vi.fn(() => Promise.resolve(subscriptionKeys)),
 }));
 vi.mock("./browserActor", () => ({
   browserKeyActor: vi.fn((identityNumber: bigint) =>
@@ -45,6 +45,7 @@ import {
   ensureRegisteredDevice,
   registerForAnyAnchor,
 } from "./subscribeDevice";
+import { prepareSubscription } from "./prepareSubscription";
 import { currentDeviceSubscription, subscribeToPush } from "./pushSubscription";
 import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
@@ -70,6 +71,7 @@ const registrationOf = (identityNumber: bigint) =>
 
 const live = vi.mocked(currentDeviceSubscription);
 const subscribe = vi.mocked(subscribeToPush);
+const prepare = vi.mocked(prepareSubscription);
 
 /** What the canister publishes, which is what the actor mock above answers with. */
 const OUR_KEY = new Uint8Array(65);
@@ -185,6 +187,8 @@ const refusing = (...anchors: bigint[]) =>
       : Promise.resolve({ Ok: null }),
   );
 
+const unabortedSignal = new AbortController().signal;
+
 describe("registerForAnyAnchor", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -203,18 +207,18 @@ describe("registerForAnyAnchor", () => {
       Promise.resolve(anchor_number === IDENTITY ? [{ endpoint: HELD }] : []),
     );
 
-    await expect(registerForAnyAnchor([IDENTITY, OTHER], app)).resolves.toBe(
-      true,
-    );
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
+    ).resolves.toBe(true);
 
     expect(appCalls).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
   });
 
   it("registers under the first identity the canister accepts", async () => {
-    await expect(registerForAnyAnchor([IDENTITY, OTHER], app)).resolves.toBe(
-      true,
-    );
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
+    ).resolves.toBe(true);
 
     expect(appCalls).toHaveBeenCalledOnce();
     expect(appCalls.mock.calls[0][0]).toMatchObject({
@@ -225,9 +229,9 @@ describe("registerForAnyAnchor", () => {
   it("carries on past an identity the canister refuses", async () => {
     refusing(IDENTITY);
 
-    await expect(registerForAnyAnchor([IDENTITY, OTHER], app)).resolves.toBe(
-      true,
-    );
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
+    ).resolves.toBe(true);
 
     expect(appCalls.mock.calls[1][0]).toMatchObject({ anchor_number: OTHER });
   });
@@ -236,7 +240,7 @@ describe("registerForAnyAnchor", () => {
     live.mockResolvedValue(undefined);
     refusing(IDENTITY);
 
-    await registerForAnyAnchor([IDENTITY, OTHER], app);
+    await registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal);
 
     expect(subscribe).toHaveBeenCalledOnce();
     expect(appCalls.mock.calls[0][0]).toMatchObject({ endpoint: FRESH });
@@ -246,16 +250,54 @@ describe("registerForAnyAnchor", () => {
   it("answers no where every identity refuses", async () => {
     refusing(IDENTITY, OTHER);
 
-    await expect(registerForAnyAnchor([IDENTITY, OTHER], app)).resolves.toBe(
-      false,
-    );
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
+    ).resolves.toBe(false);
+  });
+
+  it("asks for no keys once aborted", async () => {
+    live.mockResolvedValue(held());
+    const controller = new AbortController();
+    appStatus.mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve([]);
+    });
+
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, controller.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    expect(prepare).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(appCalls).not.toHaveBeenCalled();
+  });
+
+  // Asking for the keys already replaced the registration the canister holds, so stopping
+  // there would leave the app with none.
+  it("finishes a registration it asked the keys for when aborted", async () => {
+    live.mockResolvedValue(undefined);
+    refusing(IDENTITY);
+    const controller = new AbortController();
+    prepare.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve(subscriptionKeys);
+    });
+
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, controller.signal),
+    ).resolves.toBe(true);
+
+    expect(appCalls.mock.calls[1][0]).toMatchObject({
+      anchor_number: OTHER,
+      endpoint: FRESH,
+    });
   });
 
   it("stops where no other identity can answer the refusal", async () => {
     appCalls.mockResolvedValue({ Err: { InternalCanisterError: "no room" } });
 
     await expect(
-      registerForAnyAnchor([IDENTITY, OTHER], app),
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
     ).rejects.toThrow();
     expect(appCalls).toHaveBeenCalledOnce();
   });
@@ -263,9 +305,9 @@ describe("registerForAnyAnchor", () => {
   it("stops at a failure another identity cannot answer", async () => {
     appCalls.mockRejectedValue(new Error("offline"));
 
-    await expect(registerForAnyAnchor([IDENTITY, OTHER], app)).rejects.toThrow(
-      "offline",
-    );
+    await expect(
+      registerForAnyAnchor([IDENTITY, OTHER], app, unabortedSignal),
+    ).rejects.toThrow("offline");
     expect(appCalls).toHaveBeenCalledOnce();
   });
 });

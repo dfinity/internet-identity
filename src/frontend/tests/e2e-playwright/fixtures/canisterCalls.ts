@@ -83,14 +83,18 @@ export const test = base.extend<{
    *
    * What a screen does while the canister is working is otherwise a matter of how fast
    * the canister answers. Holding the call keeps the page in that state for as long as
-   * the test looks at it.
+   * the test looks at it. The calls are those of the test's own `context`, or of
+   * `otherContext`, such as an app on the Home Screen.
    */
-  holdCanisterCalls: (method: string) => Promise<HeldCalls>;
+  holdCanisterCalls: (
+    method: string,
+    otherContext?: BrowserContext,
+  ) => Promise<HeldCalls>;
 }>({
   holdCanisterCalls: async ({ context }, use) => {
     const heldCalls: HeldCalls[] = [];
-    await use(async (method) => {
-      const held = await holdRequests(context, "**/api/**", (request) =>
+    await use(async (method, otherContext = context) => {
+      const held = await holdRequests(otherContext, "**/api/**", (request) =>
         isCallTo(request, method),
       );
       heldCalls.push(held);

@@ -219,10 +219,19 @@ export class Chan<A> implements AsyncIterable<A> {
   }
 }
 
-// Create a promise that will resolve _after_ this amount of milliseconds.
-export function waitFor(duration: number) {
-  return new Promise<void>((resolve) => {
-    setTimeout(() => resolve(), duration);
+/** Resolves after `duration` milliseconds, or rejects as soon as `signal` is aborted. */
+export function waitFor(duration: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const handleAbort = () => {
+      clearTimeout(timeout);
+      reject(signal?.reason);
+    };
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", handleAbort);
+      resolve();
+    }, duration);
+    signal?.addEventListener("abort", handleAbort, { once: true });
   });
 }
 
@@ -401,16 +410,21 @@ export const transformSignedDelegation = (
   };
 };
 
+/** Answers what `fn` resolves to, calling it up to `attempts` times until it does not
+ *  reject, a second longer apart each time. Makes no further attempt once `signal` is
+ *  aborted, and rejects with its reason. */
 export const retryFor = async <T>(
   attempts: number,
   fn: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> => {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
-      await waitFor(i * 1000); // Linear backoff
+      await waitFor(i * 1000, signal); // Linear backoff
       return await fn();
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
     }
   }

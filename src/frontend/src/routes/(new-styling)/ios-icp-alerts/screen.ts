@@ -1,5 +1,6 @@
-import { isCanisterError } from "$lib/utils/utils";
-import { browserAndSystem } from "$lib/utils/describeBrowser";
+import type { SetNotificationAppApplicationMutedError } from "$lib/generated/internet_identity_types";
+import { isCanisterError, throwCanisterError } from "$lib/utils/utils";
+import { browserAndSystem, describeBrowser } from "$lib/utils/describeBrowser";
 import { ensureAppKey } from "$lib/utils/notifications/notificationAppKey";
 import { registerForAnyAnchor } from "$lib/utils/notifications/subscribeDevice";
 import { browserAppStatus } from "$lib/utils/notifications/appStatus";
@@ -10,6 +11,11 @@ import {
   type LinkToken,
 } from "$lib/utils/notifications/linkToken";
 import { recordAlreadyInstalled } from "$lib/utils/notifications/alreadyInstalled";
+import {
+  readAlertsApps,
+  type AlertsIdentity,
+  type AppSwitch,
+} from "$lib/utils/notifications/alertsApps";
 import { appKeyActor } from "./appKeyActor";
 import { linkWithToken, type LinkOutcome } from "./link";
 import {
@@ -39,8 +45,12 @@ export type Screen =
   | { kind: "ask" }
   /** The app, with the permission refused. Only iOS Settings can lift it. */
   | { kind: "blocked" }
-  /** Delivering; `inTheApp` is which document this is. */
-  | { kind: "ready"; inTheApp: boolean }
+  /** Delivering; `inTheApp` is which document this is. The app is the one that knows
+   *  which identities it delivers for. */
+  | { kind: "ready"; inTheApp: false }
+  | { kind: "ready"; inTheApp: true; identityNumbers: bigint[] }
+  /** The app, listing the apps that notify through it. */
+  | { kind: "apps"; identities: AlertsIdentity[] }
   /** The app, with no identity pointing at it. */
   | { kind: "orphaned" }
   /** The app, carrying a link it could not spend: a refused token, or an unreadable fragment. */
@@ -160,19 +170,24 @@ export const launchWillWrite = async (hash: string): Promise<boolean> => {
   }
 };
 
-/** `onTokenSpent` runs for a token the canister took, so the page can drop it from the URL. */
+/** `onTokenSpent` runs for a token the canister took, so the page can drop it from the URL.
+ *  Rejects once `signal` is aborted, but never between presenting a token and writing down
+ *  what became of it. */
 export const insideTheApp = async (
   hash: string,
   permission: NotificationPermission,
   onTokenSpent: () => void,
+  signal: AbortSignal,
 ): Promise<Screen> => {
   const record = await ensureAppKey();
+  signal.throwIfAborted();
   // Only this page knows it is the installed app and what it is running on. The worker
   // cannot ask: an iPad in desktop mode is a Mac to anything reading the user agent
   // alone, and `maxTouchPoints`, which tells them apart, is not on a worker's navigator.
   const { os } = browserAndSystem();
   void rememberInstalled("Ios" in os || "Ipados" in os);
   const actor = await appKeyActor(record);
+  signal.throwIfAborted();
 
   // The Home Screen entry replays the URL captured at install, key and all, so every
   // launch after the first presents a key the canister has already spent. Answering it
@@ -199,21 +214,27 @@ export const insideTheApp = async (
     onTokenSpent();
   }
 
-  // The link that just ran is ahead of what the store held when this launch began.
-  const appId = outcome?.status === "linked" ? outcome.appId : record.appId;
+  // A link is ahead of what the store held when this launch began, also where another
+  // launch of this page ran it: coming back while linking starts one with the same token.
+  const appId =
+    outcome?.status === "linked" ? outcome.appId : (await ensureAppKey()).appId;
+  signal.throwIfAborted();
   // No record means nothing has ever linked this app, which reads as no anchors.
   const anchors = appId === undefined ? [] : await appAnchors(actor, appId);
+  signal.throwIfAborted();
   if (anchors.length === 0 && outcome?.status === "token-refused") {
     return { kind: "stale-link" };
   }
-  return await settle(permission, actor, anchors);
+  return await settle(permission, actor, anchors, signal);
 };
 
-/** Where this launch lands, for a permission in whichever state it is in. */
+/** Where this launch lands, for a permission in whichever state it is in. Rejects where
+ *  `signal` is aborted before this app registers for push. */
 const settle = async (
   permission: NotificationPermission,
   actor: Awaited<ReturnType<typeof appKeyActor>>,
   anchors: bigint[],
+  signal: AbortSignal,
 ): Promise<Screen> => {
   if (anchors.length === 0) {
     // Nothing to register for: what is registered is named for an anchor the app serves.
@@ -226,27 +247,92 @@ const settle = async (
     return { kind: "ask" };
   }
   // Registered on every launch and not only the one that linked: the push service hands out a new endpoint whenever it likes.
-  if (!(await registerForAnyAnchor(anchors, actor))) {
+  if (!(await registerForAnyAnchor(anchors, actor, signal))) {
     // Every identity pointing at this app has it switched off or is signed out; the app itself is intact.
     return { kind: "unlinked" };
   }
-  return { kind: "ready", inTheApp: true };
+  return { kind: "ready", inTheApp: true, identityNumbers: anchors };
 };
 
-/** Settles against the canister as the app, for a permission the page has just read. */
+/** The screen that lists the apps of each identity. */
+export type AppsScreen = Extract<Screen, { kind: "apps" }>;
+
+/** The apps that notify each of `identityNumbers` through this app, with `storedSwitches`,
+ *  the ones the canister stored since they were last listed. Rejects once `signal` is
+ *  aborted. */
+export const listApps = async (
+  identityNumbers: bigint[],
+  storedSwitches: AppSwitch[],
+  signal: AbortSignal,
+): Promise<AppsScreen> => {
+  const [actor, thisDevice] = await Promise.all([
+    ensureAppKey().then(appKeyActor),
+    describeBrowser(),
+  ]);
+  return {
+    kind: "apps",
+    identities: await readAlertsApps(
+      actor,
+      identityNumbers,
+      thisDevice,
+      storedSwitches,
+      signal,
+    ),
+  };
+};
+
+/** Switches the app at `origin` off, or back on, for one identity on this device.
+ *  `list-outdated` where that is no longer possible since the apps were listed: ICP Alerts
+ *  stopped notifying the identity here, because it signed out or switched ICP Alerts off,
+ *  or the identity withdrew the app's permission. */
+export const switchApp = async (
+  identityNumber: bigint,
+  origin: string,
+  isMuted: boolean,
+): Promise<"switched" | "list-outdated"> => {
+  const actor = await appKeyActor(await ensureAppKey());
+  try {
+    await actor
+      .set_notification_app_application_muted({
+        anchor_number: identityNumber,
+        origin,
+        muted: isMuted,
+      })
+      .then(throwCanisterError);
+    return "switched";
+  } catch (error) {
+    if (isCanisterError<SetNotificationAppApplicationMutedError>(error)) {
+      switch (error.type) {
+        case "NoNotificationApp":
+        case "InvalidBrowserKey":
+        case "NotificationsNotAllowed":
+          return "list-outdated";
+        case "InternalCanisterError":
+          throw error;
+      }
+    }
+    throw error;
+  }
+};
+
+/** Settles against the canister as the app, for a permission the page has just read.
+ *  Rejects once `signal` is aborted. */
 export const settleWithTheApp = async (
   permission: NotificationPermission,
+  signal: AbortSignal,
 ): Promise<Screen> => {
   const record = await ensureAppKey();
   const actor = await appKeyActor(record);
+  signal.throwIfAborted();
   const anchors =
     record.appId === undefined ? [] : await appAnchors(actor, record.appId);
-  return await settle(permission, actor, anchors);
+  signal.throwIfAborted();
+  return await settle(permission, actor, anchors, signal);
 };
 
 /** iOS Settings is the only place a refused permission can be lifted. */
-export const settleFromSettings = (): Promise<Screen> =>
-  settleWithTheApp(Notification.permission);
+export const settleFromSettings = (signal: AbortSignal): Promise<Screen> =>
+  settleWithTheApp(Notification.permission, signal);
 
 const checkWhatTheySay = async (identityNumber: bigint): Promise<Screen> => {
   const status = await browserAppStatus(identityNumber);
