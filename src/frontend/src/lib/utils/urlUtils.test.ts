@@ -126,6 +126,25 @@ describe("appUrl", () => {
     }
   });
 
+  it("leaves a name on a gateway domain alone", () => {
+    for (const origin of [
+      "https://nns.ic0.app",
+      "https://nns.icp0.io",
+      "https://nns.icp.net",
+      // One character off a canister id, so its checksum does not match.
+      "https://vt36r-2qaaa-aaaad-aad5a-caq.ic0.app",
+      // A canister id with its groups run together.
+      "https://vt36r2qaaaaaaadaad5acai.ic0.app",
+    ]) {
+      expect(appUrl(origin)).toBe(origin);
+    }
+  });
+
+  it("moves a name's raw endpoint to its certified one on the same domain", () => {
+    expect(appUrl("https://nns.raw.ic0.app")).toBe("https://nns.ic0.app");
+    expect(appUrl("https://nns.raw.icp0.io")).toBe("https://nns.icp0.io");
+  });
+
   it("leaves a custom domain alone", () => {
     expect(appUrl("https://oisy.com")).toBe("https://oisy.com");
     expect(appUrl("https://raw.example")).toBe("https://raw.example");

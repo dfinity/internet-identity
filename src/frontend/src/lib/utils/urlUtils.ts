@@ -1,3 +1,5 @@
+import { Principal } from "@icp-sdk/core/principal";
+
 /**
  * Helper function to compare two URL origins to check if they're the same.
  * This normalizes the URLs and compares their protocol, hostname, and port.
@@ -58,12 +60,12 @@ const GATEWAY_DOMAINS = ["ic0.app", "icp0.io", "icp.net"] as const;
 export const LEGACY_GATEWAY_DOMAIN = GATEWAY_DOMAINS[0];
 
 /**
- * Matches a canister gateway origin, capturing the canister subdomain (with an
- * optional `.raw` label) and the gateway domain it was reached through.
+ * Matches an origin on a canister gateway domain, capturing the subdomain (with an
+ * optional `.raw` label) and the gateway domain it was reached through. The
+ * subdomain is a canister id or a name such as `nns`.
  *
- * Single source of truth for both directions of the mapping:
- * `remapToLegacyDomain` uses it to normalize onto {@link LEGACY_GATEWAY_DOMAIN},
- * and {@link gatewayOriginTwins} to invert that.
+ * `remapToLegacyDomain` normalizes both onto {@link LEGACY_GATEWAY_DOMAIN};
+ * {@link isCanisterId} tells them apart.
  */
 export const GATEWAY_ORIGIN_REGEX =
   /^https:\/\/(?<subdomain>[\w-]+(?:\.raw)?)\.(?<domain>ic0\.app|icp0\.io|icp\.net)$/;
@@ -72,22 +74,43 @@ export const GATEWAY_ORIGIN_REGEX =
  *  serves the canister's responses without certification. */
 const RAW_LABEL_REGEX = /\.raw$/;
 
-/** Where an app is shown, opened and read from: a canister on any gateway domain, raw
- *  or not, is at its certified `https://<canister id>.icp.net`, which serves every
- *  canister, and any other origin is as it stands. */
+/**
+ * Whether `label`, the subdomain of a gateway origin without `.raw`, is a canister id
+ * rather than a name.
+ *
+ * Each gateway domain may point a name at a different canister (`nns.ic0.app` and
+ * `nns.icp.net`), while a canister id is the same canister on all of them. So only
+ * a canister id may be read or opened on another gateway domain.
+ */
+const isCanisterId = (label: string): boolean => {
+  try {
+    Principal.fromText(label);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Where an app is shown, opened and read from, never its uncertified raw endpoint: a
+ *  canister id on any gateway domain is at `https://<canister id>.icp.net`, which serves
+ *  every canister, a name on a gateway domain is at `https://<name>.<gateway domain>`,
+ *  and any other origin is as it stands. The app's metadata document (name and logo) is
+ *  not looked up here but at the origin as given, `.raw` included. */
 export const appUrl = (origin: string): string => {
   const groups = origin.match(GATEWAY_ORIGIN_REGEX)?.groups;
   if (groups === undefined) {
     return origin;
   }
-  const canisterId = groups.subdomain.replace(RAW_LABEL_REGEX, "");
-  return `https://${canisterId}.icp.net`;
+  const label = groups.subdomain.replace(RAW_LABEL_REGEX, "");
+  const domain = isCanisterId(label) ? "icp.net" : groups.domain;
+  return `https://${label}.${domain}`;
 };
 
 /**
  * The same canister's origins on the gateway domains other than the one
  * `origin` uses, in {@link GATEWAY_DOMAINS} order. Empty for anything that is
- * not a canister gateway origin (a custom domain, localhost).
+ * not a canister's own gateway origin (a custom domain, a name on a gateway
+ * domain, localhost).
  *
  * These all resolve to the same canister, so they are interchangeable for
  * resources that carry no principal-derivation semantics, and only for those.
@@ -98,6 +121,9 @@ export const gatewayOriginTwins = (origin: string): string[] => {
     return [];
   }
   const { subdomain, domain } = groups;
+  if (!isCanisterId(subdomain.replace(RAW_LABEL_REGEX, ""))) {
+    return [];
+  }
   return GATEWAY_DOMAINS.filter((candidate) => candidate !== domain).map(
     (candidate) => `https://${subdomain}.${candidate}`,
   );
