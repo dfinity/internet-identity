@@ -88,7 +88,8 @@ const createChannel = (requests: JsonRequest[]): Channel => {
   return channel;
 };
 
-const connect = async (channel: Channel) => {
+/** Connects to the app over `channel`, and resolves once it is the established one. */
+const connectChannel = async (channel: Channel) => {
   channels.push(channel);
   channelStore.establish();
   await vi.waitFor(() => expect(get(channelStore)).toBe(channel));
@@ -107,7 +108,7 @@ describe("channelErrorStore", () => {
     const consoleErrorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => {});
-    await connect(channel);
+    await connectChannel(channel);
     expect(get(channelErrorStore)).toBeUndefined();
 
     await channel.close();
@@ -122,7 +123,7 @@ describe("channelErrorStore", () => {
     const channel = createChannel([SIGN_IN_REQUEST]);
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { fail: failBeforeSignIn } = signIn;
-    await connect(channel);
+    await connectChannel(channel);
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failBeforeSignIn));
 
     signIn.fail();
@@ -136,7 +137,7 @@ describe("channelErrorStore", () => {
 
   it("reports the error of a new connection attempt instead of the earlier one", async () => {
     const channel = createChannel([]);
-    await connect(channel);
+    await connectChannel(channel);
     await channel.close();
     expect(get(channelErrorStore)).toBe("connection-closed");
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -153,11 +154,11 @@ describe("channelErrorStore", () => {
       .spyOn(console, "error")
       .mockImplementation(() => {});
     const { fail: failBeforeSignIn } = signIn;
-    await connect(earlierChannel);
+    await connectChannel(earlierChannel);
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failBeforeSignIn));
     const failEarlierSignIn = signIn.fail;
     await earlierChannel.close();
-    await connect(createChannel([SIGN_IN_REQUEST]));
+    await connectChannel(createChannel([SIGN_IN_REQUEST]));
 
     failEarlierSignIn();
     await vi.waitFor(() => expect(signIn.fail).not.toBe(failEarlierSignIn));

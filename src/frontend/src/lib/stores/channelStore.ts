@@ -103,12 +103,12 @@ export const channelStore: ChannelStore = {
       );
       channelInternalStore.set(channel);
 
-      let hasFailed = false;
+      let hasReportedChannelError = false;
       const onError = (error: ChannelError) => {
-        if (hasFailed) {
+        if (hasReportedChannelError) {
           return;
         }
-        hasFailed = true;
+        hasReportedChannelError = true;
         channelErrorStore.set(error);
       };
 
