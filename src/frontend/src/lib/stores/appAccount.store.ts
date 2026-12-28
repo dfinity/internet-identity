@@ -98,25 +98,31 @@ interface AccountAnswer {
 }
 
 /** Remembers an answer in this tab, in place of the earlier one to that app for
- *  `effectiveOrigin`. Returns whether the browser stored it. */
+ *  `effectiveOrigin` and of those it got over the same transport with another hint: that
+ *  user is gone, also where the hint comes back later. Returns whether the browser stored
+ *  it. */
 export const rememberAnswer = ({
   channel,
   effectiveOrigin,
   account,
   isSignIn,
 }: AccountAnswer): boolean => {
+  const { hint } = get(authorizationPromptStore);
   const accountAnswers = [
     ...readAccountAnswers().filter(
       (earlierAnswer) =>
         earlierAnswer.appOrigin !== channel.origin ||
-        earlierAnswer.effectiveOrigin !== effectiveOrigin,
+        (earlierAnswer.effectiveOrigin !== effectiveOrigin &&
+          (earlierAnswer.isAnsweredByRedirect !==
+            channel.isAnsweredByRedirect ||
+            earlierAnswer.hint === hint)),
     ),
     {
       ...account,
       appOrigin: channel.origin,
       effectiveOrigin,
       isSignIn,
-      hint: get(authorizationPromptStore).hint,
+      hint,
       isAnsweredByRedirect: channel.isAnsweredByRedirect,
       answeredAtMillis: Date.now(),
     },

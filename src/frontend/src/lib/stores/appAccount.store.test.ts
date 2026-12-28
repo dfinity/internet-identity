@@ -232,7 +232,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     await app.rememberAccountRename({
       identityNumber: KNOWN_IDENTITY,
@@ -261,7 +261,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     await app.rememberAccountRename({
       identityNumber: KNOWN_IDENTITY,
@@ -971,6 +971,19 @@ describe("the answers of a silent 1-click window", () => {
     expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
       false,
     );
+  });
+
+  it("are not compared with one from before another user, where the hint of that one comes back", async () => {
+    await loadSilentPage(HINT);
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    await loadSilentPage(OTHER_PRINCIPAL);
+    app.claimSilentAnswer({
+      ...signInAs(OTHER_IDENTITY_ACCOUNT),
+      effectiveOrigin: OTHER_ORIGIN,
+    });
+    await loadSilentPage(HINT);
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(true);
   });
 
   it("can be tried again for the same account where the first one never reached the app", async () => {
