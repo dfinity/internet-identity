@@ -515,7 +515,7 @@ fn should_forget_an_app_that_is_no_longer_allowed_when_another_is_switched_off(
         &env,
         canister_id,
         principal_1(),
-        session_request(anchor, OTHER_APP, &BrowserKey::new(1).successor()),
+        session_request(anchor, OTHER_APP, &BrowserKey::new(2)),
     );
     grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
         .expect("grant refused");
