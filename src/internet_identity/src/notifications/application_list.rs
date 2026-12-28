@@ -10,6 +10,7 @@ use crate::authz_utils::NotificationKey;
 use crate::notifications::application_switches;
 use crate::notifications::dispatch;
 use crate::notifications::dispatch::{InstalledAppSubscription, PathState};
+use crate::notifications::BROWSER_GONE_AFTER_NS;
 use crate::origin::OriginSha256;
 use crate::storage::anchor::{Anchor, Browser, WebPushSubscription};
 use crate::storage::storable::anchor_application_config::AnchorApplicationConfig;
@@ -172,14 +173,17 @@ fn read_installed_app_entries<'a, M: Memory + Clone>(
 
 /// What `browser`'s installed web apps take once they are signed in again: the routes of the
 /// subscriptions `config` holds that are not among `subscriptions`, the ones that deliver or
-/// were disabled at `now_ns`. Leaves out one whose pushes went unanswered past the limit, as
-/// its app is probably gone.
+/// were disabled at `now_ns`. Leaves out one whose pushes went unanswered past the limit and
+/// every one of a browser unused for [`BROWSER_GONE_AFTER_NS`], as the app is probably gone.
 fn find_signed_out_routes(
     config: &AnchorApplicationConfig,
     browser: &Browser,
     subscriptions: &[InstalledAppSubscription],
     now_ns: Timestamp,
 ) -> BTreeSet<(Principal, OriginSha256)> {
+    if now_ns.saturating_sub(browser.last_used) >= BROWSER_GONE_AFTER_NS {
+        return BTreeSet::new();
+    }
     let handled_routes: BTreeSet<_> = subscriptions
         .iter()
         .map(InstalledAppSubscription::route)

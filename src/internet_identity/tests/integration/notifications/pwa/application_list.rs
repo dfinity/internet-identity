@@ -653,6 +653,21 @@ fn should_name_a_signed_out_installed_web_app_until_three_notifications_went_una
 }
 
 #[test]
+fn should_not_name_a_signed_out_installed_web_app_unused_for_too_long() {
+    let env = env();
+    let phone = phone(&env);
+    install_alerts(&env, phone.canister_id, phone.anchor);
+
+    env.advance_time(Duration::from_secs(61 * 24 * 60 * 60));
+    end_the_installed_apps_session(&env, &phone);
+
+    assert_eq!(
+        only_application_on_phone(&env, &phone),
+        application_delivered_by_alerts()
+    );
+}
+
+#[test]
 fn should_not_name_a_signed_out_installed_web_app_that_disabled_its_notifications() {
     let env = env();
     let phone = phone(&env);
