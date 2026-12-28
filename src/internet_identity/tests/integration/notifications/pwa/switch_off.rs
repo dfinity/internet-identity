@@ -19,6 +19,8 @@ const ALERTS_ENDPOINT: &str = "https://alerts.push.example/device";
 const ALERTS_SEED: u8 = 100;
 /// The seed of the browser on the identity's second device.
 const OTHER_DEVICE_SEED: u8 = 60;
+/// The seed of the key the ICP Alerts install on that second device signs with.
+const OTHER_ALERTS_SEED: u8 = 120;
 
 /// The key calls from the entry [`install_signed_in`] signs in from are signed with.
 fn safari_key() -> Principal {
@@ -66,6 +68,23 @@ fn install_with_alerts(env: &PocketIc) -> (CanisterId, AnchorNumber, Principal) 
     let (canister_id, anchor, account_session) = install_signed_in(env, None, None);
     install_alerts(env, canister_id, anchor);
     (canister_id, anchor, account_session.account_principal)
+}
+
+/// Signs `principal_1`'s identity `anchor` in to [`APP`] on a second device. Answers the key
+/// of its browser.
+fn sign_in_other_device(
+    env: &PocketIc,
+    canister_id: CanisterId,
+    anchor: AnchorNumber,
+) -> BrowserKey {
+    let other_device = BrowserKey::new(OTHER_DEVICE_SEED);
+    sign_in(
+        env,
+        canister_id,
+        principal_1(),
+        session_request(anchor, APP, &other_device),
+    );
+    other_device
 }
 
 /// Switches [`APP`] off, or with `muted` false back on, for `anchor` with `key`, a browser's
@@ -340,13 +359,7 @@ fn should_keep_delivering_to_another_identity_in_its_own_browser() {
 fn should_keep_delivering_to_another_device_of_the_identity() {
     let env = env();
     let (canister_id, anchor, recipient) = install_with_alerts(&env);
-    let other_device = BrowserKey::new(OTHER_DEVICE_SEED);
-    sign_in(
-        &env,
-        canister_id,
-        principal_1(),
-        session_request(anchor, APP, &other_device),
-    );
+    let other_device = sign_in_other_device(&env, canister_id, anchor);
     subscribe_browser(
         &env,
         canister_id,
@@ -363,6 +376,38 @@ fn should_keep_delivering_to_another_device_of_the_identity() {
     assert_eq!(
         deliver(&env, canister_id, recipient, 1, 201),
         vec![BROWSER_ENDPOINT]
+    );
+}
+
+#[test]
+fn should_keep_delivering_to_another_install_of_the_identity() {
+    let env = env();
+    let (canister_id, anchor, recipient) = install_with_alerts(&env);
+    sign_in_other_device(&env, canister_id, anchor);
+    let (other_alerts_key, _) = link_app(
+        &env,
+        canister_id,
+        anchor,
+        OTHER_DEVICE_SEED,
+        OTHER_ALERTS_SEED,
+    );
+    let other_alerts_endpoint = "https://alerts.push.example/other-device";
+    subscribe_browser(
+        &env,
+        canister_id,
+        anchor,
+        other_alerts_key,
+        other_alerts_endpoint,
+    );
+
+    assert_eq!(
+        try_switch_application(&env, canister_id, alerts_key(), anchor, true),
+        Ok(())
+    );
+
+    assert_eq!(
+        deliver(&env, canister_id, recipient, 1, 201),
+        vec![other_alerts_endpoint]
     );
 }
 
