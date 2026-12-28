@@ -336,7 +336,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     expect(grant).not.toHaveBeenCalled();
   });
 
-  it("switches the dapp on in the app along with a consent that was not known", async () => {
+  it("switches on a dapp the app lists only once its consent is recorded", async () => {
     appStatus.mockResolvedValue(appInfo(true));
     const { actor, grant } = actorAnswering(ok);
 
@@ -352,6 +352,9 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
 
     expect(grant).toHaveBeenCalledTimes(1);
     expect(switchAppOn).toHaveBeenCalledWith(IDENTITY, ORIGIN);
+    expect(grant.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(isAppSwitchedOff).mock.invocationCallOrder[0],
+    );
   });
 
   it("only records the consent for a dapp the app doesn't list yet", async () => {
@@ -403,7 +406,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     );
   });
 
-  it("changes nothing where it can't be read whether the dapp is switched off", async () => {
+  it("records the consent but fails where it can't be read whether the dapp is switched off", async () => {
     appStatus.mockResolvedValue(appInfo(true));
     vi.mocked(isAppSwitchedOff).mockRejectedValue(new Error("offline"));
     const { actor, grant } = actorAnswering(ok);
@@ -425,7 +428,7 @@ describe("turnOnNotifications where a Home Screen app delivers", () => {
     await rejection;
 
     expect(switchAppOn).not.toHaveBeenCalled();
-    expect(grant).not.toHaveBeenCalled();
+    expect(grant).toHaveBeenCalledTimes(1);
   });
 
   /// Nothing is written on the way to the install: the link the install finishes with

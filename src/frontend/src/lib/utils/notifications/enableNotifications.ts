@@ -143,19 +143,17 @@ const turnOnInApp = async ({
         // itself, and the steps are what is left to offer where it does not.
         return { status: "install-required" };
       }
-      // Read whatever the consent: one that could not be read counts as missing, and the
-      // user may have switched the app off since they gave it.
+      if (!consented) {
+        await grantConsent({ identityNumber, origin, actor });
+      }
+      // Read once the consent is in: ICP Alerts lists only the apps that hold it, and one
+      // switched off before its consent ended is still off.
       const isSwitchedOff = await retryFor(SWITCH_READ_ATTEMPTS, () =>
         isAppSwitchedOff(identityNumber, origin),
       );
-      await Promise.all([
-        consented
-          ? Promise.resolve()
-          : grantConsent({ identityNumber, origin, actor }),
-        isSwitchedOff === true
-          ? switchAppOn(identityNumber, origin)
-          : Promise.resolve(),
-      ]);
+      if (isSwitchedOff === true) {
+        await switchAppOn(identityNumber, origin);
+      }
       return { status: "enabled" };
     }
   }
