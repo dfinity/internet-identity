@@ -37,34 +37,31 @@ pub(crate) fn set_application_muted(
     origin: ApplicationOrigin,
     is_muted: bool,
 ) -> Result<(), SwitchApplicationError> {
-    let anchor = state::storage_borrow(|storage| storage.read(anchor_number))
-        .map_err(SwitchApplicationError::StorageError)?;
-    let app_id =
-        find_delivering_app(&anchor, key).ok_or(SwitchApplicationError::NoNotificationApp)?;
     let origin: FrontendHostname = origin.as_str().to_string();
-    let Some(application_number) =
-        state::storage_borrow(|storage| storage.lookup_application_number_with_origin(&origin))
-    else {
-        return if is_muted {
-            Err(SwitchApplicationError::NotificationsNotAllowed)
-        } else {
-            Ok(())
-        };
-    };
 
     state::storage_borrow_mut(|storage| {
-        storage.set_notification_app_application_muted(
-            app_id,
-            anchor_number,
-            application_number,
-            is_muted,
-        )
-    })
-    .map_err(|err| match err {
-        StorageError::NotificationsNotAllowed { .. } => {
-            SwitchApplicationError::NotificationsNotAllowed
+        let mut anchor = storage
+            .read(anchor_number)
+            .map_err(SwitchApplicationError::StorageError)?;
+        let app_id =
+            find_delivering_app(&anchor, key).ok_or(SwitchApplicationError::NoNotificationApp)?;
+        let application_number = storage.lookup_application_number_with_origin(&origin);
+        let is_allowed = application_number
+            .and_then(|number| storage.anchor_application_config(anchor_number, number))
+            .is_some_and(|config| config.notifications_allowed());
+        if is_muted && !is_allowed {
+            return Err(SwitchApplicationError::NotificationsNotAllowed);
         }
-        err => SwitchApplicationError::StorageError(err),
+        let Some(application_number) = application_number else {
+            return Ok(());
+        };
+
+        if !anchor.set_application_muted(app_id, application_number, is_muted) {
+            return Ok(());
+        }
+        storage
+            .write(anchor)
+            .map_err(SwitchApplicationError::StorageError)
     })
 }
 

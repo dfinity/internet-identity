@@ -1598,47 +1598,6 @@ impl<M: Memory + Clone> Storage<M> {
         }
     }
 
-    /// Switches the app numbered `application_number` off, or back on, for the identity
-    /// `anchor_number` on the install `app_id` names.
-    ///
-    /// Switching off is refused where no browser of the identity points at the install or
-    /// the identity does not allow the app to notify it, so an identity has no more apps off
-    /// on an install than it allows. Switching on what is not off changes nothing.
-    pub fn set_notification_app_application_muted(
-        &mut self,
-        app_id: NotificationAppId,
-        anchor_number: AnchorNumber,
-        application_number: ApplicationNumber,
-        is_muted: bool,
-    ) -> Result<(), StorageError> {
-        let mut anchor = self.read(anchor_number)?;
-        if is_muted {
-            let is_pointing_at_install = anchor
-                .browsers()
-                .iter()
-                .any(|browser| browser.is_pointing_at(app_id));
-            if !is_pointing_at_install {
-                return Err(StorageError::NotificationAppNotLinked {
-                    anchor_number,
-                    app_id,
-                });
-            }
-            let config = self.anchor_application_config(anchor_number, application_number);
-            if !is_notifying_allowed(config.as_ref()) {
-                return Err(StorageError::NotificationsNotAllowed {
-                    anchor_number,
-                    application_number,
-                });
-            }
-        }
-
-        let is_changed = anchor.set_application_muted(app_id, application_number, is_muted);
-        if !is_changed {
-            return Ok(());
-        }
-        self.write(anchor)
-    }
-
     /// Stores what the app has registered for Web Push, and stamps its liveness.
     ///
     /// The only writer is the app itself. A browser pointing at it turns its own
@@ -5768,17 +5727,6 @@ pub enum StorageError {
     NotificationAppNotFound {
         app_id: NotificationAppId,
     },
-    /// No browser of the identity points at the ICP Alerts install `app_id` names.
-    NotificationAppNotLinked {
-        anchor_number: AnchorNumber,
-        app_id: NotificationAppId,
-    },
-    /// The identity does not allow the app numbered `application_number` to notify it: it
-    /// never did, or withdrew the permission.
-    NotificationsNotAllowed {
-        anchor_number: AnchorNumber,
-        application_number: ApplicationNumber,
-    },
     /// Refused rather than saturated, so an id is never reissued.
     NotificationAppIdOverflow,
     ErrorUpdatingNotificationAppIdAllocator,
@@ -5905,21 +5853,6 @@ impl fmt::Display for StorageError {
             Self::NotificationAppNotFound { app_id } => {
                 write!(f, "no notification app record {app_id}")
             }
-            Self::NotificationAppNotLinked {
-                anchor_number,
-                app_id,
-            } => write!(
-                f,
-                "no browser of Identity Anchor {anchor_number} points at notification app {app_id}"
-            ),
-            Self::NotificationsNotAllowed {
-                anchor_number,
-                application_number,
-            } => write!(
-                f,
-                "Identity Anchor {anchor_number} does not allow application {application_number} \
-                 to notify it"
-            ),
             Self::NotificationAppIdOverflow => {
                 write!(f, "No notification app ids left to allocate")
             }

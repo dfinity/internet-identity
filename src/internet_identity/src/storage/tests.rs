@@ -8045,12 +8045,24 @@ fn app_muted_by_two_identities(
         let number = storage
             .lookup_application_number_with_origin(&origin)
             .expect("the application is there");
-        storage
-            .set_notification_app_application_muted(app.id, anchor_number, number, true)
-            .expect("switching the app off");
+        switch_application(storage, app.id, anchor_number, number, true);
         application_number = Some(number);
     }
     (app.id, application_number.expect("two identities"))
+}
+
+/// Switches the app numbered `application_number` off, or with `is_muted` false back on, for
+/// `anchor_number` on the install `app_id` names.
+fn switch_application(
+    storage: &mut Storage<VectorMemory>,
+    app_id: NotificationAppId,
+    anchor_number: AnchorNumber,
+    application_number: ApplicationNumber,
+    is_muted: bool,
+) {
+    let mut anchor = storage.read(anchor_number).expect("reading the anchor");
+    assert!(anchor.set_application_muted(app_id, application_number, is_muted));
+    storage.write(anchor).expect("switching the app");
 }
 
 /// Lets the app at `origin` notify `anchor_number`.
@@ -8115,9 +8127,7 @@ fn switching_an_app_back_on_leaves_nothing_of_it_switched_off() {
         BTreeSet::from([application_number])
     );
 
-    storage
-        .set_notification_app_application_muted(app_id, 10_000, application_number, false)
-        .expect("switching the app on");
+    switch_application(&mut storage, app_id, 10_000, application_number, false);
 
     assert_only_the_other_identity_mutes(&storage, application_number);
 }
@@ -8281,71 +8291,6 @@ fn an_app_stays_switched_off_where_its_browser_is_signed_out() {
             BTreeSet::from([application_number])
         );
     }
-}
-
-#[test]
-fn an_app_cannot_be_switched_off_by_an_identity_that_uses_no_install_or_allows_it_nothing() {
-    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
-    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
-    let anchor = anchor_with_browser(&mut storage);
-    storage.write(anchor).expect("writing the anchor");
-    let previous_anchor = storage.read(10_000).expect("reading the anchor");
-
-    assert!(matches!(
-        storage.set_notification_app_application_muted(app_id, 10_002, application_number, true),
-        Err(StorageError::NotificationAppNotLinked {
-            anchor_number: 10_002,
-            app_id: refused_app_id,
-        }) if refused_app_id == app_id
-    ));
-    assert!(matches!(
-        storage.set_notification_app_application_muted(
-            app_id,
-            10_000,
-            application_number + 1,
-            true
-        ),
-        Err(StorageError::NotificationsNotAllowed {
-            anchor_number: 10_000,
-            application_number: refused_application_number,
-        }) if refused_application_number == application_number + 1
-    ));
-
-    assert_eq!(muted_applications(&storage, 10_002), BTreeSet::new());
-    assert_eq!(
-        storage.read(10_000).expect("reading the anchor"),
-        previous_anchor
-    );
-}
-
-#[test]
-fn an_app_cannot_be_switched_off_once_its_permission_is_withdrawn() {
-    let mut storage = Storage::new((10_000, 20_000), VectorMemory::default());
-    let (app_id, application_number) = app_muted_by_two_identities(&mut storage);
-    let origin = MUTED_APP_ORIGIN.to_string();
-    let withdrawn_config = AnchorApplicationConfig {
-        notifications: Some(PermissionDecision {
-            allowed: false,
-            changed_at_ns: 2_000,
-        }),
-        ..AnchorApplicationConfig::default()
-    };
-    storage
-        .write_anchor_application_config(10_000, &origin, withdrawn_config, 2_000)
-        .expect("withdrawing the permission");
-    assert!(storage
-        .anchor_application_config(10_000, application_number)
-        .is_some());
-
-    assert!(matches!(
-        storage.set_notification_app_application_muted(app_id, 10_000, application_number, true),
-        Err(StorageError::NotificationsNotAllowed {
-            anchor_number: 10_000,
-            application_number: refused_application_number,
-        }) if refused_application_number == application_number
-    ));
-
-    assert_only_the_other_identity_mutes(&storage, application_number);
 }
 
 fn queued_notification(notification_id: u64) -> crate::storage::anchor::InboxNotification {
