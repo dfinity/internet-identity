@@ -316,7 +316,7 @@ export const handleLegacyAttributes =
     const configIssuer = flow.issuer;
 
     // Wait for the user to authorize before serving attributes.
-    await waitForStore(authorizedStore);
+    const authorized = await waitForStore(authorizedStore);
     const authenticated = await waitForStore(authenticationStore);
 
     // Confirm `icrc95DerivationOrigin` is an alternate origin the channel's
@@ -343,6 +343,15 @@ export const handleLegacyAttributes =
     );
 
     try {
+      // An account number belongs to the origin of the sign-in. A window that only asks for
+      // attributes has no such origin, and its account would never be looked up.
+      const accountNumber =
+        get(authorizationStore)?.effectiveOrigin === origin
+          ? await authorized.accountNumberPromise
+          : undefined;
+      const accountNumberArg: [] | [bigint] =
+        accountNumber !== undefined ? [accountNumber] : [];
+
       // Two-phase certification: `prepare_attributes` produces the message
       // to certify, `get_attributes` returns the signature once the message
       // has been certified (retried because certification lags by a few
@@ -351,7 +360,7 @@ export const handleLegacyAttributes =
         .prepare_attributes({
           origin,
           attribute_keys: oneClickKeys,
-          account_number: [],
+          account_number: accountNumberArg,
           identity_number: authenticated.identityNumber,
         })
         .then(throwCanisterError);
@@ -362,7 +371,7 @@ export const handleLegacyAttributes =
           authenticated.actor
             .get_attributes({
               origin,
-              account_number: [],
+              account_number: accountNumberArg,
               identity_number: authenticated.identityNumber,
               attributes,
               issued_at_timestamp_ns,
