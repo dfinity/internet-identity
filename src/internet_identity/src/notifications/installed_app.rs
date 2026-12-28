@@ -115,6 +115,9 @@ pub enum NotificationAppRef {
         enabled: bool,
         /// The apps this identity switched off on that install. An app whose permission ends
         /// stays here until the identity switches another app off there.
+        ///
+        /// By design, an app may lose its place here once it is evicted from the identity's
+        /// account lists: to the user, an evicted app is one they never used.
         muted_applications: BTreeSet<ApplicationNumber>,
     },
 }
