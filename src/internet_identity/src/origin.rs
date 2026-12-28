@@ -4,6 +4,7 @@ use crate::delegation::frontend_length_within_limit;
 use crate::state;
 use crate::utils::is_loopback_host;
 use crate::utils::sha256sum;
+use candid::Principal;
 use internet_identity_interface::internet_identity::types::attributes::remap_to_legacy_domain;
 use std::fmt;
 use url::Url;
@@ -109,8 +110,8 @@ const GATEWAY_DOMAINS: &[&str] = &["ic0.app", "icp0.io", "icp.net"];
 /// The gateway every canister is served through, so one request settles the question.
 const FETCH_DOMAIN: &str = "icp.net";
 
-/// The label a gateway origin carries between the canister id and the gateway domain
-/// when it names the uncertified endpoint, as in `<id>.raw.icp0.io`.
+/// The label a gateway origin carries between the canister id or name and the gateway
+/// domain when it names the uncertified endpoint, as in `<id>.raw.icp0.io`.
 const RAW_LABEL: &str = ".raw";
 
 /// Where a file the application at an [`ApplicationOrigin`] publishes under
@@ -118,11 +119,14 @@ const RAW_LABEL: &str = ".raw";
 ///
 /// An [`ApplicationOrigin`] is folded to `ic0.app`, a spelling the canister need not be
 /// served on: a boundary node answers `400 client_domain_canister_mismatch` where it is
-/// not, and the file would never be read. The gateway domains resolve to the same
-/// canister and serve the same file, so a gateway origin `https://<id>.<gateway>` or
-/// `https://<id>.raw.<gateway>` is read as `https://<id>.icp.net`: through
-/// [`FETCH_DOMAIN`], and never through the raw endpoint, whose responses carry no
-/// certification. Anything else, a custom domain or localhost, is read as it stands.
+/// not, and the file would never be read. The gateway domains resolve a canister id to
+/// the same canister and serve the same file, so `https://<canister id>.<gateway>` or
+/// `https://<canister id>.raw.<gateway>` is read as `https://<canister id>.icp.net`:
+/// through [`FETCH_DOMAIN`]. Each gateway domain may point a name such as `nns` at a
+/// different canister, so `https://<name>.<gateway>` or `https://<name>.raw.<gateway>` is
+/// read as `https://<name>.<gateway>`. Neither is read through its raw endpoint, whose
+/// responses carry no certification. Anything else, a custom domain or localhost, is read
+/// as it stands.
 ///
 /// Built only from an [`ApplicationOrigin`] II may fetch from, so it is always a bare
 /// origin whose file cannot be replaced in flight: `https`, or `http` on a loopback host
@@ -152,24 +156,19 @@ impl TryFrom<&ApplicationOrigin> for FetchableApplicationOrigin {
         if url.scheme() != "https" && !is_insecure_fetch_allowed {
             return Err("origin must be https".to_string());
         }
-        let canister_id = origin
-            .strip_prefix("https://")
-            .and_then(|rest| {
-                GATEWAY_DOMAINS
-                    .iter()
-                    .find_map(|domain| rest.strip_suffix(&format!(".{domain}")))
+        let gateway_parts = origin.strip_prefix("https://").and_then(|rest| {
+            GATEWAY_DOMAINS.iter().find_map(|domain| {
+                let subdomain = rest.strip_suffix(&format!(".{domain}"))?;
+                let label = subdomain.strip_suffix(RAW_LABEL).unwrap_or(subdomain);
+                (!label.contains('.')).then_some((label, *domain))
             })
-            .map(|subdomain| subdomain.strip_suffix(RAW_LABEL).unwrap_or(subdomain))
-            .filter(|canister_id| {
-                !canister_id.is_empty()
-                    && canister_id
-                        .chars()
-                        .all(|character| character.is_ascii_alphanumeric() || character == '-')
-            });
-        match canister_id {
-            Some(canister_id) => Ok(Self(format!("https://{canister_id}.{FETCH_DOMAIN}"))),
-            None => Ok(Self(origin.to_string())),
-        }
+        });
+        let Some((label, domain)) = gateway_parts else {
+            return Ok(Self(origin.to_string()));
+        };
+        let is_canister_id = Principal::from_text(label).is_ok();
+        let fetch_domain = if is_canister_id { FETCH_DOMAIN } else { domain };
+        Ok(Self(format!("https://{label}.{fetch_domain}")))
     }
 }
 
@@ -408,6 +407,37 @@ mod tests {
         ] {
             assert_eq!(fetched(origin), origin);
         }
+    }
+
+    /// Each gateway domain may point a name at a different canister, so only a canister id
+    /// is read on another domain than the one it is stored under.
+    #[test]
+    fn a_name_on_a_gateway_domain_is_read_as_it_stands() {
+        for origin in [
+            "https://nns.ic0.app",
+            "https://my-app.ic0.app",
+            // One character off a canister id, so its checksum does not match.
+            "https://vt36r-2qaaa-aaaad-aad5a-caq.ic0.app",
+            // A canister id with its groups run together.
+            "https://vt36r2qaaaaaaadaad5acai.ic0.app",
+        ] {
+            assert_eq!(fetched(origin), origin);
+        }
+    }
+
+    #[test]
+    fn a_name_on_another_gateway_domain_is_read_on_the_domain_it_is_stored_under() {
+        assert_eq!(fetched("https://nns.icp.net"), "https://nns.ic0.app");
+    }
+
+    #[test]
+    fn a_name_on_a_raw_gateway_origin_is_read_through_its_certified_origin() {
+        assert_eq!(fetched("https://nns.raw.ic0.app"), "https://nns.ic0.app");
+        // Two labels before `.raw` are no gateway origin.
+        assert_eq!(
+            fetched("https://a.nns.raw.ic0.app"),
+            "https://a.nns.raw.ic0.app"
+        );
     }
 
     /// The scheme decides where II sends an outcall, so a file that would be
