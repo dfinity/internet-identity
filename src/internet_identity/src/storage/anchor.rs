@@ -1501,6 +1501,28 @@ impl Anchor {
         }
     }
 
+    /// Keeps only the apps `is_kept` holds for switched off on the ICP Alerts install `app_id`
+    /// this identity points at. Answers whether that changed anything.
+    pub fn retain_muted_applications(
+        &mut self,
+        app_id: NotificationAppId,
+        is_kept: impl Fn(ApplicationNumber) -> bool,
+    ) -> bool {
+        let Some(NotificationAppRef::Linked {
+            muted_applications, ..
+        }) = self
+            .browsers
+            .iter_mut()
+            .find(|browser| browser.is_pointing_at(app_id))
+            .and_then(|browser| browser.notification_app.as_mut())
+        else {
+            return false;
+        };
+        let previous_count = muted_applications.len();
+        muted_applications.retain(|application_number| is_kept(*application_number));
+        muted_applications.len() != previous_count
+    }
+
     /// Forgets `app_id` on every entry of this identity that points at it.
     ///
     /// The record itself is not this list's to delete: only a caller holding every anchor

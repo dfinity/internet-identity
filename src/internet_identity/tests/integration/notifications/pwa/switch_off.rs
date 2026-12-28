@@ -506,6 +506,56 @@ fn should_keep_an_app_switched_off_when_its_permission_is_withdrawn_and_given_ag
     Ok(())
 }
 
+#[test]
+fn should_forget_an_app_that_is_no_longer_allowed_when_another_is_switched_off(
+) -> Result<(), RejectResponse> {
+    let env = env();
+    let (canister_id, anchor, recipient) = install_with_alerts(&env);
+    let other_app = sign_in(
+        &env,
+        canister_id,
+        principal_1(),
+        session_request(anchor, OTHER_APP, &BrowserKey::new(1).successor()),
+    );
+    grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
+        .expect("grant refused");
+    let switched_off = set_notification_app_application_muted(
+        &env,
+        canister_id,
+        safari_key(),
+        SetNotificationAppApplicationMutedRequest {
+            anchor_number: anchor,
+            origin: OTHER_APP.to_string(),
+            muted: true,
+        },
+    )?;
+    assert_eq!(switched_off, Ok(()));
+    revoke_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
+        .expect("revoke refused");
+
+    assert_eq!(
+        try_switch_application(&env, canister_id, safari_key(), anchor, true),
+        Ok(())
+    );
+
+    grant_consent(&env, canister_id, principal_1(), anchor, OTHER_APP.into())?
+        .expect("grant refused");
+    assert_eq!(
+        send_refusal(&env, canister_id, recipient, 1),
+        Some(NotAcceptedReason::NoChannel)
+    );
+    send_accepted_from(
+        &env,
+        canister_id,
+        OTHER_APP,
+        other_app.account_principal,
+        2,
+        201,
+    );
+    assert_eq!(answer_outcalls(&env, 201), vec![ALERTS_ENDPOINT]);
+    Ok(())
+}
+
 /// Ends the session of `phone`'s installed web app, so only ICP Alerts could still notify the
 /// phone, and asserts that it doesn't.
 fn assert_app_stays_off(env: &PocketIc, phone: &Phone) {
