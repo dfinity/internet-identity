@@ -563,16 +563,15 @@
 {/if}
 
 {#if showRegistrationDialog}
-  <Dialog onClose={closeConfirmDialog}>
-    <ConfirmAccessMethodWizard
-      registrationId={pendingRegistrationId ?? undefined}
-      onConfirm={handleOtherDeviceConfirmed}
-      onRestart={handleConfirmRestart}
-      onError={(error) => {
-        closeConfirmDialog();
-        handleError(error);
-        void goto(page.url.pathname, { replaceState: true });
-      }}
-    />
-  </Dialog>
+  <ConfirmAccessMethodWizard
+    registrationId={pendingRegistrationId ?? undefined}
+    onConfirm={handleOtherDeviceConfirmed}
+    onRestart={handleConfirmRestart}
+    onError={(error) => {
+      closeConfirmDialog();
+      handleError(error);
+      void goto(page.url.pathname, { replaceState: true });
+    }}
+    onClose={closeConfirmDialog}
+  />
 {/if}

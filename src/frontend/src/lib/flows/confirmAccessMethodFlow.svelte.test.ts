@@ -22,11 +22,43 @@ const authStore = vi.hoisted(() => {
   };
 });
 
+const createActor = vi.hoisted(() =>
+  vi.fn<(agent: { identity: unknown }) => unknown>(),
+);
+
+vi.mock("@icp-sdk/core/agent", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@icp-sdk/core/agent")>();
+  return {
+    ...original,
+    HttpAgent: {
+      createSync: ({ identity }: { identity: unknown }) => ({ identity }),
+    },
+    Actor: {
+      ...original.Actor,
+      createActor: (
+        _idlFactory: unknown,
+        { agent }: { agent: { identity: unknown } },
+      ) => createActor(agent),
+    },
+  };
+});
+
+vi.mock("$lib/globals", () => ({
+  agentOptions: {},
+  canisterId: "rdmx6-jaaaa-aaaaa-aaadq-cai",
+}));
+
 vi.mock("$lib/stores/authentication.store", () => ({
   authenticatedStore: authStore,
 }));
 
 import { ConfirmAccessMethodFlow } from "./confirmAccessMethodFlow.svelte";
+
+/** Signs in as identity 1, whose calls are answered by `actor`. */
+const signInWith = (actor: unknown) => {
+  authStore.set({ identity: "identity 1", identityNumber: BigInt(1) });
+  createActor.mockReturnValue(actor);
+};
 
 /** An hour from now, so a registration that expires then stays open for the whole test. */
 const FAR_FUTURE_NS = BigInt(Date.now() + 3_600_000) * BigInt(1_000_000);
@@ -46,7 +78,7 @@ const makeActor = () => ({
 
 describe("ConfirmAccessMethodFlow.enterRegistrationMode", () => {
   beforeEach(() => {
-    authStore.set({ actor: makeActor(), identityNumber: BigInt(1) });
+    signInWith(makeActor());
   });
 
   it("generates a fresh /pair#<id> link when called with no registrationId", async () => {
@@ -126,10 +158,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
   };
 
   it("completes when the closed registration added a passkey", async () => {
-    authStore.set({
-      actor: makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]),
-      identityNumber: BigInt(1),
-    });
+    signInWith(makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]));
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -137,10 +166,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
   });
 
   it("fails when the registration closed without adding a passkey", async () => {
-    authStore.set({
-      actor: makeConfirmingActor([passkey(1)], [passkey(1)]),
-      identityNumber: BigInt(1),
-    });
+    signInWith(makeConfirmingActor([passkey(1)], [passkey(1)]));
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -151,7 +177,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
 
   it("sends no confirmation when cancelled while reading the existing access methods", async () => {
     const actor = makeConfirmingActor([passkey(1)], [passkey(1), passkey(2)]);
-    authStore.set({ actor, identityNumber: BigInt(1) });
+    signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -170,7 +196,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
         return Promise.resolve({ Err: { RegistrationModeOff: null } });
       }),
     };
-    authStore.set({ actor, identityNumber: BigInt(1) });
+    signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -185,7 +211,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
         [passkey(1), passkey(2)],
       );
       const actor = { ...confirmingActor };
-      authStore.set({ actor, identityNumber: BigInt(1) });
+      signInWith(actor);
       const flow = new ConfirmAccessMethodFlow();
       await flow.enterRegistrationMode();
       Object.assign(actor, {
@@ -213,7 +239,7 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
         return confirmingActor.identity_info();
       }),
     };
-    authStore.set({ actor, identityNumber: BigInt(1) });
+    signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -221,13 +247,9 @@ describe("ConfirmAccessMethodFlow.confirmDevice", () => {
   });
 
   it("fails when the registration closed because another passkey was replaced", async () => {
-    authStore.set({
-      actor: makeConfirmingActor(
-        [passkey(1), passkey(3)],
-        [passkey(1), passkey(4)],
-      ),
-      identityNumber: BigInt(1),
-    });
+    signInWith(
+      makeConfirmingActor([passkey(1), passkey(3)], [passkey(1), passkey(4)]),
+    );
     const flow = new ConfirmAccessMethodFlow();
     await flow.enterRegistrationMode();
 
@@ -247,10 +269,7 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
   });
 
   it("fails when the registration closes before a new device joins", async () => {
-    authStore.set({
-      actor: makeClosedRegistrationActor(),
-      identityNumber: BigInt(1),
-    });
+    signInWith(makeClosedRegistrationActor());
     const flow = new ConfirmAccessMethodFlow();
 
     await expect(flow.enterRegistrationMode()).rejects.toThrow(
@@ -266,7 +285,7 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
         return Promise.resolve({ Ok: { authn_method_registration: [] } });
       }),
     };
-    authStore.set({ actor, identityNumber: BigInt(1) });
+    signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
 
     await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
@@ -275,7 +294,7 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
 
   it("opens no registration when cancelled while an earlier one is closed", async () => {
     const actor = makeClosedRegistrationActor();
-    authStore.set({ actor, identityNumber: BigInt(1) });
+    signInWith(actor);
     const flow = new ConfirmAccessMethodFlow();
 
     const registration = flow.enterRegistrationMode();
@@ -283,27 +302,6 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
 
     await expect(registration).resolves.toBeUndefined();
     expect(actor.authn_method_registration_mode_enter).not.toHaveBeenCalled();
-  });
-
-  it("closes a registration that opens after it was cancelled", async () => {
-    let isRegistrationOpen = false;
-    const actor = {
-      ...makeActor(),
-      authn_method_registration_mode_enter: vi.fn(() => {
-        void flow.cancelRegistration();
-        isRegistrationOpen = true;
-        return Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } });
-      }),
-      authn_method_registration_mode_exit: vi.fn(() => {
-        isRegistrationOpen = false;
-        return Promise.resolve({ Ok: null });
-      }),
-    };
-    authStore.set({ actor, identityNumber: BigInt(1) });
-    const flow = new ConfirmAccessMethodFlow();
-
-    await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
-    expect(isRegistrationOpen).toBe(false);
   });
 
   it.each([
@@ -320,34 +318,125 @@ describe("ConfirmAccessMethodFlow registration closure", () => {
           return Promise.reject(new Error("Connection lost"));
         }),
       };
-      authStore.set({ actor, identityNumber: BigInt(1) });
+      signInWith(actor);
       const flow = new ConfirmAccessMethodFlow();
 
       await expect(flow.enterRegistrationMode()).resolves.toBeUndefined();
     },
   );
+});
 
-  it("closes a late registration for the identity it was opened for", async () => {
-    const otherActor = makeActor();
-    const actor = {
-      ...makeActor(),
-      authn_method_registration_mode_enter: vi.fn(() => {
-        authStore.set({ actor: otherActor, identityNumber: BigInt(2) });
-        void flow.cancelRegistration();
-        actor.authn_method_registration_mode_exit.mockClear();
-        return Promise.resolve({ Ok: { expiration: FAR_FUTURE_NS } });
-      }),
+describe("ConfirmAccessMethodFlow with a registration that opens late", () => {
+  /**
+   * A canister that holds one registration per identity, and refuses a call signed by
+   * another identity than the one it is for. The first call that opens a registration
+   * reaches it late, or gets its response late: once `releaseFirstEntry` is called.
+   */
+  const makeCanister = (late: "call" | "response") => {
+    const registrationIds = new Map<bigint, string>();
+    let releaseFirstEntry = (): void => undefined;
+    let firstEntryRelease: Promise<void> | undefined = new Promise(
+      (resolve) => {
+        releaseFirstEntry = resolve;
+      },
+    );
+    const enter = vi.fn(async (identityNumber: bigint, [id]: [string]) => {
+      const release = firstEntryRelease;
+      firstEntryRelease = undefined;
+      if (late === "call") {
+        await release;
+      }
+      if (registrationIds.has(identityNumber)) {
+        return { Err: { AlreadyInProgress: null } };
+      }
+      registrationIds.set(identityNumber, id);
+      if (late === "response") {
+        await release;
+      }
+      return { Ok: { expiration: FAR_FUTURE_NS } };
+    });
+
+    const makeSignedActor = (agent: { identity: unknown }) => ({
+      authn_method_registration_mode_enter: enter,
+      authn_method_registration_mode_exit: (identityNumber: bigint) => {
+        if (agent.identity !== `identity ${identityNumber}`) {
+          return Promise.resolve({ Err: { Unauthorized: null } });
+        }
+        registrationIds.delete(identityNumber);
+        return Promise.resolve({ Ok: null });
+      },
+      identity_info: (identityNumber: bigint) =>
+        Promise.resolve({
+          Ok: {
+            authn_method_registration: registrationIds.has(identityNumber)
+              ? [{ expiration: FAR_FUTURE_NS, session: ["session"] }]
+              : [],
+          },
+        }),
+    });
+
+    return { registrationIds, enter, releaseFirstEntry, makeSignedActor };
+  };
+
+  /** Signs in as `identityNumber` on the one agent and actor the store shares. */
+  const makeSignIn = (canister: ReturnType<typeof makeCanister>) => {
+    const sharedAgent: { identity: unknown } = { identity: undefined };
+    const sharedActor = canister.makeSignedActor(sharedAgent);
+    createActor.mockImplementation(canister.makeSignedActor);
+    return (identityNumber: bigint) => {
+      const identity = `identity ${identityNumber}`;
+      sharedAgent.identity = identity;
+      authStore.set({ identity, identityNumber, actor: sharedActor });
     };
-    authStore.set({ actor, identityNumber: BigInt(1) });
+  };
+
+  it("keeps the registration of a flow started before the response of a cancelled one arrives", async () => {
+    const canister = makeCanister("response");
+    makeSignIn(canister)(BigInt(1));
+    const cancelledFlow = new ConfirmAccessMethodFlow();
+    const cancelledEntry = cancelledFlow.enterRegistrationMode("first");
+    await vi.waitFor(() => expect(canister.enter).toHaveBeenCalledOnce());
+
+    const cancellation = cancelledFlow.cancelRegistration();
     const flow = new ConfirmAccessMethodFlow();
+    const entry = flow.enterRegistrationMode("second");
+    await new Promise((resolve) => setTimeout(resolve));
+    canister.releaseFirstEntry();
+    await Promise.all([cancelledEntry, cancellation, entry]);
 
-    await flow.enterRegistrationMode();
+    expect(canister.registrationIds).toEqual(new Map([[BigInt(1), "second"]]));
+    expect(flow.view).toBe("enterConfirmationCode");
+  });
 
-    expect(
-      actor.authn_method_registration_mode_exit,
-    ).toHaveBeenCalledExactlyOnceWith(BigInt(1), []);
-    expect(
-      otherActor.authn_method_registration_mode_exit,
-    ).not.toHaveBeenCalled();
+  it("closes the late registration after the user has switched identity", async () => {
+    const canister = makeCanister("call");
+    const signIn = makeSignIn(canister);
+    signIn(BigInt(1));
+    const flow = new ConfirmAccessMethodFlow();
+    const entry = flow.enterRegistrationMode("first");
+    await vi.waitFor(() => expect(canister.enter).toHaveBeenCalledOnce());
+
+    signIn(BigInt(2));
+    canister.registrationIds.set(BigInt(2), "other");
+    const cancellation = flow.cancelRegistration();
+    canister.releaseFirstEntry();
+    await Promise.all([entry, cancellation]);
+
+    expect(canister.enter).toHaveBeenCalledOnce();
+    expect(canister.registrationIds).toEqual(new Map([[BigInt(2), "other"]]));
+  });
+
+  it("ends nothing more when cancelled a second time", async () => {
+    const canister = makeCanister("response");
+    makeSignIn(canister)(BigInt(1));
+    canister.releaseFirstEntry();
+    const cancelledFlow = new ConfirmAccessMethodFlow();
+    await cancelledFlow.enterRegistrationMode("first");
+    await cancelledFlow.cancelRegistration();
+    await new ConfirmAccessMethodFlow().enterRegistrationMode("second");
+
+    await cancelledFlow.cancelRegistration();
+
+    expect(canister.registrationIds).toEqual(new Map([[BigInt(1), "second"]]));
   });
 });

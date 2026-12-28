@@ -1,9 +1,19 @@
 import { get } from "svelte/store";
+import { Actor, type ActorSubclass, HttpAgent } from "@icp-sdk/core/agent";
+import { idlFactory as internetIdentityIDL } from "$lib/generated/internet_identity_idl";
+import type { _SERVICE } from "$lib/generated/internet_identity_types";
+import { agentOptions, canisterId } from "$lib/globals";
 import { authenticatedStore } from "$lib/stores/authentication.store";
 import { secureRandomId, throwCanisterError, waitFor } from "$lib/utils/utils";
 import { SvelteURL } from "svelte/reactivity";
 import { POLL_INTERVAL_MS } from "$lib/constants/polling.constants";
 import { authnMethodEqual } from "$lib/utils/webAuthn";
+import { promiseQueue } from "$lib/utils/promiseQueue";
+
+/** Runs the calls that open and close registrations one at a time. An identity has one
+ *  registration and closing it names no registration id, so a late close would otherwise
+ *  end a registration that was opened after it. */
+const serializeRegistrationChange = promiseQueue();
 
 export class ConfirmAccessMethodFlow {
   #view = $state<
@@ -12,9 +22,19 @@ export class ConfirmAccessMethodFlow {
   #newDeviceLink = $state<URL>();
   #sessionExpiration = $state<bigint>();
   #abortController = new AbortController();
-  /** The identity a device is paired with, which stays the same when the user switches
-   *  identity or signs out while a call is under way. */
-  readonly #authenticatedIdentity = get(authenticatedStore);
+  readonly #identityNumber: bigint;
+  /** Signs as the identity the flow was created for, also after the user has switched
+   *  identity: the actor in `authenticatedStore` then signs as the other one. */
+  readonly #actor: ActorSubclass<_SERVICE>;
+
+  constructor() {
+    const { identity, identityNumber } = get(authenticatedStore);
+    this.#identityNumber = identityNumber;
+    this.#actor = Actor.createActor<_SERVICE>(internetIdentityIDL, {
+      agent: HttpAgent.createSync({ ...agentOptions, identity }),
+      canisterId,
+    });
+  }
 
   get view() {
     return this.#view;
@@ -25,7 +45,6 @@ export class ConfirmAccessMethodFlow {
   }
 
   enterRegistrationMode = async (existingRegistrationId?: string) => {
-    const { actor, identityNumber } = this.#authenticatedIdentity;
     const registrationId = existingRegistrationId ?? secureRandomId(5);
 
     if (existingRegistrationId === undefined) {
@@ -37,17 +56,10 @@ export class ConfirmAccessMethodFlow {
     this.#view = "continueOnNewDevice";
 
     try {
-      // Always exit any ongoing registration mode first
-      await this.exitRegistrationMode();
-      if (this.#abortController.signal.aborted) {
-        return;
-      }
-      const { expiration } = await actor
-        .authn_method_registration_mode_enter(identityNumber, [registrationId])
-        .then(throwCanisterError);
-      if (this.#abortController.signal.aborted) {
-        // The exit of `cancelRegistration` can reach the canister before this entry.
-        await this.exitRegistrationMode();
+      const expiration = await serializeRegistrationChange(() =>
+        this.#replaceRegistration(registrationId),
+      );
+      if (expiration === undefined || this.#abortController.signal.aborted) {
         return;
       }
       await this.#waitForPendingSession(expiration);
@@ -59,15 +71,33 @@ export class ConfirmAccessMethodFlow {
     }
   };
 
+  /** Ends any registration of the identity, then opens one with `registrationId` and returns
+   *  its expiration. Opens none, and returns `undefined`, when cancelled before that. */
+  #replaceRegistration = async (
+    registrationId: string,
+  ): Promise<bigint | undefined> => {
+    if (this.#abortController.signal.aborted) {
+      return;
+    }
+    await this.#exitRegistrationMode();
+    if (this.#abortController.signal.aborted) {
+      return;
+    }
+    const { expiration } = await this.#actor
+      .authn_method_registration_mode_enter(this.#identityNumber, [
+        registrationId,
+      ])
+      .then(throwCanisterError);
+    return expiration;
+  };
+
   /** Shows the confirmation code view once a new device has joined the registration,
    *  which is open until `expiration`. */
   #waitForPendingSession = async (expiration: bigint): Promise<void> => {
-    const { actor, identityNumber } = this.#authenticatedIdentity;
-
     try {
       while (BigInt(Date.now()) * BigInt(1_000_000) < expiration) {
-        const info = await actor
-          .identity_info(identityNumber)
+        const info = await this.#actor
+          .identity_info(this.#identityNumber)
           .then(throwCanisterError);
         if (this.#abortController.signal.aborted) {
           return;
@@ -93,7 +123,7 @@ export class ConfirmAccessMethodFlow {
         return;
       }
       // Close registration window if error was thrown
-      await this.exitRegistrationMode();
+      await serializeRegistrationChange(this.#exitRegistrationMode);
       throw error;
     }
   };
@@ -102,16 +132,15 @@ export class ConfirmAccessMethodFlow {
   confirmDevice = async (
     confirmationCode: string,
   ): Promise<"confirmed" | "cancelled"> => {
-    const { actor, identityNumber } = this.#authenticatedIdentity;
     try {
-      const { authn_methods: existingAuthnMethods } = await actor
-        .identity_info(identityNumber)
+      const { authn_methods: existingAuthnMethods } = await this.#actor
+        .identity_info(this.#identityNumber)
         .then(throwCanisterError);
       if (this.#abortController.signal.aborted) {
         return "cancelled";
       }
-      await actor
-        .authn_method_confirm(identityNumber, confirmationCode)
+      await this.#actor
+        .authn_method_confirm(this.#identityNumber, confirmationCode)
         .then(throwCanisterError);
       if (this.#abortController.signal.aborted) {
         return "cancelled";
@@ -122,8 +151,8 @@ export class ConfirmAccessMethodFlow {
         throw new Error("Session expiration is missing");
       }
       while (BigInt(Date.now()) * BigInt(1_000_000) < this.#sessionExpiration) {
-        const info = await actor
-          .identity_info(identityNumber)
+        const info = await this.#actor
+          .identity_info(this.#identityNumber)
           .then(throwCanisterError);
         if (this.#abortController.signal.aborted) {
           return "cancelled";
@@ -164,14 +193,20 @@ export class ConfirmAccessMethodFlow {
     }
   };
 
-  /** Stops polling without reporting the closed registration, then exits registration mode. */
+  /** Stops the flow at once without reporting an error, then ends its registration, after
+   *  a call that is still opening it. Does nothing when already cancelled. */
   cancelRegistration = async (): Promise<void> => {
+    if (this.#abortController.signal.aborted) {
+      return;
+    }
     this.#abortController.abort();
-    await this.exitRegistrationMode();
+    await serializeRegistrationChange(this.#exitRegistrationMode);
   };
 
-  exitRegistrationMode = async (): Promise<void> => {
-    const { actor, identityNumber } = this.#authenticatedIdentity;
-    await actor.authn_method_registration_mode_exit(identityNumber, []);
+  #exitRegistrationMode = async (): Promise<void> => {
+    await this.#actor.authn_method_registration_mode_exit(
+      this.#identityNumber,
+      [],
+    );
   };
 }

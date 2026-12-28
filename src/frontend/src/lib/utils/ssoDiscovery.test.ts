@@ -199,7 +199,7 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
-    it("calls discover_sso again 1 second after a Pending read, then returns the configuration it resolves to", async () => {
+    it("calls discover_sso again after 1 second while the status reads Pending, then returns the configuration it resolves to", async () => {
       vi.useFakeTimers();
       vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
         () =>
@@ -218,7 +218,6 @@ describe("ssoDiscovery", () => {
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
     });
 
     it("calls discover_sso 7 times, 1 to 6 seconds apart, while the status reads Pending, then times out after 30 seconds", async () => {
@@ -293,7 +292,6 @@ describe("ssoDiscovery", () => {
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(2);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(2);
     });
 
     /** Leaves the agent unsynced until `syncTime`, which then reports `timeDiffMillis`. */
@@ -468,7 +466,7 @@ describe("ssoDiscovery", () => {
       );
 
       const settled = discoverSsoConfig("dfinity.org").catch((e: unknown) => e);
-      await vi.advanceTimersByTimeAsync(21_000);
+      await vi.advanceTimersByTimeAsync(21_500);
 
       const error = await settled;
       expect(error).toBeInstanceOf(DomainNotConfiguredError);
@@ -476,7 +474,7 @@ describe("ssoDiscovery", () => {
         expect(error.reason).toBe("failed");
         expect(error.retryAfter).toEqual(new Date(retryAfterMillis));
       }
-      expect(Date.now() - startedAtMillis).toBe(21_000);
+      expect(Date.now() - startedAtMillis).toBe(21_500);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(7);
     });
 
@@ -501,10 +499,19 @@ describe("ssoDiscovery", () => {
     it("keeps calling discover_sso when a Failed status reads Pending after its retry_after", async () => {
       vi.useFakeTimers();
       const retryAfterMillis = Date.now() + 2_000;
-      vi.mocked(anonymousActor.get_sso_discovery_status)
-        .mockResolvedValueOnce(failedUntil(retryAfterMillis))
-        .mockResolvedValueOnce({ Pending: null })
-        .mockResolvedValue({ Resolved: DISCOVERY });
+      const statusByDiscoverSsoCallCount: Record<number, SsoDiscoveryStatus> = {
+        1: failedUntil(retryAfterMillis),
+        2: { Pending: null },
+        3: { Resolved: DISCOVERY },
+      };
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          Promise.resolve(
+            statusByDiscoverSsoCallCount[
+              vi.mocked(anonymousActor.discover_sso).mock.calls.length
+            ],
+          ),
+      );
 
       const promise = discoverSsoConfig("dfinity.org");
       await vi.advanceTimersByTimeAsync(2_000);
@@ -514,7 +521,49 @@ describe("ssoDiscovery", () => {
       const result = await promise;
       expect(result.domain).toBe("dfinity.org");
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(3);
-      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(3);
+    });
+
+    it("returns a configuration that is ready after 24 seconds within one poll of it", async () => {
+      vi.useFakeTimers();
+      const startedAtMillis = Date.now();
+      vi.mocked(anonymousActor.discover_sso).mockImplementation(
+        () =>
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 1_250)),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            const status: SsoDiscoveryStatus =
+              Date.now() - startedAtMillis >= 24_000
+                ? { Resolved: DISCOVERY }
+                : { Pending: null };
+            setTimeout(() => resolve(status), 100);
+          }),
+      );
+
+      let settledAtOffsetMillis: number | undefined;
+      const settled = discoverSsoConfig("dfinity.org")
+        .catch((e: unknown) => e)
+        .finally(() => {
+          settledAtOffsetMillis = Date.now() - startedAtMillis;
+        });
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(await settled).toMatchObject({ domain: "dfinity.org" });
+      expect(settledAtOffsetMillis).toBeLessThanOrEqual(24_700);
+    });
+
+    it("returns a cached configuration while the discover_sso call that refreshes it stalls", async () => {
+      vi.mocked(anonymousActor.discover_sso).mockReturnValue(
+        new Promise<undefined>(() => undefined),
+      );
+      vi.mocked(anonymousActor.get_sso_discovery_status).mockResolvedValue({
+        Resolved: DISCOVERY,
+      });
+
+      const result = await discoverSsoConfig("dfinity.org");
+
+      expect(result.domain).toBe("dfinity.org");
     });
 
     it("times out after 30 seconds when a discover_sso response never arrives", async () => {
@@ -572,7 +621,7 @@ describe("ssoDiscovery", () => {
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
-    it("fails at once when the wait after a Failed status would end past the 30-second budget", async () => {
+    it("fails with the retry time, not a timeout, when the status still reads Failed as the 30-second budget passes", async () => {
       vi.useFakeTimers();
       const startedAtMillis = Date.now();
       const retryAfterMillis = startedAtMillis + 29_800;
@@ -599,7 +648,7 @@ describe("ssoDiscovery", () => {
         expect(error.reason).toBe("failed");
         expect(error.retryAfter).toEqual(new Date(retryAfterMillis));
       }
-      expect(settledAtOffsetMillis).toBe(29_500);
+      expect(settledAtOffsetMillis).toBe(30_000);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
     });
 
@@ -672,8 +721,8 @@ describe("ssoDiscovery", () => {
       const settled = discoverSsoConfig("dfinity.org", controller.signal).catch(
         (e: unknown) => e,
       );
-      // One `discover_sso`, Pending, then parked in the 1-second wait.
-      await vi.advanceTimersByTimeAsync(500);
+      // One `discover_sso`, Pending, then parked in the wait before the next read.
+      await vi.advanceTimersByTimeAsync(499);
       expect(anonymousActor.discover_sso).toHaveBeenCalledTimes(1);
       expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
 
@@ -709,7 +758,7 @@ describe("ssoDiscovery", () => {
       const error = await settled;
       expect(error).toBeInstanceOf(Error);
       expect(error).toHaveProperty("message", "SSO discovery aborted");
-      expect(anonymousActor.get_sso_discovery_status).not.toHaveBeenCalled();
+      expect(anonymousActor.get_sso_discovery_status).toHaveBeenCalledTimes(1);
     });
 
     it("ends with the abort error once aborted while a status response is outstanding", async () => {
