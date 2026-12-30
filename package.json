@@ -79,7 +79,6 @@
     "typescript": "5.9.3",
     "typescript-eslint": "^8.70.1",
     "vite": "^7.3.6",
-    "vite-plugin-node-polyfills": "^0.28.0",
     "vitest": "^4.1.8"
   },
   "dependencies": {

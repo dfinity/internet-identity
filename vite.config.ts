@@ -4,7 +4,6 @@ import { readReplicaPort } from "@dfinity/internet-identity-vite-plugins/utils";
 import { sveltekit } from "@sveltejs/kit/vite";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 import { type AliasOptions, type UserConfig, defineConfig } from "vite";
-import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { lingui } from "@lingui/vite-plugin";
 import { sveltePreprocessor } from "./src/lingui-svelte";
 import { basename, extname } from "path";
@@ -26,6 +25,8 @@ export default defineConfig(({ command, mode }): UserConfig => {
 
   return {
     envPrefix: "II_",
+    // `borc` expects Node's `global`.
+    define: { global: "globalThis" },
     resolve: {
       alias: aliasConfig,
     },
@@ -56,10 +57,6 @@ export default defineConfig(({ command, mode }): UserConfig => {
       sveltePreprocessor(),
       sveltekit(),
       lingui(),
-      // Needed to support WebAuthnIdentity in this repository due to borc dependency.
-      nodePolyfills({
-        include: ["buffer"],
-      }),
       [...(process.env.TLS_DEV_SERVER === "1" ? [basicSsl()] : [])],
       {
         ...replicaForwardPlugin({
@@ -117,13 +114,6 @@ export default defineConfig(({ command, mode }): UserConfig => {
         apply: "serve",
       },
     ],
-    optimizeDeps: {
-      esbuildOptions: {
-        define: {
-          global: "globalThis",
-        },
-      },
-    },
     server:
       command !== "serve"
         ? {}

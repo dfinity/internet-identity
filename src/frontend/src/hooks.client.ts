@@ -1,3 +1,4 @@
+import "$lib/polyfills";
 import type { ClientInit } from "@sveltejs/kit";
 import featureFlags from "$lib/state/featureFlags";
 import { authenticationStore } from "$lib/stores/authentication.store";
