@@ -490,7 +490,7 @@ test.describe("Authorize — explicit consent UI", () => {
       },
     );
 
-    test("should select the new address and leave the other rows as they were", async ({
+    test("should select the new address and leave the other details as they were", async ({
       attributeConsentView,
       authorizePage,
       emailRecovery,
@@ -526,8 +526,7 @@ test.describe("Authorize — explicit consent UI", () => {
       await expect(
         consent.row("Name:").getByRole("checkbox"),
       ).not.toBeChecked();
-      await expect(scopedEmailRow).toContainText(email);
-      await expect(scopedEmailRow.getByRole("checkbox")).toBeChecked();
+      await expect(scopedEmailRow).toBeHidden();
       await consent.continue();
     });
   });
