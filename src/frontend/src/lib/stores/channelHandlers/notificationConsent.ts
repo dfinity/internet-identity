@@ -37,7 +37,6 @@ import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 import { retryFor, waitForStore } from "$lib/utils/utils";
 import {
-  type CheckAnswer,
   getLastNotificationsChoice,
   type Question,
   receiveQuestion,
@@ -243,7 +242,6 @@ const askUntilReleased = async ({
       );
     }
     earlierIdentityNumber = identityNumber;
-    const checkAnswer = question.getCheckAnswer(effectiveOrigin);
     const isDeclined = (isDeclinedBefore = false) =>
       getLastNotificationsChoice(authorized, effectiveOrigin)?.isDeclined ??
       isDeclinedBefore;
@@ -291,7 +289,6 @@ const askUntilReleased = async ({
         authorizedIdentity,
         origin: effectiveOrigin,
         resolution,
-        checkAnswer,
       });
       numAnswers += 1;
       if (answer === "lost-turn") {
@@ -377,8 +374,6 @@ interface IdentityQuestion {
   authorizedIdentity: AuthorizedIdentity;
   origin: string;
   resolution: Extract<OptInResolution, { screen: "enable" }>;
-  /** What the user answered on the notification check of the sign-in, if it asked. */
-  checkAnswer: CheckAnswer | undefined;
 }
 
 /** What the user answers, asked on the screen only where they gave no answer before.
@@ -387,8 +382,7 @@ interface IdentityQuestion {
 const getAnswer = async (
   identityQuestion: IdentityQuestion,
 ): Promise<NotificationConsentOutcome | "lost-turn" | undefined> => {
-  const { question, authorizedIdentity, origin, checkAnswer } =
-    identityQuestion;
+  const { question, authorizedIdentity, origin } = identityQuestion;
   const earlierOutcome = await readUnlessSwitched(authorizedIdentity, () =>
     applyEarlierAnswer(identityQuestion),
   );
@@ -405,7 +399,7 @@ const getAnswer = async (
   if (lastChoice?.isMadeOnCheck === true && lastChoice.isDeclined) {
     return "declined";
   }
-  if (checkAnswer !== undefined) {
+  if (question.getCheckAnswer(origin) !== undefined) {
     return undefined;
   }
   // A sign-in that arrived meanwhile can have a screen of its own open.

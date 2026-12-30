@@ -592,6 +592,45 @@ describe("handleNotificationConsentRequest", () => {
     expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
   });
 
+  it("does not ask again what the user allowed on the notification check of a sign-in that arrives while what to ask is read", async () => {
+    let finishResolving: () => void = () => {};
+    vi.mocked(resolveOptIn).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishResolving = () =>
+          resolve({
+            screen: "enable",
+            state: { source: "installed-app" },
+            consented: false,
+            installFirst: false,
+          });
+      }),
+    );
+    const opened = vi.fn();
+    const unsubscribe = notificationConsentStore.subscribe((context) => {
+      if (context !== undefined) {
+        opened();
+      }
+    });
+    const authorized = await waitForStore(authorizedStore);
+    const consent = run();
+    await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledTimes(1));
+
+    const signIn = receiveSignIn();
+    signIn.letNotificationsAsk(authorized, {
+      origin: ORIGIN,
+      isDeclined: false,
+    });
+    finishResolving();
+    await signIn.waitForSettledAnswers(authorized);
+    signIn.markSent();
+
+    const { sent, errors } = await consent;
+    unsubscribe();
+    expect(opened).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
+  });
+
   it("answers a question asked after the sign-in with what the user declined on its notification check", async () => {
     vi.mocked(resolveOptIn).mockResolvedValue({
       screen: "skip",
