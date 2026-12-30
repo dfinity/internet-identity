@@ -612,7 +612,7 @@ describe("handleNotificationConsentRequest", () => {
       }
     });
     const authorized = await waitForStore(authorizedStore);
-    const consent = run();
+    const consent = run({ settle: false });
     await vi.waitFor(() => expect(resolveOptIn).toHaveBeenCalledTimes(1));
 
     const signIn = receiveSignIn();
