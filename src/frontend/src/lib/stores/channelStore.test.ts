@@ -918,6 +918,34 @@ describe("the order of an app's requests", () => {
     },
   );
 
+  it("refuses an empty list of keys in a silent 1-click window that ends in a regular sign-in", async () => {
+    const page = await openPage();
+    page.askSilentOneClick();
+    const questions = page.answerQuestions();
+    page.connect();
+    page.send(
+      requestOf({
+        name: "consentAttributes",
+        ...ORDER_CASES.consentAttributes,
+        params: { keys: [], nonce: NONCE },
+      }),
+    );
+    await page.continueToApp(REGULAR);
+
+    await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+    expect(page.responses).toEqual([
+      expect.objectContaining({
+        error: {
+          code: INTERACTION_REQUIRED_ERROR_CODE,
+          message: "Interaction required",
+        },
+      }),
+    ]);
+    expect(questions).toEqual([]);
+    expect(page.requestOrigin()).toBeUndefined();
+    expect(page.errors).toEqual([]);
+  });
+
   it.each([
     {
       name: "oneClickSsoAttributes",

@@ -153,11 +153,13 @@ const isOneClickKey = (flow: AuthorizationFlow, key: string): boolean => {
   }
 };
 
-/** Whether signing in with `flow` approved sharing every one of `requestedKeys`. */
+/** Whether `flow` is a 1-click sign-in that approved sharing every one of `requestedKeys`. */
 const isApprovedByOneClick = (
   flow: AuthorizationFlow,
   requestedKeys: string[],
-): boolean => requestedKeys.every((key) => isOneClickKey(flow, key));
+): boolean =>
+  flow.type !== "regular" &&
+  requestedKeys.every((key) => isOneClickKey(flow, key));
 
 /** Resolve a single requested key against available attributes.
  *  A scoped request (e.g. `openid:google:email`) matches only the exact
