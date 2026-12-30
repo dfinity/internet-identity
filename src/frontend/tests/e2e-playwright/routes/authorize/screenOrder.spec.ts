@@ -1675,6 +1675,7 @@ test.describe("an app that hints at its user", () => {
     openIdUsers,
     continueAsNewOpenIdUser,
     signInWithOpenIdPopup,
+    attributeConsentView,
     scriptedApp,
     authorizeScreens,
     holdCanisterCalls,
@@ -1685,7 +1686,7 @@ test.describe("an app that hints at its user", () => {
     );
     await scriptedApp.hintFor(continueAsNewOpenIdUser(otherUser));
 
-    const detailsPage = await scriptedApp.open([attributesRequest(["email"])], {
+    const detailsPage = await scriptedApp.open([attributesRequest(["name"])], {
       query: { hint: workHint },
     });
     await expect(detailsPage.getByText("Stay signed in for")).toBeVisible();
@@ -1698,13 +1699,16 @@ test.describe("an app that hints at its user", () => {
           .click(),
       otherUser.id,
     );
-    await expect(skipEmailButton(detailsPage)).toBeEnabled();
+    const consent = attributeConsentView(detailsPage);
+    await expect(consent.row("Name:")).toBeVisible();
     await expect(switchIdentityButton(detailsPage)).toBeHidden();
-    await skipEmailButton(detailsPage).click();
-    expect((await scriptedApp.response("attributes")).result).toBeDefined();
+    await consent.continue();
+    const sharedDetails = await scriptedApp.sharedDetails();
+    expect(sharedDetails).toContain(otherUser.claims.name);
+    expect(sharedDetails).not.toContain(hintedUser.claims.name);
     await authorizeScreens.expectShown(detailsPage, [
       "account picker",
-      "email prompt",
+      "attributes",
       "redirect",
     ]);
     await detailsPage.close();
