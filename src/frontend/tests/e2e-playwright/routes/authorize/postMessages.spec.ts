@@ -110,7 +110,7 @@ test("Should keep showing that the connection closed when the sign-in under way 
   signInWithIdentity,
   holdCanisterCalls,
 }) => {
-  const signing = await holdCanisterCalls("prepare_account_session");
+  const heldSessionCalls = await holdCanisterCalls("prepare_account_session");
   await testApp.open();
   const authPage = await testApp.closeDuringSignIn(async (authPage) => {
     await signInWithIdentity(authPage, identities[0].identityNumber);
@@ -120,7 +120,7 @@ test("Should keep showing that the connection closed when the sign-in under way 
     });
     await expect(continueButton).toBeEnabled({ timeout: 15_000 });
     await continueButton.click();
-    await signing.waitForCall();
+    await heldSessionCalls.waitForCall();
   });
   const connectionClosedHeading = authPage.getByRole("heading", {
     name: "Connection closed",
@@ -132,7 +132,7 @@ test("Should keep showing that the connection closed when the sign-in under way 
       message.text().includes("Post message channel is closed"),
     timeout: 20_000,
   });
-  signing.release();
+  heldSessionCalls.release();
   await failedAnswer;
 
   await expect(connectionClosedHeading).toBeVisible();
