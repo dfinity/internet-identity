@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { accessLevelStore } from "./access-level.store";
 
-vi.mock("$app/environment", () => ({ browser: true }));
+vi.mock("$app/env", () => ({ browser: true }));
 
 const anchorA = BigInt("111");
 const anchorB = BigInt("222");

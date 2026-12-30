@@ -9,7 +9,7 @@ import type { Signature, ActorSubclass } from "@icp-sdk/core/agent";
 import { Principal } from "@icp-sdk/core/principal";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
 
-vi.mock("$app/environment", () => ({ browser: true }));
+vi.mock("$app/env", () => ({ browser: true }));
 
 const nowMs = Date.now();
 const EXPIRATION_NS = BigInt(nowMs + 7 * 24 * 3600 * 1000) * BigInt(1_000_000);

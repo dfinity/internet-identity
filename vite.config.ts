@@ -1,17 +1,106 @@
 import { replicaForwardPlugin } from "@dfinity/internet-identity-vite-plugins";
 import tailwindcss from "@tailwindcss/vite";
 import { readReplicaPort } from "@dfinity/internet-identity-vite-plugins/utils";
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import basicSsl from "@vitejs/plugin-basic-ssl";
-import { type AliasOptions, type UserConfig, defineConfig } from "vite";
+import {
+  type AliasOptions,
+  type Plugin,
+  type UserConfig,
+  defineConfig,
+} from "vite";
 import { lingui } from "@lingui/vite-plugin";
 import { sveltePreprocessor } from "./src/lingui-svelte";
-import { basename, extname } from "path";
+import { basename, extname, resolve } from "path";
+import packagejson from "./package.json" with { type: "json" };
 
 export const aliasConfig: AliasOptions = {
   // Polyfill stream for the browser. e.g. needed in "Recovery Phrase" features.
   stream: "stream-browserify",
+  $lib: resolve(import.meta.dirname, "src/frontend/src/lib"),
 };
+
+export const sveltekitPlugin = () =>
+  sveltekit({
+    preprocess: vitePreprocess(),
+    adapter: adapter({
+      pages: "dist",
+      assets: "dist",
+      fallback: "200.html",
+      precompress: true,
+    }),
+    files: {
+      appTemplate: "src/frontend/src/app.html",
+      routes: "src/frontend/src/routes",
+      assets: "src/frontend/static",
+      serviceWorker: "src/frontend/src/service-worker",
+      hooks: {
+        client: "src/frontend/src/hooks.client",
+        server: "src/frontend/src/hooks.server",
+        universal: "src/frontend/src/hooks",
+      },
+    },
+    // The OpenID provider's `response_mode=form_post` callback is a
+    // cross-origin form POST to /callback, which SvelteKit's CSRF origin
+    // check would reject with a 403 before the server hook that forwards it
+    // to the canister in dev can run. The check only ever applies to the dev
+    // server — adapter-static ships no server in production — and the dev
+    // server holds no cookie-backed state a forged POST could abuse.
+    csrf: { trustedOrigins: ["*"] },
+    // Registered from the opt-in rather than on every load, so a browser that never
+    // turns notifications on never installs a worker.
+    serviceWorker: { register: false },
+    // The canister serves the frontend with a fixed version name, so polling
+    // for a new one would only add requests.
+    version: { name: packagejson.version, pollInterval: 0 },
+  });
+
+// SvelteKit's entry only starts loading the rest, and has to stay apart from it.
+const SVELTEKIT_ENTRY = "/@sveltejs/kit/src/runtime/client/entry.js";
+
+/** Every translation is its own chunk, everything else is one. */
+const chunkName = (id: string): string | null => {
+  if (id.endsWith(SVELTEKIT_ENTRY)) {
+    return null;
+  }
+  return extname(id) === ".po" ? basename(id) : "index";
+};
+
+/**
+ * Puts the code of every page in the main chunk. SvelteKit imports a page when
+ * it's opened, so a tab that stays open during a release would ask for a file
+ * that is gone by then.
+ */
+const bundlePagesPlugin = (): Plugin => ({
+  name: "bundle-pages",
+  apply: "build",
+  transform: {
+    filter: { id: /\/client-optimized\/app\.js$/ },
+    handler: (code) => {
+      const imports: string[] = [];
+      const transformed = code.replace(
+        /\(\) => import\('(\.\/nodes\/(\d+))'\)/g,
+        (_, path: string, index: string) => {
+          imports.push(`import * as page_${index} from '${path}';`);
+          return `() => Promise.resolve(page_${index})`;
+        },
+      );
+      return { code: [...imports, transformed].join("\n"), map: null };
+    },
+  },
+  generateBundle(_, bundle) {
+    const isImportingPages = Object.values(bundle).some(
+      (file) =>
+        file.type === "chunk" &&
+        file.dynamicImports.some((name) => name.includes("/nodes/")),
+    );
+    if (this.environment.name === "client" && isImportingPages) {
+      this.error("SvelteKit still imports pages when they're opened");
+    }
+  },
+});
 
 export default defineConfig(({ command, mode }): UserConfig => {
   // Expand process.env variables with default values to ensure build reproducibility
@@ -32,30 +121,32 @@ export default defineConfig(({ command, mode }): UserConfig => {
     },
     build: {
       assetsInlineLimit: 0,
+      // The browsers Vite 7 built for; Vite 8 no longer includes the oldest.
+      target: ["chrome107", "edge107", "firefox104", "safari16"],
       emptyOutDir: true,
-      rollupOptions: {
-        output: {
-          manualChunks: (id) => {
-            // Split translations into individual chunks
-            if (extname(id) === ".po") {
-              return basename(id);
-            }
-            // Keep everything else as is for now (single chunk)
-            return "index";
-          },
-        },
+      rolldownOptions: {
         // Bundle only english words in bip39.
         external: /.*\/wordlists\/(?!english).*\.json/,
       },
-      commonjsOptions: {
-        // Source: https://github.com/rollup/plugins/issues/1425#issuecomment-1465626736
-        strictRequires: true,
+    },
+    environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: {
+              codeSplitting: {
+                groups: [{ name: chunkName }],
+              },
+            },
+          },
+        },
       },
     },
     plugins: [
       tailwindcss(),
       sveltePreprocessor(),
-      sveltekit(),
+      sveltekitPlugin(),
+      bundlePagesPlugin(),
       lingui(),
       [...(process.env.TLS_DEV_SERVER === "1" ? [basicSsl()] : [])],
       {

@@ -419,7 +419,7 @@
   // smart-action strip).
   afterNavigate(() => {
     if (!("add" in page.state)) return;
-    replaceState("", {});
+    void replaceState("", {});
     isAddingAccessMethod = true;
   });
 </script>

@@ -352,7 +352,7 @@
     if (!("verify" in page.state)) {
       return;
     }
-    replaceState("", {});
+    void replaceState("", {});
     showRecoveryPhraseSetup = "verify";
   });
 
@@ -361,7 +361,7 @@
     if (!("activate" in page.state)) {
       return;
     }
-    replaceState("", {});
+    void replaceState("", {});
     showRecoveryPhraseSetup = "activate";
   });
 
@@ -370,7 +370,7 @@
     if (!("reset" in page.state)) {
       return;
     }
-    replaceState("", {});
+    void replaceState("", {});
     if (recoveryPhraseData !== undefined) {
       showRecoveryPhraseSetup = "reset";
     }
@@ -383,7 +383,7 @@
     if (!("email" in page.state)) {
       return;
     }
-    replaceState("", {});
+    void replaceState("", {});
     if ($EMAIL_RECOVERY_SETUP) {
       showEmailRecoverySetup = true;
     }

@@ -1,4 +1,4 @@
-import { browser } from "$app/environment";
+import { browser } from "$app/env";
 import { writable, type Unsubscriber, type Writable } from "svelte/store";
 import { type StoreLocalStorageKey } from "$lib/constants/store.constants";
 import { Principal } from "@icp-sdk/core/principal";

@@ -1163,13 +1163,6 @@ a:hover,
   gap: var(--rs-list-bullet-space);
 }
 
-.c-landingPage__left__footer > a:hover,
-.c-landingPage__left__footer > a:active,
-.c-landingPage__left__footer > a:focus,
-.c-landingPage__left__footer > a:visited {
-  color: var(var(--nvc-text-purple-secondary));
-}
-
 @media (max-width: 1024px) {
   .c-landingPage {
     display: flex;
@@ -1836,7 +1829,6 @@ by all browsers (FF is missing) */
 
 .c-button__icon:not([disabled]):focus,
 .c-button__icon:not([disabled]):hover {
-  fill: var(var(--nvc-text-purple-secondary));
   stroke-width: 0.5px;
   stroke: var(--nvc-text-light);
 }

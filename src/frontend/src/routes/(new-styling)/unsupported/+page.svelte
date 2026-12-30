@@ -1,8 +1,13 @@
 <script lang="ts">
   import XBrowser from "./components/views/XBrowser.svelte";
   import Generic from "./components/views/Generic.svelte";
-  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
-  import type { AfterNavigate, BeforeNavigate } from "@sveltejs/kit";
+  import {
+    afterNavigate,
+    beforeNavigate,
+    goto,
+    type AfterNavigate,
+    type BeforeNavigate,
+  } from "$app/navigation";
 
   const PAGE_RELOADED_KEY = "ii-unsupported-page-reloaded";
 

@@ -14,6 +14,10 @@
     "noFallthroughCasesInSwitch": true,
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
+    "paths": {
+      "$lib": ["./src/frontend/src/lib"],
+      "$lib/*": ["./src/frontend/src/lib/*"]
+    },
     "isolatedModules": true,
     "verbatimModuleSyntax": false,
     "types": ["node", "vite/client", "vitest/globals"]

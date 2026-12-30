@@ -18,7 +18,7 @@ import { Principal } from "@icp-sdk/core/principal";
 import type { ActorSubclass } from "@icp-sdk/core/agent";
 import type { _SERVICE } from "$lib/generated/internet_identity_types";
 
-vi.mock("$app/environment", () => ({ browser: true }));
+vi.mock("$app/env", () => ({ browser: true }));
 
 vi.mock("$lib/globals", () => ({
   canisterId: Principal.anonymous(),
