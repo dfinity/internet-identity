@@ -937,6 +937,55 @@ test.describe("notifications on a Home Screen app", () => {
     await relay.close();
   });
 
+  test("offer the install from settings once the push service reports the app deleted", async ({
+    browser,
+    context,
+    testApp,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const { relay, app } = await installOnThePhone({
+      browser,
+      context,
+      testApp,
+      identityNumber: identities[0].identityNumber,
+      signInWithIdentity,
+    });
+
+    const settings = await context.newPage();
+    await settings.goto(`${II_URL}/manage/settings`);
+    await signInWithIdentity(settings, identities[0].identityNumber);
+    const notifications = settings.getByRole("switch", {
+      name: "Allow notifications",
+    });
+    await expect(notifications).toBeChecked({ timeout: 30_000 });
+    await notifications.click();
+    await expect(notifications).toBeEnabled({ timeout: 30_000 });
+    await expect(notifications).not.toBeChecked();
+
+    // The canister removes the app when the push service refuses the probe, so there is
+    // nothing left to switch off once the page stops waiting for the app.
+    await app.delete();
+    const wakeUpsBeforeProbe = relay.received();
+    relay.reportGone(true);
+
+    const installPagePromise = context.waitForEvent("page");
+    await notifications.click();
+    const installPage = await installPagePromise;
+    await expect(
+      installPage.getByRole("heading", { name: "Set up ICP Alerts" }),
+    ).toBeVisible({ timeout: 60_000 });
+    expect(
+      relay.received(),
+      "no wake-up was posted, so nothing was ever refused",
+    ).toBeGreaterThan(wakeUpsBeforeProbe);
+
+    await expect(notifications).toBeEnabled({ timeout: 30_000 });
+    await expect(notifications).not.toBeChecked();
+
+    await relay.close();
+  });
+
   /**
    * Signing in to an app that asks for notifications, on a phone whose Home Screen app
    * has been deleted and whose switch is off.
