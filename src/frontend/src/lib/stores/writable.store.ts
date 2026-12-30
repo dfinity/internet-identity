@@ -169,6 +169,7 @@ export const writableStored = <T>({
   defaultValue,
   version: defaultVersion,
   schema,
+  syncTabs = false,
 }: {
   key: StoreLocalStorageKey;
   defaultValue: T;
@@ -176,6 +177,9 @@ export const writableStored = <T>({
   /** What the stored data must look like; data that does not is replaced by
    *  `defaultValue`. */
   schema?: z.ZodType<T>;
+  /** Whether a change another tab stores under `key` also updates this tab's
+   *  store. Without it, a tab keeps the state it read when it loaded. */
+  syncTabs?: boolean;
 }): WritableStored<T> => {
   const getInitialValue = (): VersionedData<T> => {
     if (!browser) {
@@ -198,7 +202,7 @@ export const writableStored = <T>({
   const initialValue = getInitialValue();
   const store = writable<T>(initialValue.data);
 
-  const unsubscribeStorage = store.subscribe((store: T) => {
+  const unsubscribeWrites = store.subscribe((store: T) => {
     if (!browser) {
       return;
     }
@@ -206,9 +210,35 @@ export const writableStored = <T>({
     writeData({ key, data: store, version: initialValue.version });
   });
 
+  // Browsers only fire `storage` in the tabs that did not make the change.
+  const handleStorage = (event: StorageEvent) => {
+    // The key is null when the other tab cleared the whole storage.
+    if (event.key !== key && event.key !== null) {
+      return;
+    }
+    // Setting the store writes it back, so a tab running another release must
+    // not have its differently versioned data replaced by the default value.
+    const { data, version } = readData<T>(key);
+    if (data !== undefined && version !== defaultVersion) {
+      return;
+    }
+
+    store.set(getInitialValue().data ?? defaultValue);
+  };
+
+  const isListening = browser && syncTabs;
+  if (isListening) {
+    window.addEventListener("storage", handleStorage);
+  }
+
   return {
     ...store,
-    unsubscribeStorage,
+    unsubscribeStorage: () => {
+      unsubscribeWrites();
+      if (isListening) {
+        window.removeEventListener("storage", handleStorage);
+      }
+    },
     resetForTesting: () => {
       store.set(defaultValue);
     },

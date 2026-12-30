@@ -68,6 +68,11 @@ const enableCliAccessInSettings = async (
   }
   await page.getByRole("link", { name: "Settings" }).click();
   await page.waitForURL(II_URL + "/manage/settings");
+  await turnOnCliAccess(page);
+};
+
+/** Turns on the "CLI access" switch. Assumes the page is on the settings page. */
+const turnOnCliAccess = async (page: Page): Promise<void> => {
   await page.getByRole("switch", { name: "CLI access" }).check();
   await page
     .getByLabel("I'm using the official ICP CLI and I trust this device.")
@@ -274,6 +279,49 @@ test("Returning user without CLI access lands on the gated screen immediately", 
     page.getByRole("heading", { name: "CLI access not enabled" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Allow access" })).toBeHidden();
+});
+
+test("Enabling CLI access in the settings tab continues the waiting CLI sign-in", async ({
+  page,
+  cli,
+  identities,
+  signInWithIdentity,
+}) => {
+  const identityNumber = identities[0].identityNumber;
+  await page.goto(II_URL);
+  await signInWithIdentity(page, identityNumber);
+  await page.waitForURL(II_URL + "/manage");
+
+  // The CLI opens its sign-in while access is still disabled.
+  await page.goto(
+    await cli.resolveAuthorizeUrl(page, { domain: "nice-name.com" }),
+  );
+  const gatedHeading = page.getByRole("heading", {
+    name: "CLI access not enabled",
+  });
+  await expect(gatedHeading).toBeVisible();
+
+  // Follow the screen's own link, which opens the settings in a new tab.
+  const settingsPagePromise = page.context().waitForEvent("page");
+  await page.getByRole("link", { name: "Manage your identity" }).click();
+  const settingsPage = await settingsPagePromise;
+  await signInWithIdentity(settingsPage, identityNumber);
+  await settingsPage.waitForURL(II_URL + "/manage/settings");
+  await expect(gatedHeading).toBeVisible();
+  await turnOnCliAccess(settingsPage);
+
+  // The first tab moves on without a reload, and still asks before it signs in.
+  await expect(gatedHeading).toBeHidden();
+  expect(cli.receivedDelegations).toHaveLength(0);
+  await page.getByRole("button", { name: "Allow access" }).click();
+
+  expect(await cli.receivedDelegation).toMatchObject({
+    delegations: expect.any(Array),
+    publicKey: expect.any(String),
+  });
+  await expect(
+    page.getByRole("heading", { name: "You're signed in" }),
+  ).toBeVisible();
 });
 
 test("Requested TTL within bounds is honoured", async ({ page, cli }) => {
