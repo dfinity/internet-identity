@@ -814,6 +814,21 @@ describe("a question that comes in a page load after the sign-in", () => {
     expect(get(app.appAccountStore)).toBeUndefined();
   });
 
+  it("selects in a pop-up the account it signed in with itself", async () => {
+    app.rememberAnswer({
+      channel: POPUP,
+      effectiveOrigin: ORIGIN,
+      account: ACCOUNT,
+      isSignIn: true,
+    });
+    app = await loadPage();
+
+    await app.selectAppAccount(ORIGIN, POPUP);
+
+    expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+    expect(get(app.appAccountStore)).toEqual(ACCOUNT);
+  });
+
   it("ignores in a pop-up the sign-in of the tab that opened it", async () => {
     await signInThenLoadPage(undefined, undefined);
 
