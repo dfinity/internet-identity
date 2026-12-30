@@ -2,7 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   Base64ToBytesCodec,
   Base64ToPublicKeyCodec,
-  INTERACTION_REQUIRED_ERROR_CODE,
+  createInteractionRequiredResponse,
   INVALID_PARAMS_ERROR_CODE,
   OriginSchema,
   Nat64StringCodec,
@@ -205,15 +205,9 @@ export const handleSessionDelegationRequest =
 
     const isSilent = get(authorizationPromptStore).prompt === "none";
     const deny = async (reason: SilentDenial) => {
-      await channel.send({
-        jsonrpc: "2.0",
-        id: requestId,
-        error: {
-          code: INTERACTION_REQUIRED_ERROR_CODE,
-          message: "Interaction required",
-          data: { reason },
-        },
-      });
+      await channel.send(
+        createInteractionRequiredResponse(requestId, { reason }),
+      );
     };
 
     const parsed = SessionParamsCodec.safeParse(request.params);

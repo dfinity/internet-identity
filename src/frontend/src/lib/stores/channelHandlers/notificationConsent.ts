@@ -1,6 +1,6 @@
 import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
-  INTERACTION_REQUIRED_ERROR_CODE,
+  createInteractionRequiredResponse,
   INVALID_PARAMS_ERROR_CODE,
   METHOD_NOT_FOUND_ERROR_CODE,
   OriginSchema,
@@ -127,14 +127,7 @@ export const handleNotificationConsentRequest =
     // Consent is the user's answer, not a cached artifact, so a request that may not
     // paint is refused before anything else happens.
     if (isSilent) {
-      await channel.send({
-        jsonrpc: "2.0",
-        id: requestId,
-        error: {
-          code: INTERACTION_REQUIRED_ERROR_CODE,
-          message: "Interaction required",
-        },
-      });
+      await channel.send(createInteractionRequiredResponse(requestId));
       return;
     }
 

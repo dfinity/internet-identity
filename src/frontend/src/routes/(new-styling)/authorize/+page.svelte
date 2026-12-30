@@ -312,7 +312,7 @@
    * flows don't have it until the dapp's authorize request arrives; times out so
    * a non-conforming dapp can't hang the flow.
    */
-  const waitForEffectiveOrigin = (
+  const waitForSignInOrigin = (
     timeoutMs = 15_000,
   ): Promise<string | undefined> =>
     new Promise((resolve) => {
@@ -434,7 +434,7 @@
     // `sso:<domain>` attributes.
     let sso: { origin: string } | undefined;
     if (ssoDomain !== null) {
-      const dappOrigin = await waitForEffectiveOrigin();
+      const dappOrigin = await waitForSignInOrigin();
       if (dappOrigin !== undefined) {
         sso = { origin: dappOrigin };
       }
@@ -505,7 +505,7 @@
           // Unknown in a silent window that only asks for details, which shows no screen.
           $authorizationStore?.effectiveOrigin !== undefined
         ) {
-          const dappOrigin = await waitForEffectiveOrigin();
+          const dappOrigin = await waitForSignInOrigin();
           const appOrigin =
             dappOrigin !== undefined
               ? remapToLegacyDomain(dappOrigin)

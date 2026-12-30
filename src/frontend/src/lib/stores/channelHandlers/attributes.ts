@@ -2,7 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   AttributesParamsSchema,
   Icrc3AttributesParamsSchema,
-  INTERACTION_REQUIRED_ERROR_CODE,
+  createInteractionRequiredResponse,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
@@ -829,20 +829,6 @@ const waitForOneClickIdentity = async (
   return outcome === "switched" ? "switched" : authorizedIdentity;
 };
 
-/** Tells the app that a silent request needs the user. */
-const refuseSilently = (
-  channel: Channel,
-  requestId: string | number,
-): Promise<void> =>
-  channel.send({
-    jsonrpc: "2.0",
-    id: requestId,
-    error: {
-      code: INTERACTION_REQUIRED_ERROR_CODE,
-      message: "Interaction required",
-    },
-  });
-
 /** Sends the app the certified details of `account`, or tells it that the user is needed where
  *  a silent window answered it for another account. */
 const sendDetails = async ({
@@ -867,7 +853,7 @@ const sendDetails = async ({
     isSignIn: false,
   });
   if (!isClaimed) {
-    await refuseSilently(channel, requestId);
+    await channel.send(createInteractionRequiredResponse(requestId));
     return;
   }
   await channel.send({ jsonrpc: "2.0", id: requestId, result });
@@ -1126,7 +1112,7 @@ export const handleIcrc3ConsentAttributes =
           derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
         });
         if (!isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)) {
-          await refuseSilently(channel, requestId);
+          await channel.send(createInteractionRequiredResponse(requestId));
           return;
         }
       }
