@@ -277,6 +277,19 @@ describe("writableStored", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }));
 
       expect(get(store)).toEqual({});
+      expect(localStorage.getItem(KEY)).toBeNull();
+      store.unsubscribeStorage();
+    });
+
+    it("still stores its own changes after taking over another tab's", () => {
+      const store = createStore(true);
+      storeInOtherTab(KEY, { data: { "10001": true }, version: 1 });
+
+      store.update((state) => ({ ...state, "10002": true }));
+
+      expect(localStorage.getItem(KEY)).toEqual(
+        JSON.stringify({ data: { "10001": true, "10002": true }, version: 1 }),
+      );
       store.unsubscribeStorage();
     });
 

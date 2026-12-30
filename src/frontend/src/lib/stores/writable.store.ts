@@ -202,8 +202,11 @@ export const writableStored = <T>({
   const initialValue = getInitialValue();
   const store = writable<T>(initialValue.data);
 
+  let isApplyingOtherTab = false;
   const unsubscribeWrites = store.subscribe((store: T) => {
-    if (!browser) {
+    // What another tab stored is only taken over, never written back: that
+    // would bring back a key the other tab removed.
+    if (!browser || isApplyingOtherTab) {
       return;
     }
 
@@ -216,14 +219,16 @@ export const writableStored = <T>({
     if (event.key !== key && event.key !== null) {
       return;
     }
-    // Setting the store writes it back, so a tab running another release must
-    // not have its differently versioned data replaced by the default value.
+    // A tab running another release can store data of another version, which
+    // this tab can't read: keep the current state.
     const { data, version } = readData<T>(key);
     if (data !== undefined && version !== defaultVersion) {
       return;
     }
 
+    isApplyingOtherTab = true;
     store.set(getInitialValue().data ?? defaultValue);
+    isApplyingOtherTab = false;
   };
 
   const isListening = browser && syncTabs;
