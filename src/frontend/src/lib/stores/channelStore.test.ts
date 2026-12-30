@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
 import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
@@ -352,6 +352,13 @@ const expectOneResultEach = async (
 
 const questionsOf = (cases: NamedCase[]) =>
   cases.flatMap(({ question }) => question ?? []).sort();
+
+/** The heartbeat of every opened page keeps a timer of up to 10 seconds running, which
+ *  fails once the test environment has removed `window`. */
+const timeoutCalls = vi.spyOn(globalThis, "setTimeout");
+afterAll(() => {
+  timeoutCalls.mock.results.forEach(({ value }) => clearTimeout(value));
+});
 
 describe("the order of an app's requests", () => {
   beforeEach(() => {
