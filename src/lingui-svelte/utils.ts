@@ -17,7 +17,7 @@ const UNIT_SEPARATOR = "\u001F";
 export const generateMessageId = (message: string, context = "") =>
   createHash("sha256")
     .update(message + UNIT_SEPARATOR + context)
-    .digest("base64")
+    .digest("base64url")
     .slice(0, 6);
 
 export interface Range {

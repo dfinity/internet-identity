@@ -91,8 +91,8 @@ describe("sveltePreprocessor", () => {
       {
         case: "with num value",
         source: '{$plural(1, { one: "One book", other: "# Books" })}',
-        build: '{$plural({ id: "MJ+EYH", values: { num: 1 } })}',
-        dev: '{$plural({ id: "MJ+EYH", message: "{num, plural, one {One book} other {# Books}}", values: { num: 1 } })}',
+        build: '{$plural({ id: "MJ-EYH", values: { num: 1 } })}',
+        dev: '{$plural({ id: "MJ-EYH", message: "{num, plural, one {One book} other {# Books}}", values: { num: 1 } })}',
       },
       {
         case: "with num variable",
@@ -146,8 +146,8 @@ describe("sveltePreprocessor", () => {
 
     it("should omit optional context", () => {
       const source = '<Trans context="Greeting the world">Hello world</Trans>';
-      const build = '<Trans id={"Yp3/Os"}></Trans>';
-      const dev = '<Trans id={"Yp3/Os"} message={"Hello world"}></Trans>';
+      const build = '<Trans id={"Yp3_Os"}></Trans>';
+      const dev = '<Trans id={"Yp3_Os"} message={"Hello world"}></Trans>';
       expect(svelteTransform(true, source).code).toEqual(build);
       expect(svelteTransform(false, source).code).toEqual(dev);
     });
@@ -182,13 +182,13 @@ describe("sveltePreprocessor", () => {
         case: "with tag",
         source: '<Trans>Click <a href="/upgrade">here</a> to upgrade</Trans>',
         build:
-          '<Trans id={"RUiQ7+"}>' +
+          '<Trans id={"RUiQ7-"}>' +
           "{#snippet renderNode(__children, __index)}" +
           '{#if __index === 0}<a href="/upgrade">{@render __children()}</a>{/if}' +
           "{/snippet}" +
           "</Trans>",
         dev:
-          '<Trans id={"RUiQ7+"} message={"Click <0>here</0> to upgrade"}>' +
+          '<Trans id={"RUiQ7-"} message={"Click <0>here</0> to upgrade"}>' +
           "{#snippet renderNode(__children, __index)}" +
           '{#if __index === 0}<a href="/upgrade">{@render __children()}</a>{/if}' +
           "{/snippet}" +
@@ -234,7 +234,7 @@ describe("sveltePreprocessor", () => {
         source:
           '<Trans>Hi {name}, please <a href="/profile"><strong>update</strong> your profile</a> or <em>contact {"support"}</em> for help.<br/>Thank you!</Trans>',
         build:
-          '<Trans id={"+xfjDc"} values={{ 0: "support", name }}>' +
+          '<Trans id={"-xfjDc"} values={{ 0: "support", name }}>' +
           "{#snippet renderNode(__children, __index)}" +
           "{#if __index === 0}<strong>{@render __children()}</strong>{/if}" +
           '{#if __index === 1}<a href="/profile">{@render __children()}</a>{/if}' +
@@ -243,7 +243,7 @@ describe("sveltePreprocessor", () => {
           "{/snippet}" +
           "</Trans>",
         dev:
-          '<Trans id={"+xfjDc"} message={"Hi {name}, please <1><0>update</0> your profile</1> or <2>contact {0}</2> for help.<3/>Thank you!"} values={{ 0: "support", name }}>' +
+          '<Trans id={"-xfjDc"} message={"Hi {name}, please <1><0>update</0> your profile</1> or <2>contact {0}</2> for help.<3/>Thank you!"} values={{ 0: "support", name }}>' +
           "{#snippet renderNode(__children, __index)}" +
           "{#if __index === 0}<strong>{@render __children()}</strong>{/if}" +
           '{#if __index === 1}<a href="/profile">{@render __children()}</a>{/if}' +
@@ -257,13 +257,13 @@ describe("sveltePreprocessor", () => {
         source:
           '<Trans><!-- Comment -->Click <a href="/upgrade"><!-- Comment -->here<!-- Comment --></a> to upgrade</Trans>',
         build:
-          '<Trans id={"RUiQ7+"}>' +
+          '<Trans id={"RUiQ7-"}>' +
           "{#snippet renderNode(__children, __index)}" +
           '{#if __index === 0}<a href="/upgrade">{@render __children()}</a>{/if}' +
           "{/snippet}" +
           "</Trans>",
         dev:
-          '<Trans id={"RUiQ7+"} message={"Click <0>here</0> to upgrade"}>' +
+          '<Trans id={"RUiQ7-"} message={"Click <0>here</0> to upgrade"}>' +
           "{#snippet renderNode(__children, __index)}" +
           '{#if __index === 0}<a href="/upgrade">{@render __children()}</a>{/if}' +
           "{/snippet}" +
