@@ -1419,6 +1419,32 @@ describe("handleNotificationConsentRequest", () => {
       expect(sent[0].result).toEqual({ granted: false });
     });
 
+    it("answers that the user declined on the notification check of a sign-in that arrives while what they allowed is turned on", async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
+      let finishTurningOn: () => void = () => {};
+      vi.mocked(turnOnNotifications).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishTurningOn = () => resolve({ status: "enabled" });
+        }),
+      );
+      const authorized = await waitForStore(authorizedStore);
+      const consent = run({ settle: false });
+      await vi.waitFor(() => expect(turnOnNotifications).toHaveBeenCalled());
+
+      const signIn = receiveSignIn();
+      signIn.letNotificationsAsk(authorized, {
+        origin: ORIGIN,
+        isDeclined: true,
+      });
+      finishTurningOn();
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
+
+      const { sent, errors } = await consent;
+      expect(errors).toEqual([]);
+      expect(sent.map(({ result }) => result)).toEqual([{ granted: false }]);
+    });
+
     it("does not keep what an identity allowed where the user switched to another before the app asked", async () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       signInAs(BigInt(20_000), {});
@@ -1466,9 +1492,8 @@ describe("handleNotificationConsentRequest", () => {
         await waitForStore(notificationConsentStore),
         "enabled",
       );
-      await signIn.waitForAnswers(authorized);
-      signIn.commit();
-      signIn.close(true);
+      await signIn.waitForSettledAnswers(authorized);
+      signIn.markSent();
       const { sent } = await consent;
       expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
     });

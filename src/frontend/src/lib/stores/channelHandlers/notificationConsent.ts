@@ -387,7 +387,8 @@ interface IdentityQuestion {
 const getAnswer = async (
   identityQuestion: IdentityQuestion,
 ): Promise<NotificationConsentOutcome | "lost-turn" | undefined> => {
-  const { authorizedIdentity, origin, checkAnswer } = identityQuestion;
+  const { question, authorizedIdentity, origin, checkAnswer } =
+    identityQuestion;
   const earlierOutcome = await readUnlessSwitched(authorizedIdentity, () =>
     applyEarlierAnswer(identityQuestion),
   );
@@ -425,8 +426,10 @@ const applyEarlierAnswer = async ({
   origin,
   resolution,
 }: IdentityQuestion): Promise<"enabled" | "declined" | undefined> => {
-  const { identityNumber, actor } = authorizedIdentity.authenticated;
+  const { authenticated, authorized } = authorizedIdentity;
+  const { identityNumber, actor } = authenticated;
   if (notificationDeclinesStore.takeAllowed(identityNumber, origin)) {
+    const earlierChoice = getLastNotificationsChoice(authorized, origin);
     const isTurnedOn = await turnOnWithoutScreen({
       identityNumber,
       origin,
@@ -436,8 +439,13 @@ const applyEarlierAnswer = async ({
     if (!isTurnedOn || isSuperseded(authorizedIdentity)) {
       return undefined;
     }
+    // The check of a sign-in that arrived meanwhile can have asked the user again.
+    const lastChoice = getLastNotificationsChoice(authorized, origin);
+    if (lastChoice !== earlierChoice && lastChoice?.isDeclined === true) {
+      return "declined";
+    }
     setLastNotificationsChoice(origin, {
-      authorized: authorizedIdentity.authorized,
+      authorized,
       isDeclined: false,
       isMadeOnCheck: false,
     });
