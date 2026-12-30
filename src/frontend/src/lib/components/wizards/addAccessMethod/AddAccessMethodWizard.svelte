@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Dialog from "$lib/components/ui/Dialog.svelte";
   import SystemOverlayBackdrop from "$lib/components/utils/SystemOverlayBackdrop.svelte";
   import { AddAccessMethodFlow } from "$lib/flows/addAccessMethodFlow.svelte.js";
   import type {
@@ -97,12 +96,11 @@
      only flips this flag back, returning the user to the "Add access method"
      chooser rather than tearing down the whole (parent) dialog. -->
 {#if isContinueOnAnotherDeviceVisible}
-  <Dialog onClose={() => (isContinueOnAnotherDeviceVisible = false)}>
-    <ConfirmAccessMethodWizard
-      onConfirm={handleOtherDeviceRegistered}
-      {onError}
-    />
-  </Dialog>
+  <ConfirmAccessMethodWizard
+    onConfirm={handleOtherDeviceRegistered}
+    {onError}
+    onClose={() => (isContinueOnAnotherDeviceVisible = false)}
+  />
 {/if}
 
 {#if addAccessMethodFlow.isSystemOverlayVisible}

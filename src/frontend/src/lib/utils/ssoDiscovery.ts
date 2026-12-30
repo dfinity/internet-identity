@@ -2,13 +2,35 @@
  * SSO discovery for organization-based sign-in.
  *
  * The canister resolves an organization domain to its OIDC configuration and
- * caches the result; this module validates the domain, starts that resolution
- * with `discover_sso`, reads it with `get_sso_discovery_status`, and shapes it
- * for the auth UI.
+ * caches the result; this module validates the domain, starts or refreshes
+ * that resolution with `discover_sso`, reads it with
+ * `get_sso_discovery_status`, and shapes the result for the auth UI.
  */
-import { anonymousActor } from "$lib/globals";
+import { anonymousActor, anonymousAgent, canisterId } from "$lib/globals";
 import type { SsoDiscovery } from "$lib/generated/internet_identity_types";
-import { MAX_POLL_ATTEMPTS, pollDelay } from "$lib/utils/openidPoll";
+import { POLL_INTERVAL_MS } from "$lib/utils/openidPoll";
+import { nanosToMillis } from "$lib/utils/time";
+
+/** How long one lookup waits for the configuration before it times out. */
+const LOOKUP_BUDGET_MILLIS = 30_000;
+
+/**
+ * How many times one lookup calls `discover_sso`. The canister starts no fetch
+ * when its outcall capacity is exhausted or a failed fetch is still in backoff,
+ * and a call while a fetch is running starts no second one, so a few calls
+ * spread over the lookup are enough. With gaps of 1, 2, …, 6 seconds between
+ * them, the seventh call comes 21 seconds into the lookup.
+ */
+const MAX_DISCOVER_SSO_CALLS = 7;
+
+/**
+ * How much the gap between two `discover_sso` calls grows with each call made:
+ * 1 second after the first call, then 2, 3, … seconds.
+ */
+const DISCOVER_SSO_GAP_STEP_MILLIS = 1_000;
+
+/** How long a time sync holds up the next status read before the lookup goes on without it. */
+const TIME_SYNC_WAIT_MILLIS = 5_000;
 
 /** Resolved SSO configuration for a domain. */
 export interface SsoDiscoveryResult {
@@ -48,8 +70,9 @@ export interface SsoDiscoveryResult {
 export class DomainNotConfiguredError extends Error {
   readonly reason: "timeout" | "origin-denied" | "failed";
   /**
-   * For `failed`: when the canister fetches the domain again, so a retry before
-   * then fails the same way. Absent when no retry can help.
+   * For `failed`: when the canister fetches the domain again, on the browser's
+   * clock, so a retry before then fails the same way. Absent when no retry can
+   * help.
    */
   readonly retryAfter?: Date;
   /**
@@ -152,17 +175,69 @@ const toResult = (discovery: SsoDiscovery): SsoDiscoveryResult => {
   };
 };
 
-// Wrap the abort check in a function so each call returns a fresh `boolean`.
-// Reading `signal?.aborted` inline narrows it to `false` for the rest of the
-// iteration, and TypeScript doesn't re-widen across the `await`s — so a second
-// inline check on the same `signal` is flagged as always-false (TS2367).
-const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
+const throwIfAborted = (signal?: AbortSignal): void => {
+  if (signal?.aborted === true) {
+    throw new Error("SSO discovery aborted");
+  }
+};
 
 /**
- * Resolve a domain's SSO configuration. Validates the domain, calls
- * `discover_sso` (update) once, then polls `get_sso_discovery_status` (query)
- * until it resolves or fails. An optional `signal` cancels the poll (the input
- * debounce drops a stale lookup when the user keeps typing).
+ * Resolve at `wakeAtMillis` (a `Date.now()` value), at once when that time has
+ * passed, early when `signal` aborts, so an aborted lookup makes no further
+ * canister call, and early when `call` settles, whether it resolves or
+ * rejects. A rejection of `call` is always handled, also after this resolved.
+ */
+const waitUntil = (
+  wakeAtMillis: number,
+  signal?: AbortSignal,
+  call?: Promise<unknown>,
+): Promise<void> =>
+  new Promise((resolve) => {
+    const delayMillis = wakeAtMillis - Date.now();
+    if (delayMillis <= 0 || signal?.aborted === true) {
+      call?.catch(() => undefined);
+      resolve();
+      return;
+    }
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, delayMillis);
+    signal?.addEventListener("abort", finish, { once: true });
+    call?.then(finish, finish);
+  });
+
+/**
+ * Resolve a domain's SSO configuration. Validates the domain, then until
+ * `LOOKUP_BUDGET_MILLIS` have passed:
+ *
+ * - Reads the status with `get_sso_discovery_status` (query) every
+ *   `POLL_INTERVAL_MS`, however long a `discover_sso` call takes. `Resolved`
+ *   ends the lookup with the configuration.
+ * - Calls `discover_sso` (update), which starts the fetch when none is running
+ *   and refreshes a stale cached result and the domain's keys. It is called at
+ *   the start, and again while the status reads `Pending` or `Failed`: at least
+ *   1, 2, …, 6 seconds after the call before it, once that call has settled and
+ *   the `retry_after` of `Failed` has passed, `MAX_DISCOVER_SSO_CALLS` times at
+ *   most.
+ *
+ * `retry_after` is a time on the IC's clock. It is moved onto the browser's
+ * clock with the anonymous agent's time difference to the IC, which is
+ * synced with the backend canister first when the agent has not synced yet,
+ * so a browser clock that runs ahead or behind doesn't change the wait. One
+ * lookup starts at most one sync and waits for it once; a sync that completes
+ * later still applies from the next status read on.
+ *
+ * The lookup fails with `failed` as soon as the status reads `Failed` and no
+ * `discover_sso` call can help: `Failed` carries no `retry_after`, it lies past
+ * the budget, or the calls are used up. Once the budget has passed it fails with
+ * `failed` when the last status read was `Failed`, and with `timeout`
+ * otherwise. An optional `signal` ends the lookup at any point, without a
+ * further canister call (the input debounce drops a stale lookup when the user
+ * keeps typing). With `origin`, the result carries the client that origin signs
+ * in with.
  *
  * @throws {Error} when `domain` is invalid, or the lookup is aborted.
  * @throws {DomainNotConfiguredError} when the origin is denied (`origin-denied`),
@@ -175,39 +250,101 @@ export const discoverSsoConfig = async (
 ): Promise<SsoDiscoveryResult> => {
   const validatedDomain = validateDomain(domain);
   const originArg: [] | [string] = origin !== undefined ? [origin] : [];
+  const deadlineMillis = Date.now() + LOOKUP_BUDGET_MILLIS;
+  let discoverSsoCallCount = 0;
+  let nextDiscoverSsoAtMillis = Date.now();
+  let retryAfterMillis: number | undefined;
+  let hasStartedTimeSync = false;
+  let isDiscoverSsoUnderway = false;
+  let unresolvedError = new DomainNotConfiguredError("timeout");
 
-  if (isAborted(signal)) {
-    throw new Error("SSO discovery aborted");
-  }
-  // Not awaited: starts the fetch, or refreshes a stale result and fetches the
-  // domain's keys while the user signs in at the IdP. The query reports progress.
-  void anonymousActor.discover_sso(validatedDomain).catch(() => undefined);
-
-  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-    if (isAborted(signal)) {
-      throw new Error("SSO discovery aborted");
+  throwIfAborted(signal);
+  while (Date.now() < deadlineMillis) {
+    if (
+      !isDiscoverSsoUnderway &&
+      discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS &&
+      Date.now() >= Math.max(nextDiscoverSsoAtMillis, retryAfterMillis ?? 0)
+    ) {
+      discoverSsoCallCount++;
+      nextDiscoverSsoAtMillis =
+        Date.now() + discoverSsoCallCount * DISCOVER_SSO_GAP_STEP_MILLIS;
+      isDiscoverSsoUnderway = true;
+      const handleDiscoverSsoSettled = (): void => {
+        isDiscoverSsoUnderway = false;
+      };
+      // A failed call starts no fetch, which the status reports as `Pending` or
+      // `Failed` like any other call that started none.
+      void anonymousActor
+        .discover_sso(validatedDomain)
+        .then(handleDiscoverSsoSettled, handleDiscoverSsoSettled);
     }
-    const status = await anonymousActor.get_sso_discovery_status({
-      org_domain: validatedDomain,
-      target_app_origin: originArg,
-    });
+
+    // A status read before the last call has settled can miss the fetch it starts.
+    const canDiscoverSsoStillHelp =
+      isDiscoverSsoUnderway || discoverSsoCallCount < MAX_DISCOVER_SSO_CALLS;
+    let hasStatusReadSettled = false;
+    const statusRead = anonymousActor
+      .get_sso_discovery_status({
+        org_domain: validatedDomain,
+        target_app_origin: originArg,
+      })
+      .finally(() => {
+        hasStatusReadSettled = true;
+      });
+    await waitUntil(deadlineMillis, signal, statusRead);
+    throwIfAborted(signal);
+    if (!hasStatusReadSettled) {
+      break;
+    }
+    const status = await statusRead;
+
     if ("Resolved" in status) {
       return toResult(status.Resolved);
     }
+
     if ("Failed" in status) {
       const retryAfterNs = status.Failed.retry_after[0];
-      throw new DomainNotConfiguredError(
-        "failed",
+      if (
+        retryAfterNs !== undefined &&
+        !hasStartedTimeSync &&
+        !anonymousAgent.hasSyncedTime()
+      ) {
+        hasStartedTimeSync = true;
+        // A failed or stalled sync leaves the agent's time difference at 0, so
+        // `retry_after` is then read as if the browser clock were the IC's.
+        await waitUntil(
+          Math.min(Date.now() + TIME_SYNC_WAIT_MILLIS, deadlineMillis),
+          signal,
+          anonymousAgent.syncTime({ canisterId }),
+        );
+        throwIfAborted(signal);
+      }
+      retryAfterMillis =
         retryAfterNs !== undefined
-          ? new Date(Number(retryAfterNs / BigInt(1_000_000)))
-          : undefined,
+          ? nanosToMillis(retryAfterNs) - anonymousAgent.getTimeDiffMsecs()
+          : undefined;
+      unresolvedError = new DomainNotConfiguredError(
+        "failed",
+        retryAfterMillis !== undefined ? new Date(retryAfterMillis) : undefined,
         status.Failed.reason[0],
       );
+      if (
+        retryAfterMillis === undefined ||
+        retryAfterMillis >= deadlineMillis ||
+        !canDiscoverSsoStillHelp
+      ) {
+        throw unresolvedError;
+      }
+    } else {
+      unresolvedError = new DomainNotConfiguredError("timeout");
     }
-    // Pending. The sleep is abortable so a mid-delay abort skips straight to
-    // the next iteration's check instead of firing another query.
-    await pollDelay(signal);
+
+    await waitUntil(
+      Math.min(Date.now() + POLL_INTERVAL_MS, deadlineMillis),
+      signal,
+    );
+    throwIfAborted(signal);
   }
 
-  throw new DomainNotConfiguredError("timeout");
+  throw unresolvedError;
 };

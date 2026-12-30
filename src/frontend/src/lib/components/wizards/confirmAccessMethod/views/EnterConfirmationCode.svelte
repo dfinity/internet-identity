@@ -199,6 +199,7 @@
             class="btn btn-tertiary btn-icon btn-sm rounded-full"
             aria-label={$t`Back`}
             onclick={goToStep0}
+            disabled={isConfirming}
           >
             <ChevronLeftIcon class="size-4" />
           </button>

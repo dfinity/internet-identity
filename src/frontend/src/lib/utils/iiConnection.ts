@@ -4,7 +4,6 @@
 import { idlFactory as internet_identity_idl } from "$lib/generated/internet_identity_idl";
 import type {
   _SERVICE,
-  AddTentativeDeviceResponse,
   AnchorCredentials,
   AuthnMethodData,
   CredentialId,
@@ -29,7 +28,6 @@ import type {
   SessionKey,
   Timestamp,
   UserNumber,
-  VerifyTentativeDeviceResponse,
 } from "$lib/generated/internet_identity_types";
 import { get } from "svelte/store";
 import { DOMAIN_COMPATIBILITY } from "$lib/state/featureFlags";
@@ -608,17 +606,6 @@ export class Connection {
     return deviceKeyWithAnchor;
   };
 
-  addTentativeDevice = async (
-    userNumber: UserNumber,
-    device: Omit<DeviceData, "origin">,
-  ): Promise<AddTentativeDeviceResponse> => {
-    const actor = await this.createActor();
-    return await actor.add_tentative_device(userNumber, {
-      ...device,
-      origin: window?.origin === undefined ? [] : [window.origin],
-    });
-  };
-
   // Create an actor representing the backend
   createActor = async (
     identity?: SignIdentity,
@@ -705,23 +692,6 @@ export class AuthenticatedConnection extends Connection {
 
     const actor = await this.getActor();
     return await actor.get_principal(this.userNumber, origin);
-  };
-
-  enterDeviceRegistrationMode = async (): Promise<Timestamp> => {
-    const actor = await this.getActor();
-    return await actor.enter_device_registration_mode(this.userNumber);
-  };
-
-  exitDeviceRegistrationMode = async (): Promise<void> => {
-    const actor = await this.getActor();
-    return await actor.exit_device_registration_mode(this.userNumber);
-  };
-
-  verifyTentativeDevice = async (
-    pin: string,
-  ): Promise<VerifyTentativeDeviceResponse> => {
-    const actor = await this.getActor();
-    return await actor.verify_tentative_device(this.userNumber, pin);
   };
 
   add = async (
