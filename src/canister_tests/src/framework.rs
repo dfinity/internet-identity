@@ -436,7 +436,7 @@ impl BrowserKey {
     }
 
     pub fn public_key(&self) -> PublicKey {
-        let point = p256::ecdsa::VerifyingKey::from(&self.signing_key).to_encoded_point(false);
+        let point = p256::ecdsa::VerifyingKey::from(&self.signing_key).to_sec1_point(false);
         let mut der = P256_SPKI_HEADER.to_vec();
         der.extend_from_slice(point.as_bytes());
         ByteBuf::from(der)

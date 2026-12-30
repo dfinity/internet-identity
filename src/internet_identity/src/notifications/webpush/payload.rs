@@ -16,7 +16,7 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 
 use p256::ecdh::diffie_hellman;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 
 use super::validation::{AuthSecret, PayloadIkm, PayloadKeyId, SubscriberKey};
 
@@ -59,11 +59,7 @@ pub(crate) fn derive_ikm(
     let theirs = p256::PublicKey::from_sec1_bytes(subscriber_key.as_slice())
         .map_err(|_| "p256dh is not a P-256 point".to_string())?;
     let shared = diffie_hellman(sender.to_nonzero_scalar(), theirs.as_affine());
-    let sender_public = sender
-        .public_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec();
+    let sender_public = sender.public_key().to_sec1_point(false).as_bytes().to_vec();
 
     // The subscription's key first and the sender's second, which is the order the
     // browser reconstructs it in.

@@ -116,13 +116,9 @@ pub(crate) fn anchor(anchor_number: AnchorNumber) -> Anchor {
 
 /// A real, fixed SEC1 point: a length-only fixture cannot pass the curve check.
 pub(crate) fn valid_sec1_point() -> Vec<u8> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let secret = p256::SecretKey::from_slice(&[1u8; 32]).expect("fixed scalar is valid");
-    secret
-        .public_key()
-        .to_encoded_point(false)
-        .as_bytes()
-        .to_vec()
+    secret.public_key().to_sec1_point(false).as_bytes().to_vec()
 }
 
 /// Derived on subscribe; a fixture only has to be the right length.

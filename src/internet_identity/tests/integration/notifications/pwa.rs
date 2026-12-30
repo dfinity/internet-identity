@@ -76,9 +76,9 @@ fn app_sender() -> Principal {
 
 /// A subscription's own public key, an uncompressed SEC1 point on P-256, minted from `seed`.
 fn p256dh(seed: u8) -> ByteBuf {
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let key = p256::SecretKey::from_bytes(&[seed; 32].into()).expect("bad scalar");
-    ByteBuf::from(key.public_key().to_encoded_point(false).as_bytes().to_vec())
+    ByteBuf::from(key.public_key().to_sec1_point(false).as_bytes().to_vec())
 }
 
 /// What signing `anchor` in at `origin` from `browser` asks for, with the default

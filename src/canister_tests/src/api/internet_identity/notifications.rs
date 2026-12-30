@@ -220,13 +220,13 @@ pub fn seal_auth(transport_public_key: &[u8], auth: &[u8]) -> (ByteBuf, ByteBuf)
     use aes_gcm::{Aes128Gcm, Nonce};
     use hkdf::Hkdf;
     use p256::ecdh::diffie_hellman;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     use sha2::Sha256;
 
     let browser = p256::SecretKey::from_bytes(&[13u8; 32].into()).expect("a scalar");
     let browser_public = browser
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let theirs = p256::PublicKey::from_sec1_bytes(transport_public_key).expect("a point");

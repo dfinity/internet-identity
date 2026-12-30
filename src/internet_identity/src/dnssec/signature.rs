@@ -217,7 +217,7 @@ fn parse_rfc3110_rsa_key(key: &[u8]) -> Result<(&[u8], &[u8]), DnssecError> {
 /// - Public key (in DNSKEY RDATA): `X || Y`, fixed-width.
 /// - Signature (in RRSIG): `r || s`, fixed-width.
 ///
-/// RustCrypto's `EncodedPoint::from_bytes` expects SEC1 form with
+/// RustCrypto's `Sec1Point::from_bytes` expects SEC1 form with
 /// the 0x04 uncompressed-point tag (SEC1 §2.3.3). RFC 6605 strips
 /// that tag, so we re-prepend it before parsing.
 fn verify_ecdsa_p256_sha256(
@@ -226,7 +226,7 @@ fn verify_ecdsa_p256_sha256(
     public_key: &[u8],
 ) -> Result<(), DnssecError> {
     use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256VerifyingKey};
-    use p256::EncodedPoint;
+    use p256::Sec1Point;
 
     /// Length of one P-256 scalar / coordinate (RFC 6605 §4).
     const SCALAR_LEN: usize = 32;
@@ -253,9 +253,9 @@ fn verify_ecdsa_p256_sha256(
     let mut sec1_uncompressed = [0u8; SEC1_UNCOMPRESSED_POINT_LEN];
     sec1_uncompressed[0] = SEC1_UNCOMPRESSED_TAG;
     sec1_uncompressed[1..].copy_from_slice(public_key);
-    let point = EncodedPoint::from_bytes(sec1_uncompressed)
+    let point = Sec1Point::from_bytes(sec1_uncompressed)
         .map_err(|_| DnssecError::Malformed("invalid ECDSA P-256 point encoding"))?;
-    let verifying_key = P256VerifyingKey::from_encoded_point(&point)
+    let verifying_key = P256VerifyingKey::from_sec1_point(&point)
         .map_err(|_| DnssecError::Malformed("ECDSA P-256 point not on curve"))?;
     let sig = P256Signature::from_slice(signature)
         .map_err(|_| DnssecError::Malformed("invalid ECDSA P-256 signature scalars"))?;
