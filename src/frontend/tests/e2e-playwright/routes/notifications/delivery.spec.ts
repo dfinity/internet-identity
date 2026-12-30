@@ -38,6 +38,9 @@ const delegationsHeld = (page: Page): Promise<string[]> =>
     () =>
       new Promise<string[]>((resolve) => {
         const open = indexedDB.open("ii-notification-pull");
+        // The worker creates the database, with its store in it: one created here
+        // would have none, and the worker could never keep a delegation in it.
+        open.onupgradeneeded = () => open.transaction?.abort();
         open.onsuccess = () => {
           const database = open.result;
           if (!database.objectStoreNames.contains("delegations")) {
@@ -83,6 +86,7 @@ test.describe("a notification the app sent", () => {
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const relay = await startPushRelay();
     await armRealWorkerPush(context, II_URL, relay.endpoint);
@@ -102,15 +106,7 @@ test.describe("a notification the app sent", () => {
     });
     await testApp.expectMayNotify();
 
-    // In the room, so the app has somebody to notify.
-    await page.getByRole("button", { name: "Join", exact: true }).click();
-    await expect(page.getByText("Joined as")).toBeVisible();
-
-    // Looking at the room is reading it, and an app retracts what its reader has
-    // read — so a recipient who is looking is never notified, which is the
-    // behaviour, not a flaw. The page leaves the room before anyone writes to it.
-    // The worker is Internet Identity's and outlives the app's page.
-    await page.goto("about:blank");
+    await joinTheRoom();
 
     // The app keeps counting across runs, so what this scenario asks of it is
     // what it counted on top of whatever was there.
