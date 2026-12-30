@@ -316,7 +316,14 @@ test.describe("Silent requests for details over the redirect transport", () => {
     });
     await signInWithOpenId(page, id);
     await attributeConsentView(page).accept();
-    await redirectApp.responses();
+    const [, initialDetailsResponse] = await redirectApp.responses();
+    expect(initialDetailsResponse).toMatchObject({
+      id: "attributes",
+      result: { data: expect.any(String) },
+    });
+    expect(
+      decodeIcrc3TextEntries(initialDetailsResponse.result.data),
+    ).toMatchObject({ name: claims.name });
     await page.context().clearCookies();
 
     await redirectApp.open([signInRequest(), attributesRequest(["name"])], {
