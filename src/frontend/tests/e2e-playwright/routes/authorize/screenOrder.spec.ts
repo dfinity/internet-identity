@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { AuthorizePage } from "../../fixtures/authorize";
 import { test } from "../../fixtures";
 import {
@@ -20,6 +20,7 @@ import {
 import {
   readSessionPublicKey,
   serveAppMetadata,
+  showUpgradePanel,
   TEST_APP_DERIVATION_ORIGIN,
   TEST_APP_URL,
 } from "../../utils";
@@ -1614,11 +1615,22 @@ test.describe("an app that hints at its user", () => {
   });
 
   test("asks only the hinted identity where the app does not ask for a sign-in", async ({
+    context,
     identities,
     addAuthenticatorForIdentity,
     scriptedApp,
     authorizeScreens,
   }) => {
+    await showUpgradePanel(context);
+    const upgradeButton = (page: Page) =>
+      page.getByRole("button", { name: "Upgrade your identity" });
+    const signInPage = await scriptedApp.open([signInRequest()], {
+      query: { hint },
+    });
+    await expect(switchIdentityButton(signInPage)).toBeVisible();
+    await expect(upgradeButton(signInPage)).toBeVisible();
+    await signInPage.close();
+
     const authPage = await scriptedApp.open([notificationsRequest()], {
       query: { hint },
     });
@@ -1629,9 +1641,7 @@ test.describe("an app that hints at its user", () => {
     });
     await expect(continueButton).toBeEnabled();
     await expect(switchIdentityButton(authPage)).toBeHidden();
-    await expect(
-      authPage.getByRole("button", { name: "Upgrade" }),
-    ).toBeHidden();
+    await expect(upgradeButton(authPage)).toBeHidden();
     await continueButton.click();
     const allowButton = authPage.getByRole("button", {
       name: "Allow",
