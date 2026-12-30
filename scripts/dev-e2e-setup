@@ -422,7 +422,7 @@ create_canisters() {
     if icp canister status "$name" --id-only >/dev/null 2>&1; then
       :
     else
-      icp canister create "$name" >/dev/null
+      icp canister create --cycles 20t "$name" >/dev/null
       log "Created canister $name"
     fi
   done
