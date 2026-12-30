@@ -370,6 +370,10 @@ const getAnswer = async (
   if (earlierOutcome !== undefined || question.isAskedByCheck(origin)) {
     return earlierOutcome;
   }
+  // A sign-in that arrived meanwhile can have a screen of its own open.
+  if (!question.hasTurn(authorizedIdentity.authorized)) {
+    return "lost-turn";
+  }
   return askOnScreen(identityQuestion);
 };
 

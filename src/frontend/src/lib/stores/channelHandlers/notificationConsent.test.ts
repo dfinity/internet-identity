@@ -1052,6 +1052,48 @@ describe("handleNotificationConsentRequest", () => {
       ).toBe(false);
     });
 
+    it("leaves the notification check open for a sign-in that arrives while turning on what the user allowed fails", async () => {
+      notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
+      let failTurningOn: () => void = () => {};
+      vi.mocked(turnOnNotifications).mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failTurningOn = () => reject(new Error("offline"));
+        }),
+      );
+      const authorized = await waitForStore(authorizedStore);
+      const consent = run({ settle: false });
+      await vi.waitFor(() => expect(turnOnNotifications).toHaveBeenCalled());
+
+      const signIn = receiveSignIn();
+      const checkContext: NotificationConsentContext = {
+        effectiveOrigin: ORIGIN,
+        identityNumber: BigInt(10_000),
+        actor: {} as never,
+        device: { source: "installed-app" },
+        consented: true,
+        installFirst: false,
+        isRepair: true,
+        disabledInstalledApps: undefined,
+        isTurnedOn: false,
+      };
+      notificationConsentStore.setContext(checkContext);
+      failTurningOn();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(get(notificationConsentStore)).toEqual(checkContext);
+
+      notificationConsentStore.clear();
+      signIn.letNotificationsAsk(authorized, undefined);
+      notificationConsentStore.settle(
+        await waitForStore(notificationConsentStore),
+        "enabled",
+      );
+      await signIn.waitForAnswers(authorized);
+      signIn.commit();
+      signIn.close(true);
+      const { sent } = await consent;
+      expect(sent.map(({ result }) => result)).toEqual([{ granted: true }]);
+    });
+
     it("turns notifications on without a screen where the user allowed them on the Continue screen", async () => {
       notificationDeclinesStore.allow(BigInt(10_000), ORIGIN, BigInt(10_000));
       const { opened, unsubscribe } = countScreens();
