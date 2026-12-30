@@ -181,12 +181,9 @@ export const writableStored = <T>({
    *  store. Without it, a tab keeps the state it read when it loaded. */
   syncTabs?: boolean;
 }): WritableStored<T> => {
-  const getInitialValue = (): VersionedData<T> => {
-    if (!browser) {
-      return { data: defaultValue, version: defaultVersion };
-    }
-
-    const storedValue = readData<T>(key);
+  const validateStoredValue = (
+    storedValue: VersionedData<T>,
+  ): VersionedData<T> => {
     // Use always the default value when the versions do not match.
     if (
       storedValue.data === undefined ||
@@ -197,6 +194,14 @@ export const writableStored = <T>({
     }
 
     return storedValue;
+  };
+
+  const getInitialValue = (): VersionedData<T> => {
+    if (!browser) {
+      return { data: defaultValue, version: defaultVersion };
+    }
+
+    return validateStoredValue(readData<T>(key));
   };
 
   const initialValue = getInitialValue();
@@ -221,13 +226,16 @@ export const writableStored = <T>({
     }
     // A tab running another release can store data of another version, which
     // this tab can't read: keep the current state.
-    const { data, version } = readData<T>(key);
-    if (data !== undefined && version !== defaultVersion) {
+    const storedValue = readData<T>(key);
+    if (
+      storedValue.data !== undefined &&
+      storedValue.version !== defaultVersion
+    ) {
       return;
     }
 
     isApplyingOtherTab = true;
-    store.set(getInitialValue().data ?? defaultValue);
+    store.set(validateStoredValue(storedValue).data ?? defaultValue);
     isApplyingOtherTab = false;
   };
 

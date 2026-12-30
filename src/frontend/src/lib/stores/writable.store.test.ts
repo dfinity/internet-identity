@@ -305,6 +305,22 @@ describe("writableStored", () => {
       store.unsubscribeStorage();
     });
 
+    it("takes over one state when the storage changes again meanwhile", () => {
+      const store = createStore(true);
+      const getItem = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockReturnValue(JSON.stringify({ data: ["10002"], version: 2 }))
+        .mockReturnValueOnce(
+          JSON.stringify({ data: { "10001": true }, version: 1 }),
+        );
+
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+      getItem.mockRestore();
+
+      expect(get(store)).toEqual({ "10001": true });
+      store.unsubscribeStorage();
+    });
+
     it("stops following other tabs after unsubscribeStorage", () => {
       const store = createStore(true);
       store.unsubscribeStorage();
