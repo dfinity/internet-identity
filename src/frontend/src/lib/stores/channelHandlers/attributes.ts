@@ -48,6 +48,7 @@ import {
   resolveUnlessSwitched,
 } from "$lib/stores/signInQuestions.store";
 import type {
+  AttributeSpec,
   ListAvailableAttributesResponse,
   PrepareIcrc3AttributeError,
 } from "$lib/generated/internet_identity_types";
@@ -131,6 +132,19 @@ const isOneClickOpenIdKey = (key: string, configIssuer: string): boolean =>
  *  consent the user should still see for any other requested key. */
 const isOneClickSsoKey = (key: string, domain: string): boolean =>
   key === `sso:${domain}:name` || key === `sso:${domain}:email`;
+
+/** Whether signing in with `flow` approved sharing `key`, which is then never a question,
+ *  whatever the user chose about it at another sign-in. */
+const isOneClickKey = (flow: AuthorizationFlow, key: string): boolean => {
+  switch (flow.type) {
+    case "1-click-openid":
+      return isOneClickOpenIdKey(key, flow.issuer);
+    case "1-click-sso":
+      return isOneClickSsoKey(key, flow.domain);
+    case "regular":
+      return false;
+  }
+};
 
 /** Resolve a single requested key against available attributes.
  *  A scoped request (e.g. `openid:google:email`) matches only the exact
@@ -391,7 +405,11 @@ type ConsentPipeline = {
   authorized: Authorized;
   origin: string;
   unmappedOrigin: string;
+  /** The requested keys the user has to be asked about. */
+  questionKeys: string[];
   groups: AttributeGroup[];
+  /** The details the 1-click sign-in approved, which are shared whatever the user answers. */
+  oneClickSpecs: AttributeSpec[];
   /** The published name for each `sso:<domain>` the groups carry, by domain. */
   ssoNames: Record<string, string>;
   recoveryAddresses: string[];
@@ -415,6 +433,42 @@ const waitForSettledFlow = (): Promise<AuthorizationFlow> =>
         ? undefined
         : context?.flow,
   );
+
+/** Reads every detail the identity has, without what the user chose about it before. */
+const listAvailableAttributes = ({
+  identityNumber,
+  actor,
+}: Pick<
+  Authenticated,
+  "identityNumber" | "actor"
+>): Promise<ListAvailableAttributesResponse> =>
+  // TODO: pass the requested keys once the canister silently drops unknown ones; today it
+  // errors on unknown names.
+  actor
+    .list_available_attributes({
+      identity_number: identityNumber,
+      attributes: [],
+      include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+      origin: [],
+      account_number: [],
+    })
+    .then(throwCanisterError);
+
+/** The specs that share the values `available` has for `keys`, each under its own key. */
+const specsOf = (
+  keys: string[],
+  available: ListAvailableAttributesResponse,
+): AttributeSpec[] => {
+  const availableValues = new Map(
+    available.map(([key, value]) => [key, value] as const),
+  );
+  return [...new Set(keys)].flatMap((key) => {
+    const value = availableValues.get(key);
+    return value === undefined
+      ? []
+      : [{ key, value: [new Uint8Array(value)], omit_scope: false }];
+  });
+};
 
 /**
  * Resolve everything the consent handler needs before it can either show
@@ -485,7 +539,11 @@ const resolveConsentPipeline = async (params: {
       .map((c) => getMetadataString(c.metadata, "email"))
       .filter((e): e is string => e !== undefined);
 
-    const groups = resolveAttributeGroups(requestedKeys, available);
+    const flow = await waitForSettledFlow();
+    const questionKeys = requestedKeys.filter(
+      (key) => !isOneClickKey(flow, key),
+    );
+    const groups = resolveAttributeGroups(questionKeys, available);
     const ssoNames = await discoverSsoNames(groups);
     if (isSuperseded(authorizedIdentity)) {
       return "restart";
@@ -496,7 +554,12 @@ const resolveConsentPipeline = async (params: {
       authorized,
       origin,
       unmappedOrigin,
+      questionKeys,
       groups,
+      oneClickSpecs: specsOf(
+        requestedKeys.filter((key) => isOneClickKey(flow, key)),
+        available,
+      ),
       ssoNames,
       recoveryAddresses,
       verifiedAddresses,
@@ -554,11 +617,7 @@ const certifyAttributes = async (params: {
   accountNumber: bigint | undefined;
   origin: string;
   unmappedOrigin: string;
-  attributeSpecs: Array<{
-    key: string;
-    value: [] | [Uint8Array];
-    omit_scope: boolean;
-  }>;
+  attributeSpecs: AttributeSpec[];
   /** Keys the app asked for, as it asked for them, that the user chose not to share. */
   declinedAttributes?: string[];
 }): Promise<CertifiedAnswer["result"]> => {
@@ -621,7 +680,8 @@ interface CertifiedAnswer {
  * Read the answer to the request from what the account `authorizedIdentity` names
  * shared with this app before, without the consent screen: every requested key goes to
  * `prepare_icrc3_attributes` without a value (an unscoped key with
- * `omit_scope`), and the canister certifies the earlier choices. Resolves
+ * `omit_scope`), and the canister certifies the earlier choices. A key that the 1-click
+ * sign-in approved goes with its value, which no earlier choice changes. Resolves
  * `"ask"` where the user has to be asked: no choice within the past 30 days,
  * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
  * when the user switches identity or authorizes again before the answer is
@@ -655,6 +715,21 @@ const shareAsBefore = async (params: {
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
     const accountNumber = await authorized.accountNumberPromise;
+    const flow = await waitForSettledFlow();
+    const oneClickKeys = requestedKeys.filter((key) =>
+      isOneClickKey(flow, key),
+    );
+    const oneClickSpecs =
+      oneClickKeys.length > 0
+        ? specsOf(oneClickKeys, await listAvailableAttributes(authenticated))
+        : [];
+    const questionSpecs = requestedKeys
+      .filter((key) => !isOneClickKey(flow, key))
+      .map((key): AttributeSpec => ({
+        key,
+        value: [],
+        omit_scope: extractScope(key) === undefined,
+      }));
 
     const prepared = await authenticated.actor
       .prepare_icrc3_attributes({
@@ -662,11 +737,7 @@ const shareAsBefore = async (params: {
         unmapped_origin: [unmappedOrigin],
         account_number: accountNumber !== undefined ? [accountNumber] : [],
         identity_number: authenticated.identityNumber,
-        attributes: requestedKeys.map((key) => ({
-          key,
-          value: [],
-          omit_scope: extractScope(key) === undefined,
-        })),
+        attributes: [...oneClickSpecs, ...questionSpecs],
         nonce: z.util.base64ToUint8Array(nonce),
         declined_attributes: [],
         include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
@@ -800,7 +871,9 @@ const shareOneClickAttributes = async ({
   await askForAttributes({ channel, onError, requestId, params, question });
 };
 
-/** Certifies the values that the identity has for `requestedKeys`. */
+/** Certifies the values that the identity has for `requestedKeys`: the user may not have
+ *  granted the provider every one, and the canister can't certify `verified_email` under
+ *  `sso:`. */
 const certifyAvailableAttributes = async ({
   authorizedIdentity: { authenticated, authorized },
   requestedKeys,
@@ -812,45 +885,16 @@ const certifyAvailableAttributes = async ({
   nonce: string;
   unmappedOrigin: string;
 }): Promise<CertifiedAnswer["result"]> => {
-  // Filter to keys the canister actually has: the user may not have granted
-  // every claim in the allowlist, and `verified_email` is omitted under `sso:`
-  // because the canister can't certify it there.
-  // TODO: pass `[requestedKeys]` once the canister silently drops unknown
-  // keys; today it errors on unknown names, so fetch everything and
-  // filter via `availableValues` below.
-  const available = await authenticated.actor
-    .list_available_attributes({
-      identity_number: authenticated.identityNumber,
-      attributes: [],
-      include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
-      origin: [],
-      account_number: [],
-    })
-    .then(throwCanisterError);
-  const availableValues = new Map(
-    available.map(([key, value]) => [key, value] as const),
-  );
-  const attributeSpecs = requestedKeys.flatMap((key) => {
-    const value = availableValues.get(key);
-    if (value === undefined) {
-      return [];
-    }
-    return [
-      {
-        key,
-        value: [new Uint8Array(value)] satisfies [Uint8Array],
-        omit_scope: false,
-      },
-    ];
-  });
-
   return certifyAttributes({
     nonce,
     authenticated,
     accountNumber: await authorized.accountNumberPromise,
     origin: remapToLegacyDomain(unmappedOrigin),
     unmappedOrigin,
-    attributeSpecs,
+    attributeSpecs: specsOf(
+      requestedKeys,
+      await listAvailableAttributes(authenticated),
+    ),
   });
 };
 
@@ -1002,12 +1046,7 @@ export const handleIcrc3ConsentAttributes =
       const flow = await waitForSettledFlow();
       const oneClickHandlerWillHandle =
         requestedKeys.length > 0 &&
-        ((flow.type === "1-click-openid" &&
-          requestedKeys.every((key) =>
-            isOneClickOpenIdKey(key, flow.issuer),
-          )) ||
-          (flow.type === "1-click-sso" &&
-            requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
+        requestedKeys.every((key) => isOneClickKey(flow, key));
       if (oneClickHandlerWillHandle) {
         return;
       }
@@ -1170,7 +1209,7 @@ const askForAttributes = async ({
                 groups: pipeline?.groups ?? [],
                 ssoNames: pipeline?.ssoNames ?? {},
                 effectiveOrigin: pipeline?.origin ?? "",
-                requestedKeys,
+                requestedKeys: pipeline?.questionKeys ?? [],
                 recoveryAddresses: pipeline?.recoveryAddresses ?? [],
                 verifiedAddresses: pipeline?.verifiedAddresses ?? [],
                 openidAddresses: pipeline?.openidAddresses ?? [],
@@ -1223,11 +1262,7 @@ const askForAttributes = async ({
       }
       const pipeline = answer;
 
-      let attributeSpecs: Array<{
-        key: string;
-        value: [] | [Uint8Array];
-        omit_scope: boolean;
-      }>;
+      let attributeSpecs: AttributeSpec[];
       let declinedAttributes: string[];
 
       if (pipeline.groups.length === 0 && !emailRequested) {
@@ -1296,7 +1331,7 @@ const askForAttributes = async ({
             accountNumber,
             origin: pipeline.origin,
             unmappedOrigin: pipeline.unmappedOrigin,
-            attributeSpecs,
+            attributeSpecs: [...pipeline.oneClickSpecs, ...attributeSpecs],
             declinedAttributes,
           }),
         ),

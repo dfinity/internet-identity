@@ -159,13 +159,10 @@ test.describe("Authorize — explicit consent UI", () => {
   });
 
   test.describe("with scoped and unscoped of same attribute", () => {
-    // The scoped form is auto-approved on its own via 1-click OpenID, but
-    // pairing it with the unscoped form forces the consent handler (not all
-    // keys are on the allowlist). The dedupe logic keys by (name, omitScope),
-    // so the two requests survive as distinct rows with distinct labels.
+    // The 1-click OpenID sign-in shares the scoped form by itself, so only the
+    // unscoped form is a question, and the app gets both in one answer.
     const email = "mixed.forms@example.com";
     const issuer = `http://localhost:${DEFAULT_OPENID_PORT}`;
-    const providerName = `Test OpenID ${DEFAULT_OPENID_PORT}`;
 
     test.use({
       openIdConfig: {
@@ -188,7 +185,7 @@ test.describe("Authorize — explicit consent UI", () => {
       expect(entries.email).toBe(email);
     });
 
-    test("should show provider-labeled scoped and generic unscoped rows", async ({
+    test("should ask only for the unscoped form and certify both", async ({
       attributeConsentView,
       authorizePage,
       signInWithOpenId,
@@ -197,8 +194,8 @@ test.describe("Authorize — explicit consent UI", () => {
       const consent = attributeConsentView(authorizePage.page);
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
       await consent.waitForVisible();
-      await expect(consent.row(`${providerName} email:`)).toBeVisible();
       await expect(consent.row("Email:")).toBeVisible();
+      await expect(consent.rows).toHaveCount(1);
       await consent.continue();
     });
   });

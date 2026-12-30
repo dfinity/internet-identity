@@ -2,6 +2,7 @@ import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
   handleIcrc3OneClickOpenIdAttributes,
+  handleIcrc3OneClickSsoAttributes,
   isKnownAttributeKey,
   resolveAttributeGroups,
   ssoDomainsOf,
@@ -16,7 +17,10 @@ import {
   attributeConsentStore,
 } from "$lib/stores/attributeConsent.store";
 import { authenticationStore } from "$lib/stores/authentication.store";
-import { authorizationStore } from "$lib/stores/authorization.store";
+import {
+  type AuthorizationFlow,
+  authorizationStore,
+} from "$lib/stores/authorization.store";
 import { authorizedIdentityStore } from "$lib/stores/authorizedIdentity.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { waitForStore } from "$lib/utils/utils";
@@ -1003,6 +1007,202 @@ describe("handleIcrc3ConsentAttributes", () => {
       });
     },
   );
+
+  describe("at a 1-click sign-in, for details that sign-in shares by itself next to others", () => {
+    const GOOGLE_EMAIL_KEY = `openid:${GOOGLE_ISSUER}:email`;
+    const APPLE_EMAIL_KEY = `openid:${APPLE_ISSUER}:email`;
+    const SSO_EMAIL_KEY = `sso:${SSO_DOMAIN}:email`;
+    const oneClickOpenId = {
+      type: "1-click-openid",
+      issuer: GOOGLE_ISSUER,
+    } as const;
+    const oneClickSso = { type: "1-click-sso", domain: SSO_DOMAIN } as const;
+
+    /** Signs in with `flow` as an identity that holds every detail, and hands `requests`
+     *  to every handler of details, one list of keys each. The canister needs a choice for
+     *  every key without a value, unless `isSharedBefore`. */
+    const request = ({
+      flow,
+      requests,
+      isSharedBefore = false,
+    }: {
+      flow: AuthorizationFlow;
+      requests: string[][];
+      isSharedBefore?: boolean;
+    }) => {
+      const prepared: PrepareIcrc3AttributeRequest[] = [];
+      const actor = {
+        prepare_icrc3_attributes: (request: PrepareIcrc3AttributeRequest) => {
+          if (
+            !isSharedBefore &&
+            request.attributes.some(({ value }) => value.length === 0)
+          ) {
+            return Promise.resolve({ Err: { ConsentRequired: null } });
+          }
+          prepared.push(request);
+          return Promise.resolve({ Ok: { message: bytes("message") } });
+        },
+        get_icrc3_attributes: () =>
+          Promise.resolve({ Ok: { signature: bytes("signature") } }),
+        list_available_attributes: () =>
+          Promise.resolve({ Ok: fullyAvailable }),
+        identity_info: () =>
+          Promise.resolve({
+            Ok: {
+              email_recovery: [],
+              verified_emails: [],
+              openid_credentials: [],
+            },
+          }),
+      };
+      (authenticationStore as unknown as Writable<unknown>).set({
+        identityNumber: BigInt(10_000),
+        identity: new AnonymousIdentity(),
+        actor,
+      });
+      // Signing in after an earlier test is a switch, which ends its 1-click flow.
+      authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      authorizationStore.setFlow(flow);
+      const channel = { origin: "https://app.example", send: vi.fn() };
+      const onError = vi.fn();
+      const handled = requests.flatMap((keys, index) =>
+        [
+          handleIcrc3OneClickOpenIdAttributes,
+          handleIcrc3OneClickSsoAttributes,
+          handleIcrc3ConsentAttributes,
+        ].map((handleRequest) =>
+          handleRequest(
+            channel as unknown as Channel,
+            onError,
+          )({
+            jsonrpc: "2.0",
+            id: index + 1,
+            method: "ii-icrc3-attributes",
+            params: { keys, nonce: btoa("n".repeat(32)) },
+          }),
+        ),
+      );
+      return { channel, onError, prepared, handled: Promise.all(handled) };
+    };
+
+    /** The keys the open question offers, answered by sharing those in `sharedKeys`. */
+    const answerQuestion = async (sharedKeys: string[]) => {
+      await vi.waitFor(() =>
+        expect(get(attributeConsentResolvedStore)).toBe(true),
+      );
+      const context = await get(attributeConsentStore);
+      const offeredAttributes =
+        context?.groups.flatMap(({ options }) => options) ?? [];
+      attributeConsentStore.setConsent({
+        attributes: offeredAttributes.filter(({ key }) =>
+          sharedKeys.includes(key),
+        ),
+        offeredAttributes,
+      });
+      return {
+        offeredKeys: offeredAttributes.map(({ key }) => key),
+        requestedKeys: context?.requestedKeys,
+      };
+    };
+
+    const sharedKeysOf = ({ attributes }: PrepareIcrc3AttributeRequest) =>
+      attributes.map(({ key }) => key);
+
+    it.each([
+      { flow: oneClickOpenId, ownKey: GOOGLE_EMAIL_KEY },
+      { flow: oneClickSso, ownKey: SSO_EMAIL_KEY },
+    ])(
+      "asks only for the others at a $flow.type sign-in, and answers with both",
+      async ({ flow, ownKey }) => {
+        const { channel, onError, prepared, handled } = request({
+          flow,
+          requests: [[ownKey, APPLE_EMAIL_KEY]],
+        });
+
+        expect(await answerQuestion([APPLE_EMAIL_KEY])).toEqual({
+          offeredKeys: [APPLE_EMAIL_KEY],
+          requestedKeys: [APPLE_EMAIL_KEY],
+        });
+        await handled;
+
+        expect(onError).not.toHaveBeenCalled();
+        expect(channel.send).toHaveBeenCalledOnce();
+        expect(prepared.map(sharedKeysOf)).toEqual([[ownKey, APPLE_EMAIL_KEY]]);
+      },
+    );
+
+    it("shares them where the user declines the others, and again where they are asked for alone", async () => {
+      const { channel, onError, prepared, handled } = request({
+        flow: oneClickOpenId,
+        requests: [[GOOGLE_EMAIL_KEY, APPLE_EMAIL_KEY], [GOOGLE_EMAIL_KEY]],
+      });
+
+      await answerQuestion([]);
+      await handled;
+
+      expect(onError).not.toHaveBeenCalled();
+      expect(channel.send).toHaveBeenCalledTimes(2);
+      expect(prepared.map(sharedKeysOf)).toEqual([
+        [GOOGLE_EMAIL_KEY],
+        [GOOGLE_EMAIL_KEY],
+      ]);
+      expect(
+        prepared.flatMap(({ declined_attributes }) => declined_attributes),
+      ).toEqual([[APPLE_EMAIL_KEY]]);
+    });
+
+    it("asks nothing where the others were shared before, whatever the user chose about the first", async () => {
+      const { channel, prepared, handled } = request({
+        flow: oneClickOpenId,
+        requests: [[GOOGLE_EMAIL_KEY, APPLE_EMAIL_KEY]],
+        isSharedBefore: true,
+      });
+
+      await handled;
+
+      expect(channel.send).toHaveBeenCalledOnce();
+      expect(
+        prepared.map(({ attributes }) =>
+          attributes.map(({ key, value }) => ({
+            key,
+            isValueSet: value.length > 0,
+          })),
+        ),
+      ).toEqual([
+        [
+          { key: GOOGLE_EMAIL_KEY, isValueSet: true },
+          { key: APPLE_EMAIL_KEY, isValueSet: false },
+        ],
+      ]);
+    });
+
+    it("asks nothing where the others are no details Internet Identity knows", async () => {
+      const { channel, prepared, handled } = request({
+        flow: oneClickOpenId,
+        requests: [[GOOGLE_EMAIL_KEY, "favorite_food"]],
+      });
+
+      await handled;
+
+      expect(channel.send).toHaveBeenCalledOnce();
+      expect(prepared.map(sharedKeysOf)).toEqual([[GOOGLE_EMAIL_KEY]]);
+    });
+
+    it("asks for all of them at a regular sign-in", async () => {
+      const { prepared, handled } = request({
+        flow: { type: "regular" },
+        requests: [[GOOGLE_EMAIL_KEY, APPLE_EMAIL_KEY]],
+      });
+
+      expect((await answerQuestion([])).offeredKeys).toEqual([
+        GOOGLE_EMAIL_KEY,
+        APPLE_EMAIL_KEY,
+      ]);
+      await handled;
+
+      expect(prepared.map(sharedKeysOf)).toEqual([[]]);
+    });
+  });
 
   describe("where the user switches identity", () => {
     /** Signs in as `identityNumber`, whose earlier choices answer with its number. */

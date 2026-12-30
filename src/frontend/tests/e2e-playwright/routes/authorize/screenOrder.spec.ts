@@ -871,6 +871,42 @@ test.describe("1-click sign-ins", () => {
       expect((await scriptedApp.response("shared")).result).toBeDefined();
     });
 
+    test(`asks a 1-click ${name} user only for details the sign-in does not share by itself`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      attributeConsentView,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [
+          signInRequest(),
+          attributesRequest([ownEmailKey(user.issuer.url), "name"]),
+        ],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      const consent = attributeConsentView(authPage);
+      await expect(consent.row("Name:")).toBeVisible();
+      await expect(consent.rows).toHaveCount(1);
+
+      await consent.uncheckRow("Name:");
+      await consent.continue();
+
+      const sharedDetails = await scriptedApp.sharedDetails();
+      expect(sharedDetails).toContain(user.claims.email);
+      expect(sharedDetails).not.toContain(user.claims.name);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+        "attributes",
+        "redirect",
+      ]);
+    });
+
     test(`signs a 1-click ${name} app in as the identity switched to on its question`, async ({
       openIdUsers,
       signInWithOpenId,
