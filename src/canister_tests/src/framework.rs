@@ -1,10 +1,11 @@
 use crate::api;
 use crate::api::http_request;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use base64::Engine;
 use candid::Principal;
 use flate2::{Compression, GzBuilder};
 use ic_cdk::api::management_canister::main::CanisterId;
 use ic_representation_independent_hash::Value;
-use identity_jose::jws::Decoder;
 use internet_identity_interface::archive::types::*;
 use internet_identity_interface::http_gateway::{HeaderField, HttpRequest};
 use internet_identity_interface::internet_identity::types::attributes::CertifiedAttribute;
@@ -914,26 +915,53 @@ pub fn verify_icrc3_attributes(
     .expect("ICRC-3 attribute signature invalid");
 }
 
+/// The decoded parts of a compact JWS.
+pub struct DecodedJws {
+    pub header: Vec<u8>,
+    pub claims: Vec<u8>,
+    pub signing_input: String,
+    pub signature: Vec<u8>,
+}
+
+pub fn decode_jws(jws: &str) -> DecodedJws {
+    let decode = |part: &str| {
+        BASE64_URL_SAFE_NO_PAD
+            .decode(part)
+            .expect("Failure decoding JWS part")
+    };
+    let [header, claims, signature] = jws.split('.').collect::<Vec<_>>()[..] else {
+        panic!("a compact JWS has three parts");
+    };
+    DecodedJws {
+        header: decode(header),
+        claims: decode(claims),
+        signing_input: format!("{header}.{claims}"),
+        signature: decode(signature),
+    }
+}
+
+/// The message that the canister signature of a verifiable credential signs.
+pub fn credential_signature_message(jws: &DecodedJws) -> Vec<u8> {
+    const DOMAIN_SEPARATOR: &[u8] = b"iccs_verifiable_credential";
+    [
+        &[DOMAIN_SEPARATOR.len() as u8],
+        DOMAIN_SEPARATOR,
+        jws.signing_input.as_bytes(),
+    ]
+    .concat()
+}
+
 pub fn verify_id_alias_credential_via_env(
     env: &PocketIc,
     canister_sig_pk_der: CanisterSigPublicKeyDer,
     signed_id_alias: &SignedIdAlias,
     root_key: &[u8],
 ) {
-    const DOMAIN_SEPARATOR: &[u8] = b"iccs_verifiable_credential";
-
-    let decoder: Decoder = Decoder::new();
-    let jws = decoder
-        .decode_compact_serialization(signed_id_alias.credential_jws.as_bytes(), None)
-        .expect("Failure decoding JWS credential");
-    let sig = jws.decoded_signature();
-    let mut msg: Vec<u8> = Vec::from([(DOMAIN_SEPARATOR.len() as u8)]);
-    msg.extend_from_slice(DOMAIN_SEPARATOR);
-    msg.extend_from_slice(jws.signing_input());
+    let jws = decode_jws(&signed_id_alias.credential_jws);
 
     env.verify_canister_signature(
-        msg.to_vec(),
-        sig.to_vec(),
+        credential_signature_message(&jws),
+        jws.signature,
         canister_sig_pk_der.into_vec(),
         root_key.to_vec(),
     )

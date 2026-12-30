@@ -14,17 +14,12 @@ use super::{
     get_all_claims, get_issuer_placeholders, replace_issuer_placeholders, AudClaim,
     OpenIDJWTVerificationError, OpenIdCredential, PRIVATE_RELAY_EMAIL_METADATA_KEY,
 };
+use crate::jose::{CompactJws, Jwk, RsaParams, RS256};
 use crate::secs_to_nanos;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use base64::Engine;
 use candid::Deserialize;
 use ic_stable_structures::Storable;
-use identity_jose::jwk::{Jwk, JwkParamsRsa};
-use identity_jose::jws::JwsAlgorithm::RS256;
-use identity_jose::jws::{
-    Decoder, JwsVerifierFn, SignatureVerificationError, SignatureVerificationErrorKind,
-    VerificationInput,
-};
 use internet_identity_interface::internet_identity::types::MetadataEntryV2;
 use rsa::{Pkcs1v15Sign, RsaPublicKey};
 use sha2::{Digest, Sha256};
@@ -206,12 +201,10 @@ pub(super) fn verify_and_build(
     salt: &[u8; 32],
 ) -> Result<OpenIdCredential, OpenIDJWTVerificationError> {
     // Decode JWT and decode claims
-    let jwt_under_validation = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .map_err(|_| {
-            OpenIDJWTVerificationError::GenericError("Unable to decode JWT".to_string())
-        })?;
-    let claims: Claims = serde_json::from_slice(jwt_under_validation.claims()).map_err(|_| {
+    let jws = CompactJws::decode(jwt).map_err(|_| {
+        OpenIDJWTVerificationError::GenericError("Unable to decode JWT".to_string())
+    })?;
+    let claims: Claims = serde_json::from_slice(&jws.claims).map_err(|_| {
         OpenIDJWTVerificationError::GenericError(
             "Unable to decode claims or expected claims are missing".to_string(),
         )
@@ -222,35 +215,32 @@ pub(super) fn verify_and_build(
     // from the JWT claims; a concrete issuer has no placeholders and passes
     // through unchanged, so SSO and Google/Apple share this code path.
     let issuer_placeholders = get_issuer_placeholders(&descriptor.issuer);
-    let issuer_claims = get_all_claims(jwt_under_validation.claims(), issuer_placeholders);
+    let issuer_claims = get_all_claims(&jws.claims, issuer_placeholders);
     let effective_issuer = replace_issuer_placeholders(&descriptor.issuer, &issuer_claims);
 
     verify_claims(&effective_issuer, &descriptor.client_id, &claims, salt)?;
 
-    // Pull the SSO stable-id claim before `verify` consumes `jwt_under_validation`;
-    // its value is only used below, once verification has succeeded.
+    // The value of the SSO stable-id claim is only used below, once verification
+    // has succeeded.
     let sso_stable_id = match &descriptor.sso {
         Some(SsoProvider {
             stable_identifier_claim: Some(claim),
             ..
-        }) => extract_string_claim(jwt_under_validation.claims(), claim),
+        }) => extract_string_claim(&jws.claims, claim),
         _ => None,
     };
 
     // Verify JWT signature against the matching key.
-    let kid = jwt_under_validation
-        .kid()
-        .ok_or(OpenIDJWTVerificationError::GenericError(
-            "JWT is missing kid".to_string(),
-        ))?;
+    let kid = jws.kid().ok_or(OpenIDJWTVerificationError::GenericError(
+        "JWT is missing kid".to_string(),
+    ))?;
     let cert = keys
         .iter()
         .find(|cert| cert.kid().is_some_and(|v| v == kid))
         .ok_or(OpenIDJWTVerificationError::GenericError(format!(
             "Certificate not found for {kid}"
         )))?;
-    jwt_under_validation
-        .verify(&JwsVerifierFn::from(verify_signature), cert)
+    verify_signature(&jws, cert)
         .map_err(|_| OpenIDJWTVerificationError::GenericError("Invalid signature".to_string()))?;
 
     // Destructure the verified claims. `aud` is intentionally dropped: it may be
@@ -337,9 +327,9 @@ pub(super) fn verify_and_build(
 
 fn create_rsa_public_key(jwk: &Jwk) -> Result<RsaPublicKey, String> {
     // Extract the RSA parameters (modulus 'n' and exponent 'e') from the JWK.
-    let JwkParamsRsa { n, e, .. } = jwk
-        .try_rsa_params()
-        .map_err(|_| "Unable to extract modulus and exponent")?;
+    let RsaParams { n, e } = jwk
+        .rsa_params()
+        .ok_or("Unable to extract modulus and exponent")?;
 
     // Decode the base64-url encoded modulus 'n' of the RSA public key.
     let n = BASE64_URL_SAFE_NO_PAD
@@ -359,38 +349,20 @@ fn create_rsa_public_key(jwk: &Jwk) -> Result<RsaPublicKey, String> {
     .map_err(|_| "Unable to construct RSA public key".into())
 }
 
-/// Verifier implementation for `identity_jose` that verifies the signature of a JWT.
-///
-/// - `input`: A `VerificationInput` struct containing the JWT's algorithm (`alg`),
-///   the signing input (payload to be hashed and verified), and the decoded signature.
-/// - `jwk`: A reference to a `Jwk` (JSON Web Key) that contains the RSA public key
-///   parameters (`n` and `e`) used to verify the JWT signature.
-#[allow(clippy::needless_pass_by_value)]
-fn verify_signature(input: VerificationInput, jwk: &Jwk) -> Result<(), SignatureVerificationError> {
-    // Ensure the algorithm specified in the JWT header matches the expected algorithm (RS256).
-    // If the algorithm does not match, return an UnsupportedAlg error.
-    // Additional algorithms can be implemented here if needed in the future.
-    if input.alg != RS256 {
-        return Err(SignatureVerificationErrorKind::UnsupportedAlg.into());
+/// Verify the RS256 signature of a JWT with the RSA public key in `jwk`.
+fn verify_signature(jws: &CompactJws, jwk: &Jwk) -> Result<(), String> {
+    // RS256 is the only accepted algorithm, whatever the JWT or the key names.
+    if jws.alg() != Some(RS256) || jwk.alg().is_some_and(|alg| alg != RS256) {
+        return Err("Unsupported algorithm".to_string());
     }
 
-    // Compute the SHA-256 hash of the JWT payload (the signing input).
-    // This hashed value will be used for signature verification.
-    let hashed_input = Sha256::digest(input.signing_input);
-
-    // Define the signature scheme to be used for verification (RSA PKCS#1 v1.5 with SHA-256).
-    let scheme = Pkcs1v15Sign::new::<Sha256>();
-
-    // Create RSA public key from JWK
-    let public_key = create_rsa_public_key(jwk).map_err(|_| {
-        SignatureVerificationError::new(SignatureVerificationErrorKind::KeyDecodingFailure)
-    })?;
-
-    // Verify the JWT signature using the RSA public key and the defined signature scheme.
-    // If the signature is invalid, return an InvalidSignature error.
-    public_key
-        .verify(scheme, &hashed_input, input.decoded_signature.as_ref())
-        .map_err(|_| SignatureVerificationErrorKind::InvalidSignature.into())
+    create_rsa_public_key(jwk)?
+        .verify(
+            Pkcs1v15Sign::new::<Sha256>(),
+            &Sha256::digest(jws.signing_input),
+            &jws.signature,
+        )
+        .map_err(|_| "Invalid signature".to_string())
 }
 
 fn verify_claims(
@@ -510,7 +482,6 @@ fn time() -> u64 {
 mod tests {
     use super::*;
     use candid::Principal;
-    use identity_jose::jwk::Jwk;
     use std::cell::Cell;
 
     // `VALID_JWT` was issued at `TEST_IAT_SECONDS` and expires at
@@ -647,6 +618,34 @@ mod tests {
             verify_and_build(&tampered, &descriptor(), &test_certs(), &test_salt()).unwrap_err();
         assert!(
             matches!(err, OpenIDJWTVerificationError::GenericError(msg) if msg.contains("Invalid signature"))
+        );
+    }
+
+    #[test]
+    fn should_reject_another_algorithm() {
+        let (_, unsigned) = VALID_JWT.split_once('.').unwrap();
+        let cert = &test_certs()[0];
+        for header in [
+            r#"{"kid":"dd125d5f462fbc6014aedab81ddf3bcedab70847"}"#,
+            r#"{"alg":"none"}"#,
+            r#"{"alg":"HS256"}"#,
+            r#"{"alg":"PS256"}"#,
+            r#"{"alg":"rs256"}"#,
+        ] {
+            let jwt = format!("{}.{unsigned}", BASE64_URL_SAFE_NO_PAD.encode(header));
+            assert_eq!(
+                verify_signature(&CompactJws::decode(&jwt).unwrap(), cert),
+                Err("Unsupported algorithm".to_string()),
+                "{header}"
+            );
+        }
+
+        let mut key = serde_json::to_value(cert).unwrap();
+        key["alg"] = "PS256".into();
+        let key: Jwk = serde_json::from_value(key).unwrap();
+        assert_eq!(
+            verify_signature(&CompactJws::decode(VALID_JWT).unwrap(), &key),
+            Err("Unsupported algorithm".to_string())
         );
     }
 

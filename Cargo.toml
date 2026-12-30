@@ -31,8 +31,8 @@ ic-cdk-timers = "0.10"
 
 ic-metrics-encoder = "1"
 ic-stable-structures = "0.6"
-ic-verifiable-credentials = { git = "https://github.com/dfinity/verifiable-credentials-sdk", rev = "b74c746ea5361af3da207a2c957be4a951f7a72c" }
 ic-canister-sig-creation = "1.1"
+ic-signature-verification = "0.3"
 pocket-ic = "16"
 pretty_assertions = "1.4.1"
 proptest = "1"

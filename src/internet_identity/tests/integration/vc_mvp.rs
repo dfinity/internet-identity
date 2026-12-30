@@ -1,30 +1,58 @@
 //! Tests related to prepare_id_alias and get_id_alias canister calls.
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use base64::Engine;
+use candid::Principal;
 use canister_tests::api::internet_identity as api;
 use canister_tests::flows;
 use canister_tests::framework::*;
 use ic_canister_sig_creation::{extract_raw_root_pk_from_der, CanisterSigPublicKey};
-use ic_verifiable_credentials::verify_credential_jws_with_canister_id;
-use identity_jose::jwk::JwkType;
-use identity_jose::jws::Decoder;
-use identity_jose::jwu::encode_b64;
+use ic_signature_verification::verify_canister_sig;
 use internet_identity_interface::internet_identity::types::vc_mvp::{
     GetIdAliasError, GetIdAliasRequest, PrepareIdAliasError, PrepareIdAliasRequest,
 };
 use internet_identity_interface::internet_identity::types::FrontendHostname;
 use pocket_ic::RejectResponse;
-use std::ops::Deref;
+use serde_json::{json, Value};
 
 fn verify_canister_sig_pk(credential_jws: &str, canister_sig_pk_der: &[u8]) {
-    let decoder: Decoder = Decoder::new();
-    let jws = decoder
-        .decode_compact_serialization(credential_jws.as_bytes(), None)
-        .expect("Failure decoding JWS credential");
-    let jws_header = jws.protected_header().expect("missing JWS header");
-    let jwk = jws_header.deref().jwk().expect("missing JWK in JWS header");
-    assert_eq!(jwk.alg(), Some("IcCs"));
-    assert_eq!(jwk.kty(), JwkType::Oct);
-    let jwk_params = jwk.try_oct_params().expect("missing JWK oct params");
-    assert_eq!(jwk_params.k, encode_b64(canister_sig_pk_der));
+    let header: Value = serde_json::from_slice(&decode_jws(credential_jws).header).unwrap();
+    assert_eq!(
+        header["jwk"],
+        json!({
+            "kty": "oct",
+            "alg": "IcCs",
+            "k": BASE64_URL_SAFE_NO_PAD.encode(canister_sig_pk_der),
+        })
+    );
+}
+
+/// Verifies the credential the way its receiver does, from the credential itself.
+fn verify_credential_jws_with_canister_id(
+    credential_jws: &str,
+    canister_id: &Principal,
+    root_pk_raw: &[u8],
+    time_ns: u64,
+) -> Result<(), String> {
+    let jws = decode_jws(credential_jws);
+    let header: Value = serde_json::from_slice(&jws.header).unwrap();
+    let canister_sig_pk_der = BASE64_URL_SAFE_NO_PAD
+        .decode(header["jwk"]["k"].as_str().unwrap())
+        .unwrap();
+    let canister_sig_pk = CanisterSigPublicKey::try_from(canister_sig_pk_der.as_slice())?;
+    if canister_sig_pk.canister_id != *canister_id {
+        return Err("signed by another canister".to_string());
+    }
+    verify_canister_sig(
+        &credential_signature_message(&jws),
+        &jws.signature,
+        &canister_sig_pk_der,
+        root_pk_raw,
+    )?;
+    let claims: Value = serde_json::from_slice(&jws.claims).unwrap();
+    if claims["exp"].as_u64().unwrap() <= time_ns / 1_000_000_000 {
+        return Err("credential expired".to_string());
+    }
+    Ok(())
 }
 
 // Verifies that a valid id_alias is created.
@@ -90,7 +118,7 @@ fn should_get_valid_id_alias() -> Result<(), RejectResponse> {
         &id_alias_credentials.rp_id_alias_credential.credential_jws,
         &canister_sig_pk.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_id_alias_credential_via_env(
@@ -105,7 +133,7 @@ fn should_get_valid_id_alias() -> Result<(), RejectResponse> {
             .credential_jws,
         &canister_sig_pk.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     Ok(())
@@ -204,7 +232,7 @@ fn should_get_different_id_alias_for_different_users() -> Result<(), RejectRespo
         &id_alias_credentials_1.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -213,14 +241,14 @@ fn should_get_different_id_alias_for_different_users() -> Result<(), RejectRespo
             .credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
         &id_alias_credentials_2.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -229,7 +257,7 @@ fn should_get_different_id_alias_for_different_users() -> Result<(), RejectRespo
             .credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     Ok(())
@@ -330,7 +358,7 @@ fn should_get_different_id_alias_for_different_relying_parties() -> Result<(), R
         &id_alias_credentials_1.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -339,14 +367,14 @@ fn should_get_different_id_alias_for_different_relying_parties() -> Result<(), R
             .credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
         &id_alias_credentials_2.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -355,7 +383,7 @@ fn should_get_different_id_alias_for_different_relying_parties() -> Result<(), R
             .credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
 
@@ -457,7 +485,7 @@ fn should_get_different_id_alias_for_different_issuers() -> Result<(), RejectRes
         &id_alias_credentials_1.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -466,14 +494,14 @@ fn should_get_different_id_alias_for_different_issuers() -> Result<(), RejectRes
             .credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
         &id_alias_credentials_2.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -482,7 +510,7 @@ fn should_get_different_id_alias_for_different_issuers() -> Result<(), RejectRes
             .credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
 
@@ -574,7 +602,7 @@ fn should_get_different_id_alias_for_different_flows() -> Result<(), RejectRespo
         &id_alias_credentials_1.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -583,14 +611,14 @@ fn should_get_different_id_alias_for_different_flows() -> Result<(), RejectRespo
             .credential_jws,
         &canister_sig_pk_1.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
         &id_alias_credentials_2.rp_id_alias_credential.credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
     verify_credential_jws_with_canister_id(
@@ -599,7 +627,7 @@ fn should_get_different_id_alias_for_different_flows() -> Result<(), RejectRespo
             .credential_jws,
         &canister_sig_pk_2.canister_id,
         &root_pk_raw,
-        time(&env) as u128,
+        time(&env),
     )
     .expect("external verification failed");
 

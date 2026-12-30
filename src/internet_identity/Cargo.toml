@@ -40,7 +40,6 @@ rand_chacha = { version = "0.3", default-features = false }
 captcha = { git = "https://github.com/dfinity/captcha", rev = "9c0d2dd9bf519e255eaa239d9f4e9fdc83f65391" }
 
 # OpenID deps
-identity_jose = { git = "https://github.com/dfinity/identity.rs.git", rev = "aa510ef7f441848d6c78058fe51ad4ad1d9bd5d8", default-features = false }
 url = { version = "2.5", default-features = false, features = ["std"] }
 idna = { version = "1.1", default-features = false, features = ["alloc", "compiled_data"] }
 
@@ -62,7 +61,6 @@ ic-certification.workspace = true
 ic-metrics-encoder.workspace = true
 ic-stable-structures.workspace = true
 ic-canister-sig-creation.workspace = true
-ic-verifiable-credentials.workspace = true
 ic-representation-independent-hash.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_vendor = "unknown", target_os = "unknown"))'.dependencies]
@@ -76,6 +74,7 @@ canister_tests.workspace = true
 regex.workspace = true
 pretty_assertions.workspace = true
 ic-response-verification.workspace = true
+ic-signature-verification.workspace = true
 # Property-based tests for the DKIM tag-contract facade in
 # `src/dkim/tag_checks.rs`: generate random `(DkimSignature,
 # DkimDnsRecord, now)` triples and assert the umbrella's verdict

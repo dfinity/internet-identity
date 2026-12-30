@@ -5,7 +5,6 @@ use crate::v2_api::authn_method_test_helpers::{
 };
 use candid::Principal;
 use canister_tests::{api::internet_identity as api, framework::*};
-use identity_jose::{jwk::Jwk, jws::Decoder};
 use internet_identity_interface::internet_identity::types::{
     ArchiveConfig, AuthnMethod, AuthnMethodData, AuthnMethodProtection, AuthnMethodPurpose,
     AuthnMethodSecuritySettings, DeployArchiveResult, InternetIdentityInit, OpenIdConfig,
@@ -1083,7 +1082,7 @@ impl Claims {
 
 #[derive(Serialize, Deserialize)]
 struct Certs {
-    keys: Vec<Jwk>,
+    keys: Vec<serde_json::Value>,
 }
 
 pub fn setup_canister(env: &PocketIc) -> Principal {
@@ -1291,10 +1290,7 @@ pub fn openid_google_test_data() -> (String, [u8; 32], Claims, u64, Principal, A
         107, 14, 204, 55, 92, 39, 93, 230, 53, 20, 153, 234, 70, 25, 120, 74, 136, 94, 251, 187,
         238, 96, 97, 180, 255, 135, 20, 149, 143, 27, 159, 83,
     ];
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .unwrap();
-    let claims: Claims = serde_json::from_slice(validation_item.claims()).unwrap();
+    let claims: Claims = serde_json::from_slice(&decode_jws(jwt).claims).unwrap();
     let test_time = 1740583715239;
     let test_principal = Principal::from_slice(&[
         211, 40, 186, 145, 43, 2, 6, 17, 232, 23, 22, 44, 51, 178, 233, 163, 131, 231, 82, 174, 66,
@@ -1337,10 +1333,7 @@ fn second_openid_google_test_data() -> (String, [u8; 32], Claims, u64, Principal
         73, 220, 36, 27, 90, 88, 236, 203, 175, 35, 73, 47, 62, 19, 239, 54, 105, 37, 123, 90, 175,
         248, 124, 179, 244, 231, 182, 142, 180, 139, 171, 253,
     ];
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .unwrap();
-    let claims: Claims = serde_json::from_slice(validation_item.claims()).unwrap();
+    let claims: Claims = serde_json::from_slice(&decode_jws(jwt).claims).unwrap();
     let test_time = 1741016902000;
     let test_principal = Principal::from_slice(&[
         189, 168, 196, 34, 223, 103, 250, 254, 55, 167, 15, 174, 41, 207, 68, 219, 125, 21, 215,
@@ -1384,10 +1377,7 @@ pub fn one_openid_microsoft_test_data(
         196, 116, 153, 227, 8, 104, 231, 67, 202, 28, 156, 132, 101, 84, 170, 111, 86, 233, 29, 54,
         230, 234, 243, 167, 159, 27, 102, 53, 166, 149, 172, 207,
     ];
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .unwrap();
-    let claims: Claims = serde_json::from_slice(validation_item.claims()).unwrap();
+    let claims: Claims = serde_json::from_slice(&decode_jws(jwt).claims).unwrap();
     let test_time = 1756808324000;
     let test_principal = Principal::from_slice(&[
         33, 56, 228, 195, 129, 228, 78, 174, 18, 66, 159, 91, 0, 114, 146, 13, 69, 50, 30, 206, 73,
@@ -1435,10 +1425,7 @@ fn openid_microsoft_same_as_one_but_different_principal_test_data(
         248, 17, 147, 158, 173, 176, 67, 222, 21, 206, 90, 244, 23, 215, 200, 214, 219, 39, 213,
         124, 225, 127, 112, 189, 122, 46, 84, 28, 4, 177, 98, 233,
     ];
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .unwrap();
-    let claims: Claims = serde_json::from_slice(validation_item.claims()).unwrap();
+    let claims: Claims = serde_json::from_slice(&decode_jws(jwt).claims).unwrap();
     let test_time = 1756809897000;
     let test_principal = Principal::from_slice(&[
         207, 89, 197, 37, 100, 13, 121, 8, 153, 196, 203, 90, 42, 72, 233, 220, 119, 173, 118, 203,
@@ -1482,10 +1469,7 @@ fn second_openid_microsoft_test_data() -> (String, [u8; 32], Claims, u64, Princi
         130, 72, 159, 133, 3, 151, 246, 106, 96, 151, 157, 243, 233, 14, 234, 0, 220, 62, 210, 94,
         76, 220, 218, 255, 97, 101, 136, 232, 156, 181, 30, 210,
     ];
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .unwrap();
-    let claims: Claims = serde_json::from_slice(validation_item.claims()).unwrap();
+    let claims: Claims = serde_json::from_slice(&decode_jws(jwt).claims).unwrap();
     let test_time = 1756808616000;
     // Same as `openid_microsoft_test_data`.
     let test_principal = Principal::from_slice(&[

@@ -82,6 +82,7 @@ mod email_inbound;
 mod email_recovery;
 mod http;
 mod ii_domain;
+mod jose;
 mod mcp;
 mod mcp_registration;
 
