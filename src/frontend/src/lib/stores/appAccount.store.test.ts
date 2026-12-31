@@ -1058,6 +1058,21 @@ describe("the answers of a silent 1-click window", () => {
     expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(false);
   });
 
+  it("still have to be for the account signed in after one the browser couldn't store", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(false);
+    await loadSilentPage();
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
+      false,
+    );
+    expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(true);
+  });
+
   it("don't decide which account a question opens on where they are only details", async () => {
     await loadSilentPage();
     app.claimSilentAnswer(detailsOf(ACCOUNT));

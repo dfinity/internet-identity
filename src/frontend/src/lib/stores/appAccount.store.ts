@@ -97,11 +97,11 @@ interface AccountAnswer {
   isSignIn: boolean;
 }
 
-/** Remembers an answer in this tab, in place of the earlier one to that app for
+/** Stores an answer in this tab, in place of the earlier one to that app for
  *  `effectiveOrigin` and of those it got over the same transport with another hint: that
  *  user is gone, also where the hint comes back later. Returns whether the browser stored
- *  it. */
-export const rememberAnswer = ({
+ *  it, and leaves the earlier answers as they are where it didn't. */
+const storeAnswer = ({
   channel,
   effectiveOrigin,
   account,
@@ -128,8 +128,6 @@ export const rememberAnswer = ({
     },
   ];
   try {
-    // Removed first, so an earlier answer never stays where this one can't be stored.
-    sessionStorage.removeItem(storeSessionStorageKey.SignedInAccounts);
     sessionStorage.setItem(
       storeSessionStorageKey.SignedInAccounts,
       JSON.stringify(accountAnswers, (_, value: unknown) =>
@@ -138,9 +136,21 @@ export const rememberAnswer = ({
     );
     return true;
   } catch {
-    // The next question then opens on the account the hint names, or else on the identity
-    // used last, and a silent 1-click window refuses the request.
     return false;
+  }
+};
+
+/** Remembers an answer that is sent to the app in any case. Where the browser can't store
+ *  it, the earlier answers are forgotten too, so none stays in its place: the next question
+ *  then opens on the account the hint names, or else on the identity used last. */
+export const rememberAnswer = (answer: AccountAnswer): void => {
+  if (storeAnswer(answer)) {
+    return;
+  }
+  try {
+    sessionStorage.removeItem(storeSessionStorageKey.SignedInAccounts);
+  } catch {
+    // A browser that refuses its storage has no earlier answers either.
   }
 };
 
@@ -537,7 +547,7 @@ export const claimSilentAnswer = (answer: AccountAnswer): boolean => {
     comparedAnswers.some(
       (earlierAnswer) => earlierAnswer.effectiveOrigin === effectiveOrigin,
     );
-  return rememberAnswer({ ...answer, isSignIn: shouldRememberAsSignIn });
+  return storeAnswer({ ...answer, isSignIn: shouldRememberAsSignIn });
 };
 
 let accountSelection: Promise<void> | undefined;
