@@ -11,7 +11,7 @@
 use super::verify::Descriptor;
 use super::OpenIdCredential;
 use super::{get_all_claims, get_issuer_placeholders, replace_issuer_placeholders, AudClaim};
-use identity_jose::jwk::Jwk;
+use crate::jose::Jwk;
 use internet_identity_interface::internet_identity::types::{
     OpenIdConfig, OpenIdEmailVerificationScheme,
 };
@@ -190,7 +190,11 @@ fn build_seed_jwk(pairs: &[(String, String)]) -> Result<Jwk, String> {
         map.insert(k.clone(), serde_json::Value::String(v.clone()));
     }
     let value = serde_json::Value::Object(map);
-    serde_json::from_value::<Jwk>(value).map_err(|e| format!("invalid seed JWK: {e}"))
+    let jwk: Jwk = serde_json::from_value(value).map_err(|e| format!("invalid seed JWK: {e}"))?;
+    if jwk.rsa_params().is_none() {
+        return Err("invalid seed JWK: not a complete RSA key".to_string());
+    }
+    Ok(jwk)
 }
 
 /// Build every JWK supplied via [`OpenIdConfig::seed_jwks`]: one [`Jwk`] per

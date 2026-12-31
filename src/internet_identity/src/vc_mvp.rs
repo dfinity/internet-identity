@@ -5,19 +5,16 @@ use ic_canister_sig_creation::signature_map::CanisterSigInputs;
 use ic_canister_sig_creation::CanisterSigPublicKey;
 use ic_cdk::api::time;
 use ic_certification::Hash;
-use ic_verifiable_credentials::issuer_api::{ArgumentValue, CredentialSpec};
-use ic_verifiable_credentials::{
-    build_credential_jwt, canister_sig_pk_from_vc_signing_input, did_for_principal,
-    vc_signing_input, vc_signing_input_to_jws, CredentialParams, II_CREDENTIAL_URL_PREFIX,
-    II_ISSUER_URL, VC_SIGNING_INPUT_DOMAIN,
-};
 use internet_identity_interface::internet_identity::types::vc_mvp::{
     GetIdAliasError, IdAliasCredentials, PreparedIdAlias, SignedIdAlias,
 };
 use internet_identity_interface::internet_identity::types::{FrontendHostname, IdentityNumber};
 use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+
+mod credential;
+
+use credential::{IdAliasClaims, CREDENTIAL_URL_PREFIX, SIGNING_INPUT_DOMAIN};
 
 pub struct AliasTuple {
     /// A temporary identity, used in attribute sharing flow.
@@ -60,23 +57,20 @@ pub async fn prepare_id_alias(
 
     // rp_signing_input is sent to the relying party.
     // The relying party needs to have the derivation origin to confirm where the principal is derived from.
-    let rp_signing_input = vc_signing_input(&id_alias_credential_jwt(&rp_tuple), &canister_sig_pk)
-        .expect("failed getting signing_input");
+    let rp_signing_input = id_alias_signing_input(&rp_tuple, &canister_sig_pk);
     // issuer_signing_input is sent to the relying party.
     // The issuer needs to have the derivation origin to confirm where the principal is derived from.
-    let issuer_signing_input =
-        vc_signing_input(&id_alias_credential_jwt(&issuer_tuple), &canister_sig_pk)
-            .expect("failed getting signing_input");
+    let issuer_signing_input = id_alias_signing_input(&issuer_tuple, &canister_sig_pk);
     state::signature_map_mut(|sigs| {
         sigs.add_signature(&CanisterSigInputs {
-            domain: VC_SIGNING_INPUT_DOMAIN,
+            domain: SIGNING_INPUT_DOMAIN,
             seed: &seed,
-            message: &rp_signing_input,
+            message: rp_signing_input.as_bytes(),
         });
         sigs.add_signature(&CanisterSigInputs {
-            domain: VC_SIGNING_INPUT_DOMAIN,
+            domain: SIGNING_INPUT_DOMAIN,
             seed: &seed,
-            message: &issuer_signing_input,
+            message: issuer_signing_input.as_bytes(),
         });
     });
     update_root_hash();
@@ -87,8 +81,8 @@ pub async fn prepare_id_alias(
 
     PreparedIdAlias {
         canister_sig_pk_der: ByteBuf::from(canister_sig_pk.to_der()),
-        rp_id_alias_jwt: String::from_utf8(rp_signing_input).unwrap(),
-        issuer_id_alias_jwt: String::from_utf8(issuer_signing_input).unwrap(),
+        rp_id_alias_jwt: rp_signing_input,
+        issuer_id_alias_jwt: issuer_signing_input,
     }
 }
 
@@ -102,7 +96,7 @@ pub fn get_id_alias(
     check_frontend_length(&dapps.issuer);
 
     state::assets_and_signatures(|cert_assets, sigs| {
-        let canister_sig_pk = canister_sig_pk_from_vc_signing_input(rp_id_alias_jwt.as_bytes())
+        let canister_sig_pk = credential::canister_sig_pk(rp_id_alias_jwt)
             .map_err(GetIdAliasError::NoSuchCredentials)?;
         let seed = canister_sig_pk.seed.as_slice();
 
@@ -111,7 +105,7 @@ pub fn get_id_alias(
         let id_issuer = delegation::get_principal(identity_number, dapps.issuer.clone());
 
         let rp_sig_inputs = CanisterSigInputs {
-            domain: VC_SIGNING_INPUT_DOMAIN,
+            domain: SIGNING_INPUT_DOMAIN,
             seed,
             message: rp_id_alias_jwt.as_bytes(),
         };
@@ -120,11 +114,10 @@ pub fn get_id_alias(
             .map_err(|err| {
                 GetIdAliasError::NoSuchCredentials(format!("rp_sig not found: {err}"))
             })?;
-        let rp_jws = vc_signing_input_to_jws(rp_id_alias_jwt.as_bytes(), &rp_sig)
-            .expect("failed constructing rp JWS");
+        let rp_jws = credential::jws(rp_id_alias_jwt, &rp_sig);
 
         let issuer_sig_inputs = CanisterSigInputs {
-            domain: VC_SIGNING_INPUT_DOMAIN,
+            domain: SIGNING_INPUT_DOMAIN,
             seed,
             message: issuer_id_alias_jwt.as_bytes(),
         };
@@ -133,8 +126,7 @@ pub fn get_id_alias(
             .map_err(|err| {
                 GetIdAliasError::NoSuchCredentials(format!("issuer_sig not found: {err}"))
             })?;
-        let issuer_jws = vc_signing_input_to_jws(issuer_id_alias_jwt.as_bytes(), &issuer_sig)
-            .expect("failed constructing issuer JWS");
+        let issuer_jws = credential::jws(issuer_id_alias_jwt, &issuer_sig);
 
         Ok(IdAliasCredentials {
             rp_id_alias_credential: SignedIdAlias {
@@ -151,33 +143,23 @@ pub fn get_id_alias(
     })
 }
 
-fn id_alias_credential_jwt(alias_tuple: &AliasTuple) -> String {
-    let expiration_timestamp_s: u32 =
-        ((time() + ID_ALIAS_VC_EXPIRATION_PERIOD_NS) / 1_000_000_000) as u32;
-    let params = CredentialParams {
-        spec: id_alias_credential_spec(alias_tuple.id_alias, &alias_tuple.derivation_origin),
-        subject_id: did_for_principal(alias_tuple.id_dapp),
-        credential_id_url: prepare_credential_id_new(alias_tuple),
-        issuer_url: II_ISSUER_URL.to_string(),
-        expiration_timestamp_s,
-    };
-    build_credential_jwt(params)
-}
-
-fn id_alias_credential_spec(id_alias: Principal, origin: &FrontendHostname) -> CredentialSpec {
-    let mut args = HashMap::new();
-    args.insert(
-        "hasIdAlias".to_string(),
-        ArgumentValue::String(id_alias.to_text()),
-    );
-    args.insert(
-        "derivationOrigin".to_string(),
-        ArgumentValue::String(origin.to_string()),
-    );
-    CredentialSpec {
-        credential_type: "InternetIdentityIdAlias".to_string(),
-        arguments: Some(args),
-    }
+fn id_alias_signing_input(
+    alias_tuple: &AliasTuple,
+    canister_sig_pk: &CanisterSigPublicKey,
+) -> String {
+    let now_ns = time();
+    credential::signing_input(
+        &IdAliasClaims {
+            id_alias: alias_tuple.id_alias,
+            id_dapp: alias_tuple.id_dapp,
+            derivation_origin: &alias_tuple.derivation_origin,
+            credential_id: &prepare_credential_id_new(alias_tuple),
+            issued_at_secs: now_ns / 1_000_000_000,
+            expires_at_secs: (now_ns + ID_ALIAS_VC_EXPIRATION_PERIOD_NS) / 1_000_000_000,
+        },
+        canister_sig_pk,
+    )
+    .expect("failed encoding the credential")
 }
 
 // Prepares a unique id for the given alias_tuple.
@@ -191,5 +173,5 @@ fn prepare_credential_id_new(alias_tuple: &AliasTuple) -> String {
     hasher.update(alias_tuple.id_alias.to_text());
     let hash: Hash = hasher.finalize().into();
     let alias_hash = format!("alias_hash:{}", hex::encode(hash));
-    format!("{II_CREDENTIAL_URL_PREFIX}{timestamp},{alias_hash}")
+    format!("{CREDENTIAL_URL_PREFIX}{timestamp},{alias_hash}")
 }

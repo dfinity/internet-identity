@@ -5,7 +5,7 @@ import type { LastUsedIdentity } from "$lib/stores/last-used-identities.store";
 import { jsonReplacer } from "./writable.store";
 import { z } from "zod";
 
-vi.mock("$app/environment", () => ({
+vi.mock("$app/env", () => ({
   browser: true, // Or false, depending on the test case
 }));
 

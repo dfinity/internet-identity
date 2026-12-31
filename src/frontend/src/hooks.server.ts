@@ -1,5 +1,5 @@
-import type { Handle, ServerInit } from "@sveltejs/kit";
-import { building } from "$app/environment";
+import type { Handle, ServerInit } from "@sveltejs/kit/hooks";
+import { building } from "$app/env";
 import { localeStore } from "$lib/stores/locale.store";
 import { execSync } from "child_process";
 

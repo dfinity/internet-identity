@@ -1,5 +1,4 @@
 import { isNullish, nonNullish } from "@dfinity/utils";
-import { minify } from "html-minifier-terser";
 import type { Plugin, ViteDevServer } from "vite";
 import viteCompression from "vite-plugin-compression2";
 import { forwardToReplica, readCanisterId, readReplicaPort } from "./utils.js";
@@ -35,16 +34,6 @@ export const compression = (): Plugin =>
     deleteOriginalAssets: true,
     include: /\.(js|woff2)$/,
   });
-
-/**
- * Minify HTML
- */
-export const minifyHTML = (): Plugin => ({
-  name: "minify-html",
-  async transformIndexHtml(html): Promise<string> {
-    return minify(html, { collapseWhitespace: true });
-  },
-});
 
 /**
  * Forwards requests to the local replica.

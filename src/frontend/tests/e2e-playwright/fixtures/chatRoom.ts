@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 import { Actor, AnonymousIdentity, HttpAgent } from "@icp-sdk/core/agent";
 import { IDL } from "@icp-sdk/core/candid";
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
@@ -168,3 +168,38 @@ export const someoneElseSends = async (text: string): Promise<void> => {
   const sender = await chatActor(Ed25519KeyIdentity.generate());
   await sender.chat_send(text);
 };
+
+export const test = base.extend<{
+  /** Puts the identity signed in to the test app in its room, so the app has somebody to
+   *  notify, and closes the app. The identity leaves the room when the test ends. */
+  joinTheRoom: () => Promise<void>;
+}>({
+  joinTheRoom: async ({ page }, use) => {
+    let hasJoined = false;
+    await use(async () => {
+      await page.goto(APP_URL);
+      // The app takes back what a member who is looking at the room was sent, and that
+      // call can land after the next message. A hidden page is not looking.
+      await page.evaluate(() =>
+        Object.defineProperty(document, "visibilityState", {
+          get: () => "hidden",
+        }),
+      );
+      await page.getByRole("button", { name: "Join", exact: true }).click();
+      hasJoined = true;
+      await expect(page.getByText("Joined as")).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.goto("about:blank");
+    });
+    if (!hasJoined) {
+      return;
+    }
+    // Internet Identity wakes only a few browsers at a time through a push service it
+    // does not know, such as the relay, so members left behind keep it from the next
+    // test's browser.
+    await page.goto(APP_URL);
+    await page.getByRole("button", { name: "Leave", exact: true }).click();
+    await expect(page.getByText("Not joined")).toBeVisible({ timeout: 30_000 });
+  },
+});

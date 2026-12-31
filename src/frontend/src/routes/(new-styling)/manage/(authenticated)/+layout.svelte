@@ -231,7 +231,7 @@
       window.location.pathname +
       window.location.search +
       (remaining.length > 0 ? `#${remaining}` : "");
-    replaceState(cleanUrl, page.state);
+    void replaceState(cleanUrl, page.state);
   });
 
   // Pre-fetch passkey credential ids

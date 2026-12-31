@@ -1,7 +1,7 @@
 import { storeLocalStorageKey } from "$lib/constants/store.constants";
 import { derived, fromStore, get, readable, Readable } from "svelte/store";
 import { writableStored } from "./writable.store";
-import { building } from "$app/environment";
+import { building } from "$app/env";
 import { i18n, MessageDescriptor } from "@lingui/core";
 import { MacroMessageDescriptor, ChoiceOptions } from "@lingui/core/macro";
 import {

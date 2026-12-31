@@ -1,4 +1,5 @@
-import type { ClientInit } from "@sveltejs/kit";
+import "$lib/polyfills";
+import type { ClientInit } from "@sveltejs/kit/hooks";
 import featureFlags from "$lib/state/featureFlags";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { mintSession } from "$lib/stores/session-delegation.store";

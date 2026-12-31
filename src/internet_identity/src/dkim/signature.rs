@@ -13,13 +13,16 @@
 
 use super::dns_record::KeyType;
 use super::types::Algorithm;
+use crate::rsa_key::rsa_public_key;
+use rsa::pkcs1::{self, RsaPublicKeyRef};
 use rsa::pkcs1v15::Signature as RsaSignature;
 use rsa::pkcs1v15::VerifyingKey as RsaVerifyingKey;
-use rsa::pkcs8::DecodePublicKey;
+use rsa::pkcs8::{spki, SubjectPublicKeyInfoRef};
+use rsa::sha2::Sha256 as RsaSha256;
 #[allow(unused_imports)]
 use rsa::signature::Verifier as RsaVerifierTrait;
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPublicKey;
+use rsa::PublicKey as RsaPublicKey;
 use sha2::{Digest, Sha256};
 
 /// Verification outcome for a single signature.
@@ -103,13 +106,12 @@ pub fn verify_signature_prehashed(
 fn prepare_rsa_verifier(
     key_bytes: &[u8],
     signature: &[u8],
-) -> Result<(RsaVerifyingKey<Sha256>, RsaSignature), VerifyOutcome> {
+) -> Result<(RsaVerifyingKey<RsaSha256>, RsaSignature), VerifyOutcome> {
     // DKIM publishes RSA keys in SubjectPublicKeyInfo (DER) — the
-    // X.509 wrapper around PKCS#1 RSAPublicKey. RustCrypto's
-    // `DecodePublicKey::from_public_key_der` does the right thing.
-    let key = RsaPublicKey::from_public_key_der(key_bytes)
+    // X.509 wrapper around PKCS#1 RSAPublicKey.
+    let key = rsa_public_key_from_spki(key_bytes)
         .map_err(|e| VerifyOutcome::MalformedKey(format!("RSA SPKI decode: {e}")))?;
-    let bits = key.n().bits();
+    let bits = key.n().bit_width_vartime() as usize;
     if bits < RSA_MIN_KEY_BITS {
         return Err(VerifyOutcome::RsaKeyTooSmall(bits));
     }
@@ -122,8 +124,25 @@ fn prepare_rsa_verifier(
     }
     let sig = RsaSignature::try_from(signature)
         .map_err(|e| VerifyOutcome::MalformedSignature(format!("RSA sig decode: {e}")))?;
-    let verifying_key = RsaVerifyingKey::<Sha256>::new(key);
+    let verifying_key = RsaVerifyingKey::<RsaSha256>::new(key);
     Ok((verifying_key, sig))
+}
+
+/// Unlike `DecodePublicKey` of the `rsa` crate, this refuses keys marked for
+/// RSASSA-PSS and leaves the accepted sizes to [`rsa_public_key`].
+fn rsa_public_key_from_spki(der: &[u8]) -> spki::Result<RsaPublicKey> {
+    let info = SubjectPublicKeyInfoRef::try_from(der)?;
+    info.algorithm.assert_algorithm_oid(pkcs1::ALGORITHM_OID)?;
+    if info.algorithm.parameters != pkcs1::ALGORITHM_ID.parameters {
+        return Err(spki::Error::KeyMalformed);
+    }
+    let bytes = info
+        .subject_public_key
+        .as_bytes()
+        .ok_or(spki::Error::KeyMalformed)?;
+    let key = RsaPublicKeyRef::try_from(bytes).map_err(|_| spki::Error::KeyMalformed)?;
+    rsa_public_key(key.modulus.as_bytes(), key.public_exponent.as_bytes())
+        .map_err(|_| spki::Error::KeyMalformed)
 }
 
 fn verify_rsa_sha256(key_bytes: &[u8], signed_data: &[u8], signature: &[u8]) -> VerifyOutcome {
@@ -309,15 +328,15 @@ mod tests {
     #[test]
     fn rsa_below_floor_is_rejected_with_actual_bits() {
         use rsa::pkcs8::EncodePublicKey;
-        use rsa::{RsaPrivateKey, RsaPublicKey};
+        use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 1024).expect("RSA 1024-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
         // Read the modulus bit length back through the same
         // `PublicKeyParts::n()` call the verifier uses, so the
         // assertion matches what the verifier saw.
-        let actual_bits = public_key.n().bits();
+        let actual_bits = public_key.n().bit_width_vartime() as usize;
         let spki_der = public_key.to_public_key_der().expect("encode SPKI DER");
 
         let outcome = verify_signature(
@@ -337,9 +356,9 @@ mod tests {
     #[test]
     fn rsa_at_floor_passes_size_gate() {
         use rsa::pkcs8::EncodePublicKey;
-        use rsa::{RsaPrivateKey, RsaPublicKey};
+        use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("RSA 2048-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
         let spki_der = public_key.to_public_key_der().expect("encode SPKI DER");
@@ -365,12 +384,12 @@ mod tests {
     #[test]
     fn prehashed_path_enforces_the_same_rsa_floor() {
         use rsa::pkcs8::EncodePublicKey;
-        use rsa::{RsaPrivateKey, RsaPublicKey};
+        use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 1024).expect("RSA 1024-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
-        let actual_bits = public_key.n().bits();
+        let actual_bits = public_key.n().bit_width_vartime() as usize;
         let spki_der = public_key.to_public_key_der().expect("encode SPKI DER");
 
         let outcome = verify_signature_prehashed(
@@ -382,5 +401,67 @@ mod tests {
         );
 
         assert_eq!(outcome, VerifyOutcome::RsaKeyTooSmall(actual_bits));
+    }
+
+    /// A SubjectPublicKeyInfo with the given algorithm and an odd modulus of
+    /// `bits` bits.
+    fn spki_der(oid: &str, bits: usize) -> Vec<u8> {
+        use rsa::pkcs8::der::asn1::{BitStringRef, UintRef};
+        use rsa::pkcs8::der::Encode;
+        use rsa::pkcs8::AlgorithmIdentifierRef;
+
+        let mut modulus = vec![0; bits.div_ceil(8)];
+        modulus[0] = 1 << ((bits - 1) % 8);
+        *modulus.last_mut().unwrap() |= 1;
+        let key = RsaPublicKeyRef {
+            modulus: UintRef::new(&modulus).unwrap(),
+            public_exponent: UintRef::new(&[1, 0, 1]).unwrap(),
+        }
+        .to_der()
+        .unwrap();
+        SubjectPublicKeyInfoRef {
+            algorithm: AlgorithmIdentifierRef {
+                oid: oid.parse().unwrap(),
+                parameters: pkcs1::ALGORITHM_ID.parameters,
+            },
+            subject_public_key: BitStringRef::from_bytes(&key).unwrap(),
+        }
+        .to_der()
+        .unwrap()
+    }
+
+    fn outcome_for_key(der: &[u8], signature_len: usize) -> VerifyOutcome {
+        verify_signature(
+            Algorithm::RsaSha256,
+            KeyType::Rsa,
+            der,
+            b"any signed data",
+            &vec![0; signature_len],
+        )
+    }
+
+    #[test]
+    fn rsa_key_sizes_are_limited_to_4096_bits() {
+        const RSA: &str = "1.2.840.113549.1.1.1";
+        assert_eq!(
+            outcome_for_key(&spki_der(RSA, 512), 64),
+            VerifyOutcome::RsaKeyTooSmall(512)
+        );
+        assert_eq!(
+            outcome_for_key(&spki_der(RSA, 4096), 512),
+            VerifyOutcome::BadSignature
+        );
+        assert!(matches!(
+            outcome_for_key(&spki_der(RSA, 4097), 513),
+            VerifyOutcome::MalformedKey(_)
+        ));
+    }
+
+    #[test]
+    fn an_rsa_key_marked_for_pss_is_refused() {
+        assert!(matches!(
+            outcome_for_key(&spki_der("1.2.840.113549.1.1.10", 2048), 256),
+            VerifyOutcome::MalformedKey(_)
+        ));
     }
 }

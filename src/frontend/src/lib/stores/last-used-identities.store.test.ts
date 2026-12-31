@@ -11,7 +11,7 @@ import type {
 import { AccountInfo } from "$lib/generated/internet_identity_types";
 
 // Mock the dependency: writableStored
-vi.mock("$app/environment", () => ({
+vi.mock("$app/env", () => ({
   browser: true, // Or false, depending on the test case
 }));
 

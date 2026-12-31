@@ -327,7 +327,7 @@ fn should_not_overwrite_persistent_state_with_next_anchor_v9() {
 
 #[test]
 fn should_persist_openid_jwks_across_reload() {
-    use identity_jose::jwk::Jwk;
+    use crate::jose::Jwk;
 
     let memory = VectorMemory::default();
     let mut storage = Storage::new((10_000, 3_784_873), memory.clone());

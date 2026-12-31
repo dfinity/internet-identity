@@ -17,13 +17,13 @@
 use super::domain::Domain;
 use super::verify::{Descriptor, SsoProvider};
 use super::OpenIDJWTVerificationError;
+use crate::jose::Jwk;
 use crate::openid::AudClaim;
 use crate::origin::ApplicationOrigin;
 use crate::single_flight_cache::{
     self, CacheConfig, Cached, FillOutcome, RetryBackoff, SingleFlightCache,
 };
 use crate::HOUR_NS;
-use identity_jose::jwk::Jwk;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 

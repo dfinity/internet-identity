@@ -124,15 +124,6 @@ const installOnThePhone = async ({
   return { relay, app, installUrl };
 };
 
-/** In the room, so the app has somebody to notify, and then away from it: a reader who
- *  is looking is never notified. */
-const joinTheRoomAndLeave = async (page: Page): Promise<void> => {
-  await page.goto(APP_URL);
-  await page.getByRole("button", { name: "Join", exact: true }).click();
-  await expect(page.getByText("Joined as")).toBeVisible();
-  await page.goto("about:blank");
-};
-
 /**
  * Waits for the app's own text to reach the screen, handing over the wake-ups it takes.
  *
@@ -273,10 +264,10 @@ test.describe("notifications on a Home Screen app", () => {
   test("are set up by installing the app, and arrive in it", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const { relay, app, installUrl } = await installOnThePhone({
       browser,
@@ -290,7 +281,7 @@ test.describe("notifications on a Home Screen app", () => {
     // entry and hands back at every launch.
     expect(installUrl).toContain("/ios-icp-alerts#");
 
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
 
     const before = await counted();
     await expectDelivery(
@@ -318,10 +309,10 @@ test.describe("notifications on a Home Screen app", () => {
     test("reach a second identity through the app the first one installed @slow", async ({
       browser,
       context,
-      page,
       testApp,
       identities,
       signInWithIdentity,
+      joinTheRoom,
     }) => {
       // The first identity installs it.
       const { relay, app } = await installOnThePhone({
@@ -367,7 +358,7 @@ test.describe("notifications on a Home Screen app", () => {
         "the second identity was sent to install an app the phone already has",
       ).toBe(false);
 
-      await joinTheRoomAndLeave(page);
+      await joinTheRoom();
 
       await expectDelivery(
         app,
@@ -448,10 +439,10 @@ test.describe("notifications on a Home Screen app", () => {
   test("come back after being turned off and on again @slow", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const { relay, app } = await installOnThePhone({
       browser,
@@ -461,7 +452,7 @@ test.describe("notifications on a Home Screen app", () => {
       signInWithIdentity,
     });
 
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
 
     // Turned off where the user turns it off, which is this identity's own switch and
     // never the app's subscription: the app keeps delivering for anyone else.
@@ -534,10 +525,10 @@ test.describe("notifications on a Home Screen app", () => {
   test("stop for an app switched off in the app's own list, until it is switched on again @slow", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const { relay, app } = await installOnThePhone({
       browser,
@@ -546,7 +537,7 @@ test.describe("notifications on a Home Screen app", () => {
       identityNumber: identities[0].identityNumber,
       signInWithIdentity,
     });
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
 
     await app.page.getByRole("button", { name: "Manage apps" }).click();
     await expectAppList(app.page);
@@ -651,11 +642,11 @@ test.describe("notifications on a Home Screen app", () => {
   test("are set up again after the list of apps is opened while the app was doing that", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
     holdCanisterCalls,
+    joinTheRoom,
   }) => {
     const { relay, app } = await installOnThePhone({
       browser,
@@ -664,7 +655,7 @@ test.describe("notifications on a Home Screen app", () => {
       identityNumber: identities[0].identityNumber,
       signInWithIdentity,
     });
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
     await losePushSubscription(app.page);
     const launchCalls = await holdCanisterCalls(
       "notification_app_anchors",
@@ -699,10 +690,10 @@ test.describe("notifications on a Home Screen app", () => {
   test("are offered again by an app switched off in the list, and come back on Allow or from the Continue screen @slow", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const { relay, app } = await installOnThePhone({
       browser,
@@ -753,7 +744,7 @@ test.describe("notifications on a Home Screen app", () => {
     await expectAppList(app.page);
     await expect(app.page.getByRole("switch")).toBeChecked();
 
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
     await expectDelivery(
       app,
       relay,
@@ -1016,10 +1007,10 @@ test.describe("notifications on a Home Screen app", () => {
   test("carry on from a launch the canister refuses the token on", async ({
     browser,
     context,
-    page,
     testApp,
     identities,
     signInWithIdentity,
+    joinTheRoom,
   }) => {
     const { relay, app, installUrl } = await installOnThePhone({
       browser,
@@ -1029,7 +1020,7 @@ test.describe("notifications on a Home Screen app", () => {
       signInWithIdentity,
     });
 
-    await joinTheRoomAndLeave(page);
+    await joinTheRoom();
 
     // A push service hands out a new endpoint whenever it likes, and only a launch
     // writes the new one, so moving it is how a launch that registered is told apart

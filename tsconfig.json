@@ -1,3 +1,6 @@
 {
-  "extends": ["./.svelte-kit/tsconfig.json", "./tsconfig.base.json"]
+  "extends": ["$app/tsconfig", "./tsconfig.base.json"],
+  "compilerOptions": {
+    "types": ["$app/types", "node", "vite/client", "vitest/globals"]
+  }
 }

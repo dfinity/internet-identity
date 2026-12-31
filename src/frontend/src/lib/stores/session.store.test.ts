@@ -4,7 +4,7 @@ import { Principal } from "@icp-sdk/core/principal";
 import { expect } from "vitest";
 import { Actor } from "@icp-sdk/core/agent";
 
-vi.mock("$app/environment", () => ({
+vi.mock("$app/env", () => ({
   browser: true,
 }));
 

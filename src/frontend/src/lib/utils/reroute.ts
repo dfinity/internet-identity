@@ -1,8 +1,8 @@
-import type { Reroute } from "@sveltejs/kit";
+import type { Reroute } from "@sveltejs/kit/hooks";
 import { WEBAUTHN_IFRAME_PATH } from "../../routes/iframe/webauthn/utils";
 import { DISCOVERABLE_PASSKEY_FLOW } from "$lib/state/featureFlags";
 import { get } from "svelte/store";
-import { building } from "$app/environment";
+import { building } from "$app/env";
 import { goto, replaceState } from "$app/navigation";
 
 export const reroute: Reroute = ({ url }) => {
@@ -36,7 +36,7 @@ export const manuallyReroute = async (): Promise<boolean> => {
     // Reroute to destination
     await goto(nextURL, { replaceState: true });
     // After rerouting, change the URL back to what the user expects to see
-    replaceState(currentURL, {});
+    await replaceState(currentURL, {});
   }
   return next !== undefined;
 };

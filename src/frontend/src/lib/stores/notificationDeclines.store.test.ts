@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lastUsedIdentitiesStore } from "./last-used-identities.store";
 import { notificationDeclinesStore } from "./notificationDeclines.store";
 
-vi.mock("$app/environment", () => ({ browser: true }));
+vi.mock("$app/env", () => ({ browser: true }));
 
 const IDENTITY = BigInt(10_000);
 const OTHER_IDENTITY = BigInt(20_000);

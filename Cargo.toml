@@ -31,8 +31,8 @@ ic-cdk-timers = "0.10"
 
 ic-metrics-encoder = "1"
 ic-stable-structures = "0.6"
-ic-verifiable-credentials = { git = "https://github.com/dfinity/verifiable-credentials-sdk", rev = "b74c746ea5361af3da207a2c957be4a951f7a72c" }
 ic-canister-sig-creation = "1.1"
+ic-signature-verification = "0.3"
 pocket-ic = "16"
 pretty_assertions = "1.4.1"
 proptest = "1"
@@ -47,10 +47,10 @@ serde_cbor = "0.11"
 sha2 = "0.10"
 hkdf = "0.12"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
-rsa = "0.9.10"
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
 minicbor = "1.0.0"
 
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "sha256", "pkcs8"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "sha256", "pkcs8"] }
 ed25519-dalek = { version = "2.2", default-features = false }
 
 # Certification

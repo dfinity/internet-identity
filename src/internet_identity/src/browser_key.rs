@@ -138,7 +138,7 @@ pub mod test_keys {
 
     /// The key as a browser registers it.
     pub fn public_key(key: &SigningKey) -> PublicKey {
-        spki(VerifyingKey::from(key).to_encoded_point(false).as_bytes())
+        spki(VerifyingKey::from(key).to_sec1_point(false).as_bytes())
     }
 
     /// A claim token as the identity that has the app mints one.
@@ -228,7 +228,7 @@ fn verify(key: &PublicKey, signature: &[u8], message: &[u8]) -> bool {
 
 fn verifying_key(key: &PublicKey) -> Option<VerifyingKey> {
     let verifying = VerifyingKey::from_public_key_der(key).ok()?;
-    let uncompressed = verifying.to_encoded_point(false);
+    let uncompressed = verifying.to_sec1_point(false);
     let point = key.len().checked_sub(uncompressed.as_bytes().len())?;
     (&key[point..] == uncompressed.as_bytes()).then_some(verifying)
 }
@@ -439,7 +439,7 @@ mod tests {
         let session = session_key(7);
         let compressed = spki(
             VerifyingKey::from(&current.signing)
-                .to_encoded_point(true)
+                .to_sec1_point(true)
                 .as_bytes(),
         );
 
@@ -453,6 +453,18 @@ mod tests {
             &session
         )
         .is_none());
+    }
+
+    #[test]
+    fn both_forms_of_a_signature_are_accepted() {
+        let key = signing_key(1);
+        let signature: Signature = key.sign(b"message");
+        let (r, s) = signature.split_scalars();
+        let other_form = Signature::from_scalars(r, -s).unwrap();
+
+        for signature in [signature, other_form] {
+            assert!(verify(&public_key(&key), &signature.to_bytes(), b"message"));
+        }
     }
 
     #[test]

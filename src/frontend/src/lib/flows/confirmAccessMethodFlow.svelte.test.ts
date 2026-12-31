@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("$app/environment", () => ({ browser: true }));
+vi.mock("$app/env", () => ({ browser: true }));
 
 // Hand-rolled Svelte-store contract so vi.hoisted can construct it
 // synchronously before the mock factory below runs.

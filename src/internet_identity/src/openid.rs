@@ -1,4 +1,5 @@
 use crate::delegation::{add_delegation_signature, der_encode_canister_sig_key};
+use crate::jose::CompactJws;
 use crate::origin::ApplicationOrigin;
 use crate::MINUTE_NS;
 use crate::{state, update_root_hash};
@@ -8,7 +9,6 @@ use ic_canister_sig_creation::{
 };
 use ic_cdk::api::time;
 use ic_certification::Hash;
-use identity_jose::jws::Decoder;
 use internet_identity_interface::internet_identity::types::attributes::AttributeScope;
 use internet_identity_interface::internet_identity::types::openid::{
     OpenIdCredentialAddError, OpenIdDelegationError,
@@ -426,21 +426,18 @@ pub fn app_sso_domain_status(domain: &Domain) -> AppSsoDomainStatus {
 pub(super) fn decode_iss_aud_claims(
     jwt: &str,
 ) -> Result<(String, AudClaim, Vec<u8>), OpenIDJWTVerificationError> {
-    let validation_item = Decoder::new()
-        .decode_compact_serialization(jwt.as_bytes(), None)
-        .map_err(|_| {
-            OpenIDJWTVerificationError::GenericError("Failed to decode JWT".to_string())
-        })?;
-    let PartialClaims { iss, aud } =
-        serde_json::from_slice(validation_item.claims()).map_err(|_| {
-            OpenIDJWTVerificationError::GenericError("Unable to decode claims".to_string())
-        })?;
+    let jws = CompactJws::decode(jwt).map_err(|_| {
+        OpenIDJWTVerificationError::GenericError("Failed to decode JWT".to_string())
+    })?;
+    let PartialClaims { iss, aud } = serde_json::from_slice(&jws.claims).map_err(|_| {
+        OpenIDJWTVerificationError::GenericError("Unable to decode claims".to_string())
+    })?;
     if aud.is_empty() {
         return Err(OpenIDJWTVerificationError::GenericError(
             "JWT has empty aud claim".to_string(),
         ));
     }
-    Ok((iss, aud, validation_item.claims().to_vec()))
+    Ok((iss, aud, jws.claims))
 }
 
 /// Resolve the anchor a verified OpenID credential signs into, scoped to the
@@ -630,10 +627,10 @@ mod tests {
         }
     }
 
-    pub(crate) fn test_certs() -> Vec<identity_jose::jwk::Jwk> {
+    pub(crate) fn test_certs() -> Vec<crate::jose::Jwk> {
         #[derive(serde::Deserialize)]
         struct Certs {
-            keys: Vec<identity_jose::jwk::Jwk>,
+            keys: Vec<crate::jose::Jwk>,
         }
         serde_json::from_str::<Certs>(r#"{"keys":[{"n": "jwstqI4w2drqbTTVRDriFqepwVVI1y05D5TZCmGvgMK5hyOsVW0tBRiY9Jk9HKDRue3vdXiMgarwqZEDOyOA0rpWh-M76eauFhRl9lTXd5gkX0opwh2-dU1j6UsdWmMa5OpVmPtqXl4orYr2_3iAxMOhHZ_vuTeD0KGeAgbeab7_4ijyLeJ-a8UmWPVkglnNb5JmG8To77tSXGcPpBcAFpdI_jftCWr65eL1vmAkPNJgUTgI4sGunzaybf98LSv_w4IEBc3-nY5GfL-mjPRqVCRLUtbhHO_5AYDpqGj6zkKreJ9-KsoQUP6RrAVxkNuOHV9g1G-CHihKsyAifxNN2Q","use": "sig","kty": "RSA","alg": "RS256","kid": "dd125d5f462fbc6014aedab81ddf3bcedab70847","e": "AQAB"}]}"#)
             .unwrap()

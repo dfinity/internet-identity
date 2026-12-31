@@ -1,6 +1,6 @@
+use crate::jose::Jwk;
 use ic_stable_structures::storable::Bound;
 use ic_stable_structures::Storable;
-use identity_jose::jwk::Jwk;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
@@ -9,7 +9,7 @@ use std::borrow::Cow;
 ///
 /// The keys are serialized as a JSON array — the exact `serde` shape used when
 /// the keys are fetched from the provider's `jwks_uri` — so values round-trip
-/// losslessly through `identity_jose::jwk::Jwk` and a seeded entry is
+/// losslessly through `crate::jose::Jwk` and a seeded entry is
 /// byte-for-byte identical to a fetched one.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StorableJwks {
@@ -46,12 +46,7 @@ mod tests {
         };
         let restored = StorableJwks::from_bytes(original.to_bytes());
 
-        // `Jwk` does not implement `PartialEq`, so compare via their canonical
-        // JSON serialization instead.
-        assert_eq!(
-            serde_json::to_string(&original).unwrap(),
-            serde_json::to_string(&restored).unwrap()
-        );
+        assert_eq!(restored.keys, original.keys);
     }
 
     #[test]

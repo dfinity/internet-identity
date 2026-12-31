@@ -12,9 +12,8 @@
 //! the configured refresh timer and the SSO cache fill.
 
 use super::{configured, sso};
+use crate::jose::{Jwk, RsaParams, RS256, SIGNATURE_USE};
 use crate::single_flight_cache::Cached;
-use identity_jose::jwk::{Jwk, JwkParamsRsa, JwkUse};
-use identity_jose::jws::JwsAlgorithm::RS256;
 
 /// Which JWK source backs a given provider, matched in exactly one place
 /// ([`read_jwks`]).
@@ -63,11 +62,11 @@ const JWKS_MAX_KEYS: usize = 20;
 const MAX_KID_LENGTH: usize = 255;
 
 /// Maximum base64url length of a kept key's modulus `n`: a 4096-bit modulus,
-/// the largest `rsa::RsaPublicKey` accepts.
+/// the largest `rsa_public_key` accepts.
 const MAX_RSA_MODULUS_LENGTH: usize = 683;
 
 /// Maximum base64url length of a kept key's public exponent `e`: five bytes,
-/// covering the largest exponent `rsa::RsaPublicKey` accepts (`2^33 - 1`).
+/// covering the largest exponent `rsa::PublicKey` accepts (`2^33 - 1`).
 const MAX_RSA_EXPONENT_LENGTH: usize = 7;
 
 #[cfg(not(test))]
@@ -123,28 +122,19 @@ pub(super) fn verifiable_keys(keys: Vec<Jwk>) -> Vec<Jwk> {
         let Some(kid) = key.kid() else {
             continue;
         };
-        let Ok(JwkParamsRsa { n, e, .. }) = key.try_rsa_params() else {
+        let Some(RsaParams { n, e }) = key.rsa_params() else {
             continue;
         };
-        let alg = key.alg();
         if kid.len() > MAX_KID_LENGTH
             || n.len() > MAX_RSA_MODULUS_LENGTH
             || e.len() > MAX_RSA_EXPONENT_LENGTH
-            || alg.is_some_and(|alg| alg != RS256.name())
-            || key.use_().is_some_and(|use_| use_ != JwkUse::Signature)
+            || key.alg().is_some_and(|alg| alg != RS256)
+            || key.use_().is_some_and(|use_| use_ != SIGNATURE_USE)
             || kept.iter().any(|k| k.kid() == Some(kid))
         {
             continue;
         }
-        let mut params = JwkParamsRsa::new();
-        params.n.clone_from(n);
-        params.e.clone_from(e);
-        let mut stripped = Jwk::from_params(params);
-        stripped.set_kid(kid);
-        if let Some(alg) = alg {
-            stripped.set_alg(alg);
-        }
-        kept.push(stripped);
+        kept.push(key.without_use());
     }
     kept
 }

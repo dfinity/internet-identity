@@ -16,7 +16,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
 use hkdf::Hkdf;
 use p256::ecdh::diffie_hellman;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::Sha256;
 
 use super::validation::{AuthSecret, SealedAuth, SubscriberKey};
@@ -35,7 +35,7 @@ const INFO_PREFIX: &[u8] = b"II webpush transport\0";
 pub(crate) fn public_key_of(transport_secret: &[u8; 32]) -> Vec<u8> {
     super::seed_pool::secret_key_from(transport_secret)
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec()
 }
@@ -58,7 +58,7 @@ pub(crate) fn open(
 
     let mut info = Vec::with_capacity(INFO_PREFIX.len() + 65 + 65);
     info.extend_from_slice(INFO_PREFIX);
-    info.extend_from_slice(transport.public_key().to_encoded_point(false).as_bytes());
+    info.extend_from_slice(transport.public_key().to_sec1_point(false).as_bytes());
     info.extend_from_slice(browser_key.as_slice());
 
     let derived = Hkdf::<Sha256>::new(None, &shared.raw_secret_bytes()[..]);
@@ -90,7 +90,7 @@ pub(crate) fn seal_auth(
     let browser = super::seed_pool::secret_key_from(browser_secret);
     let browser_public = browser
         .public_key()
-        .to_encoded_point(false)
+        .to_sec1_point(false)
         .as_bytes()
         .to_vec();
     let theirs = p256::PublicKey::from_sec1_bytes(transport_public).expect("a point");

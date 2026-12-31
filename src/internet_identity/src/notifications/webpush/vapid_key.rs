@@ -107,10 +107,10 @@ pub(crate) async fn fetch_public_key() -> Result<Vec<u8>, String> {
     .await
     .map_err(|(code, message)| format!("ecdsa_public_key: {code:?} {message}"))?;
 
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
     let point = p256::PublicKey::from_sec1_bytes(&answer.public_key)
         .map_err(|err| format!("the signing key is not a P-256 point: {err}"))?;
-    Ok(point.to_encoded_point(false).as_bytes().to_vec())
+    Ok(point.to_sec1_point(false).as_bytes().to_vec())
 }
 
 /// RFC 8292 §2: the header is fixed, so it is written once rather than built per JWT.

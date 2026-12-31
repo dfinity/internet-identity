@@ -92,6 +92,7 @@ use storable::account_reference_list::{
 };
 use storable::anchor_number_list::StorableAnchorNumberList;
 
+use crate::jose::Jwk;
 use ic_cdk::api::trap;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use ic_stable_structures::storable::Bound;
@@ -99,7 +100,6 @@ use ic_stable_structures::writer::Writer;
 use ic_stable_structures::{
     Memory, MinHeap, RestrictedMemory, StableBTreeMap, StableCell, Storable,
 };
-use identity_jose::jwk::Jwk;
 use internet_identity_interface::archive::types::BufferedEntry;
 use sha2::{Digest, Sha256};
 

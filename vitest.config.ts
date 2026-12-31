@@ -1,13 +1,12 @@
 import { UserConfig } from "vite";
 import { configDefaults, defineConfig } from "vitest/config";
-import { aliasConfig } from "./vite.config";
-import { sveltekit } from "@sveltejs/kit/vite";
+import { aliasConfig, sveltekitPlugin } from "./vite.config";
 
 export default defineConfig(({ mode }: UserConfig): UserConfig => ({
   resolve: {
     alias: aliasConfig,
   },
-  plugins: [sveltekit()],
+  plugins: [sveltekitPlugin()],
   test: {
     environment: "jsdom",
     exclude: [
