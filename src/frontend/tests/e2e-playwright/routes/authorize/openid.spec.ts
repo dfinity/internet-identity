@@ -434,13 +434,12 @@ test.describe("Authorize with 1-click OpenID", () => {
     }) => {
       const consent = attributeConsentView(authorizePage.page);
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
-      // Mixing 1-click-eligible keys with non-eligible / unknown ones takes
-      // the consent path instead of 1-click. The two scoped `name`
-      // requests render as separate rows (one per requested issuer); the
-      // user has to explicitly uncheck the alternate-issuer row to keep
-      // it out of the certified payload, which is what the assertions
-      // below verify.
+      // The sign-in shares the name of its own provider by itself, so the
+      // only question is the name from the other one. The user unchecks that
+      // row to keep it out of the certified payload, which is what the
+      // assertions above verify.
       await consent.waitForVisible();
+      await expect(consent.rows).toHaveCount(1);
       await consent.uncheckRow(`Test OpenID ${ALTERNATE_OPENID_PORT} name:`);
       await consent.continue();
     });

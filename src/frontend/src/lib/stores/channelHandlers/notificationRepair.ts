@@ -22,21 +22,27 @@ import {
   resolveOptIn,
 } from "$lib/utils/notifications/notificationState";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
-import { waitForStore } from "$lib/utils/utils";
+import { isCanisterError, waitForStore } from "$lib/utils/utils";
 import { showNotificationProbe } from "$lib/stores/notificationProbe.store";
 import {
   browserKeyActor,
   UnregisteredBrowserError,
 } from "$lib/utils/notifications/browserActor";
+import {
+  failureMessage,
+  recordFailure,
+} from "$lib/utils/notifications/notificationDiagnostics";
 import { showRepairFailure } from "$lib/utils/notifications/repairFailure";
+import { stopRepairChecks } from "$lib/utils/notifications/stopRepairChecks";
 import type { Principal } from "@icp-sdk/core/principal";
 
 /** How the check ended for the sign-in waiting on it: `done` whatever it found, `asked`
  *  where it showed the allow screen, which has no time limit, so what the sign-in minted
- *  before it may have run out, or `identity-changed` where the user switched identity or
+ *  before it may have run out, `declined` where the user chose not to allow notifications
+ *  on that screen, or `identity-changed` where the user switched identity or
  *  signed out meanwhile, so what the sign-in minted is for an identity that is no longer
  *  the one chosen. */
-export type RepairOutcome = "done" | "asked" | "identity-changed";
+export type RepairOutcome = "done" | "asked" | "declined" | "identity-changed";
 
 /** The longest the automated part of the check may hold a sign-in: two probes, each
  *  waiting until it has had its answer time, and what comes between them, with room to
@@ -102,7 +108,7 @@ export const repairNotificationPath = async ({
     CHECK_DEADLINE_MS,
   );
   let failure: unknown;
-  let isAsked = false;
+  let answer: Exclude<RepairOutcome, "identity-changed"> = "done";
   try {
     const outcome = await checkWithin(
       stopController.signal,
@@ -142,8 +148,31 @@ export const repairNotificationPath = async ({
       );
       clearTimeout(deadline);
       if (context !== undefined) {
-        isAsked = true;
-        await askToRepair(context, stopController.signal);
+        const isDeclined = await askToRepair(context, stopController.signal);
+        answer = isDeclined ? "declined" : "asked";
+        // Installed web apps the app disabled stay, so the next sign-in asks again.
+        if (
+          answer === "declined" &&
+          context.disabledInstalledApps === undefined &&
+          !isIdentityChanged
+        ) {
+          await checkWithin(
+            stopController.signal,
+            stopRepairChecks({
+              identityNumber,
+              actor,
+              onFailure: (error) => {
+                recordFailure(
+                  isCanisterError(error)
+                    ? "register-failed"
+                    : "subscribe-failed",
+                  failureMessage(error),
+                );
+                failure = error;
+              },
+            }),
+          );
+        }
       }
     }
   } catch (error) {
@@ -161,7 +190,7 @@ export const repairNotificationPath = async ({
     console.error(failure);
     showRepairFailure(failure);
   }
-  return isAsked ? "asked" : "done";
+  return answer;
 };
 
 /** Whether `origin` is a web page's, the only kind an app's notifications are for. */
@@ -322,11 +351,12 @@ const repairContext = async ({
 
 /** The allow screen, opened by the check rather than by the app, until it is answered or
  *  the identity it asks about is switched away from. A "Not now" also answers the app's
- *  own request, which would otherwise ask the same question right after. */
+ *  own request, which would otherwise ask the same question right after. Resolves with
+ *  whether the user declined. */
 const askToRepair = async (
   context: NotificationConsentContext,
   signal: AbortSignal,
-): Promise<void> => {
+): Promise<boolean> => {
   const { identityNumber, effectiveOrigin } = context;
   notificationConsentStore.setContext(context);
   try {
@@ -337,7 +367,7 @@ const askToRepair = async (
       waitForStore(notificationConsentSettledStore),
     );
     if (signal.aborted) {
-      return;
+      return false;
     }
     if (outcome === "declined") {
       const decline = get(isOneClickStore)
@@ -347,6 +377,7 @@ const askToRepair = async (
     } else {
       notificationDeclinesStore.forget(identityNumber, effectiveOrigin);
     }
+    return outcome === "declined";
   } finally {
     notificationConsentStore.clear();
   }

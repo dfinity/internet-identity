@@ -10,6 +10,9 @@ import { repairNotificationPath } from "./notificationRepair";
 import { notificationConsentStore } from "$lib/stores/notificationConsent.store";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
 import { UnregisteredBrowserError } from "$lib/utils/notifications/browserActor";
+import { currentBrowserId } from "$lib/stores/browser-key.store";
+import { browserNotificationsFunnel } from "$lib/utils/analytics/browserNotificationsFunnel";
+import { showRepairFailure } from "$lib/utils/notifications/repairFailure";
 import { get } from "svelte/store";
 import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
 
@@ -25,8 +28,17 @@ vi.mock("$lib/state/featureFlags", async (importOriginal) => {
   };
 });
 
+vi.mock("$lib/stores/browser-key.store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$lib/stores/browser-key.store")>()),
+  currentBrowserId: vi.fn(),
+}));
+vi.mock("$lib/utils/notifications/repairFailure", () => ({
+  showRepairFailure: vi.fn(),
+}));
+
 const IDENTITY_NUMBER = BigInt(10_000);
 const OTHER_IDENTITY_NUMBER = BigInt(10_001);
+const THIS_BROWSER_ID = 3;
 /** Inside the wait for a probe's answer. */
 const WHILE_THE_PROBE_WAITS_MS = 1_000;
 /** Past it, and short of the check's deadline. */
@@ -70,6 +82,34 @@ const silentInstalledApp: BrowserCalls = {
   remove_unanswered_pwa_webpush_subscriptions: () =>
     Promise.resolve({ Ok: null }),
   disable_notification_app: () => Promise.resolve({ Ok: null }),
+};
+
+/** This browser's own path is past its limit and its probe never answers, so the
+ *  check asks the user, on the steps that need a permission prompt. */
+const silentBrowser: BrowserCalls = {
+  ...silentInstalledApp,
+  get_notification_path_status: ({ path }) =>
+    Promise.resolve({
+      Ok: {
+        subscriptions:
+          "ThisBrowser" in path
+            ? [
+                {
+                  unanswered_pushes: [
+                    {
+                      count: 3,
+                      first_sent_at_ns: BigInt(0),
+                      is_past_limit: true,
+                    },
+                  ],
+                  probe_sent_at_ns: [BigInt(1)],
+                  has_probe_had_its_answer_time: true,
+                  is_disabled: [false],
+                },
+              ]
+            : [],
+      },
+    }),
 };
 
 const repair = () =>
@@ -243,33 +283,6 @@ describe("repairNotificationPath", () => {
 });
 
 describe("repairNotificationPath while the allow screen is prepared", () => {
-  /** This browser's own path is past its limit and its probe never answers, so the
-   *  check asks the user, on the steps that need a permission prompt. */
-  const silentBrowser: BrowserCalls = {
-    ...silentInstalledApp,
-    get_notification_path_status: ({ path }) =>
-      Promise.resolve({
-        Ok: {
-          subscriptions:
-            "ThisBrowser" in path
-              ? [
-                  {
-                    unanswered_pushes: [
-                      {
-                        count: 3,
-                        first_sent_at_ns: BigInt(0),
-                        is_past_limit: true,
-                      },
-                    ],
-                    probe_sent_at_ns: [BigInt(1)],
-                    has_probe_had_its_answer_time: true,
-                    is_disabled: [false],
-                  },
-                ]
-              : [],
-        },
-      }),
-  };
   /** Answers the check's consent read, then never answers the screen's. */
   const stallingActor = () => {
     let numReads = 0;
@@ -337,7 +350,10 @@ describe("repairNotificationPath on an iPhone", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    localStorage.clear();
     notificationConsentStore.clear();
+    notificationDeclinesStore.forget(IDENTITY_NUMBER, "https://app.example");
     if (originalAgent === undefined) {
       Reflect.deleteProperty(window.navigator, "userAgent");
     } else {
@@ -347,31 +363,6 @@ describe("repairNotificationPath on an iPhone", () => {
 
   it("tells the sign-in the identity changed when the user switches on the allow screen", async () => {
     // Nothing installed, and ICP Alerts never answers its probe.
-    const silentAlerts: BrowserCalls = {
-      ...silentInstalledApp,
-      get_notification_path_status: ({ path }) =>
-        Promise.resolve({
-          Ok: {
-            subscriptions:
-              "ThisBrowser" in path
-                ? [
-                    {
-                      unanswered_pushes: [
-                        {
-                          count: 3,
-                          first_sent_at_ns: BigInt(0),
-                          is_past_limit: true,
-                        },
-                      ],
-                      probe_sent_at_ns: [BigInt(1)],
-                      has_probe_had_its_answer_time: true,
-                      is_disabled: [false],
-                    },
-                  ]
-                : [],
-          },
-        }),
-    };
     const repaired = repairNotificationPath({
       identityNumber: IDENTITY_NUMBER,
       origin: "https://app.example",
@@ -379,7 +370,7 @@ describe("repairNotificationPath on an iPhone", () => {
       accountPrincipal: Principal.fromText("2vxsx-fae"),
       isInstalledApp: false,
       actor,
-      browserActor: () => Promise.resolve(silentAlerts),
+      browserActor: () => Promise.resolve(silentBrowser),
     });
     await vi.advanceTimersByTimeAsync(PAST_THE_PROBE_WAIT_MS);
     expect(get(notificationConsentStore)?.isRepair).toBe(true);
@@ -387,6 +378,86 @@ describe("repairNotificationPath on an iPhone", () => {
     signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
 
     await expect(repaired).resolves.toBe("identity-changed");
+  });
+
+  it("tells the sign-in the identity changed when the user switches while stopping the checks never answers", async () => {
+    const removeSubscription = vi.fn(() => new Promise<never>(() => {}));
+    vi.mocked(currentBrowserId).mockResolvedValue(THIS_BROWSER_ID);
+    const repaired = repairNotificationPath({
+      identityNumber: IDENTITY_NUMBER,
+      origin: "https://app.example",
+      frontendOrigin: "https://app.example",
+      accountPrincipal: Principal.fromText("2vxsx-fae"),
+      isInstalledApp: false,
+      actor: {
+        ...actor,
+        remove_webpush_subscription: removeSubscription,
+      } as unknown as ActorSubclass<_SERVICE>,
+      browserActor: () => Promise.resolve(silentBrowser),
+    });
+    await vi.advanceTimersByTimeAsync(PAST_THE_PROBE_WAIT_MS);
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(removeSubscription).toHaveBeenCalledOnce();
+
+    signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
+
+    await expect(repaired).resolves.toBe("identity-changed");
+  });
+
+  it("closes the screen at the press on Not now, and stays declined when stopping the checks then fails", async () => {
+    let failRemoval: (error: Error) => void = () => {};
+    const removeSubscription = vi.fn(
+      () =>
+        new Promise<never>((_, reject) => {
+          failRemoval = reject;
+        }),
+    );
+    vi.mocked(currentBrowserId).mockResolvedValue(THIS_BROWSER_ID);
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const triggerEvent = vi.spyOn(browserNotificationsFunnel, "trigger");
+    const repaired = repairNotificationPath({
+      identityNumber: IDENTITY_NUMBER,
+      origin: "https://app.example",
+      frontendOrigin: "https://app.example",
+      accountPrincipal: Principal.fromText("2vxsx-fae"),
+      isInstalledApp: false,
+      actor: {
+        ...actor,
+        remove_webpush_subscription: removeSubscription,
+      } as unknown as ActorSubclass<_SERVICE>,
+      browserActor: () => Promise.resolve(silentBrowser),
+    });
+    await vi.advanceTimersByTimeAsync(PAST_THE_PROBE_WAIT_MS);
+    const context = get(notificationConsentStore);
+    expect(context).toMatchObject({
+      isRepair: true,
+      disabledInstalledApps: undefined,
+    });
+
+    notificationConsentStore.settle(context, "declined");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(removeSubscription).toHaveBeenCalledOnce();
+    expect(get(notificationConsentStore)).toBeUndefined();
+
+    const removalError = new Error("the removal failed");
+    failRemoval(removalError);
+
+    await expect(repaired).resolves.toBe("declined");
+    expect(logError).toHaveBeenCalledWith(removalError);
+    await vi.waitFor(() =>
+      expect(showRepairFailure).toHaveBeenCalledWith(removalError),
+    );
+    expect(
+      JSON.parse(localStorage.getItem("ii-notification-diagnostics") ?? "{}"),
+    ).toMatchObject({
+      lastFailure: {
+        reason: "subscribe-failed",
+        message: "the removal failed",
+      },
+    });
+    expect(triggerEvent).not.toHaveBeenCalled();
   });
 });
 
@@ -412,6 +483,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
         },
       }),
   };
+  const removeSubscription = vi.fn(() => Promise.resolve({ Ok: null }));
   const repairDisabled = (isInstalledApp: boolean) =>
     repairNotificationPath({
       identityNumber: IDENTITY_NUMBER,
@@ -419,13 +491,19 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
       frontendOrigin: "https://app.example",
       accountPrincipal: Principal.fromText("2vxsx-fae"),
       isInstalledApp,
-      actor,
+      actor: {
+        ...actor,
+        remove_webpush_subscription: removeSubscription,
+      } as unknown as ActorSubclass<_SERVICE>,
       browserActor: () => Promise.resolve(disabledHere),
     });
 
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.mocked(currentBrowserId).mockResolvedValue(THIS_BROWSER_ID);
+    removeSubscription.mockClear();
     signedIn.set({ identityNumber: IDENTITY_NUMBER });
+    notificationDeclinesStore.forget(IDENTITY_NUMBER, "https://app.example");
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -458,7 +536,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     notificationConsentStore.settle(get(notificationConsentStore), "declined");
 
-    await expect(repaired).resolves.toBe("asked");
+    await expect(repaired).resolves.toBe("declined");
     expect(
       notificationDeclinesStore.isDeclined(
         IDENTITY_NUMBER,
@@ -528,7 +606,7 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
 
     notificationConsentStore.settle(get(notificationConsentStore), "declined");
 
-    await expect(repaired).resolves.toBe("asked");
+    await expect(repaired).resolves.toBe("declined");
     expect(
       notificationDeclinesStore.isDeclined(
         IDENTITY_NUMBER,
@@ -542,4 +620,20 @@ describe("repairNotificationPath from an installed web app its app disabled", ()
       ),
     ).toBe(true);
   });
+
+  it.each([
+    { answer: "declined", outcome: "declined" },
+    { answer: "enabled", outcome: "asked" },
+  ] as const)(
+    "keeps this browser's registration, and tells the sign-in $outcome where the user's answer is $answer",
+    async ({ answer, outcome }) => {
+      const repaired = repairDisabled(true);
+      await vi.advanceTimersByTimeAsync(WHILE_THE_PROBE_WAITS_MS);
+
+      notificationConsentStore.settle(get(notificationConsentStore), answer);
+
+      await expect(repaired).resolves.toBe(outcome);
+      expect(removeSubscription).not.toHaveBeenCalled();
+    },
+  );
 });

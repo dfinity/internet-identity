@@ -308,17 +308,13 @@ test.describe("Authorize with 1-click SSO", () => {
     });
 
     test("should omit attributes", async ({
-      attributeConsentView,
       authorizePage,
       signInWithOpenId,
       openIdUsers,
     }) => {
-      const consent = attributeConsentView(authorizePage.page);
+      // The sign-in shares the name by itself and the other keys have no value,
+      // so nothing is left to ask and no consent screen has to be answered.
       await signInWithOpenId(authorizePage.page, openIdUsers[0].id);
-      // Mixing 1-click-eligible keys with non-eligible / unknown ones takes
-      // the consent path instead of 1-click. The defaults (only `name`
-      // available) match the assertions below — just accept.
-      await consent.accept();
     });
   });
 

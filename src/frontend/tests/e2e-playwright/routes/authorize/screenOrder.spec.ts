@@ -871,6 +871,42 @@ test.describe("1-click sign-ins", () => {
       expect((await scriptedApp.response("shared")).result).toBeDefined();
     });
 
+    test(`asks a 1-click ${name} user only for details the sign-in does not share by itself`, async ({
+      openIdUsers,
+      signInWithOpenId,
+      attributeConsentView,
+      scriptedApp,
+      authorizeScreens,
+    }) => {
+      const user = openIdUsers[userIndex];
+      const authPage = await scriptedApp.open(
+        [
+          signInRequest(),
+          attributesRequest([ownEmailKey(user.issuer.url), "name"]),
+        ],
+        {
+          query: query(user.issuer.url),
+          signInAtProvider: (page) => signInWithOpenId(page, user.id),
+        },
+      );
+      const consent = attributeConsentView(authPage);
+      await expect(consent.row("Name:")).toBeVisible();
+      await expect(consent.rows).toHaveCount(1);
+
+      await consent.uncheckRow("Name:");
+      await consent.continue();
+
+      const sharedDetails = await scriptedApp.sharedDetails();
+      expect(sharedDetails).toContain(user.claims.email);
+      expect(sharedDetails).not.toContain(user.claims.name);
+      await authorizeScreens.expectShown(authPage, [
+        ...connectingScreens,
+        "redirect",
+        "attributes",
+        "redirect",
+      ]);
+    });
+
     test(`signs a 1-click ${name} app in as the identity switched to on its question`, async ({
       openIdUsers,
       signInWithOpenId,
@@ -1134,6 +1170,42 @@ test.describe("requests that fail", () => {
       "email prompt",
       "error",
     ]);
+  });
+
+  test("does not sign in when the details the user shares can't be signed", async ({
+    identities,
+    signInWithIdentity,
+    scriptedApp,
+    authorizeScreens,
+    holdCanisterCalls,
+  }) => {
+    const authPage = await scriptedApp.open([
+      signInRequest(),
+      attributesRequest(["email"]),
+      notificationsRequest(),
+    ]);
+    await continueAs(
+      identities[0].identityNumber,
+      signInWithIdentity,
+    )(authPage);
+    await expect(skipEmailButton(authPage)).toBeEnabled();
+    const signingCalls = await holdCanisterCalls("prepare_icrc3_attributes");
+    await skipEmailButton(authPage).click();
+    await declineNotificationsButton(authPage).click();
+    await signingCalls.waitForCall();
+    signingCalls.refuse();
+
+    await authorizeScreens.expectShown(authPage, [
+      "sign-in methods",
+      "account picker",
+      "email prompt",
+      "notifications",
+      "redirect",
+      "error",
+    ]);
+    await scriptedApp.expectUnanswered("sign-in");
+    await scriptedApp.expectUnanswered("attributes");
+    await scriptedApp.expectUnanswered("notifications");
   });
 });
 
@@ -1399,6 +1471,7 @@ test.describe("details shared as before", () => {
     sharing.refuse();
 
     await authorizeScreens.expectShown(authPage, ["account picker", "error"]);
+    await scriptedApp.expectUnanswered("sign-in");
     await scriptedApp.expectUnanswered("attributes");
   });
 
@@ -1443,6 +1516,7 @@ test.describe("details shared as before", () => {
       "redirect",
       "error",
     ]);
+    await scriptedApp.expectUnanswered("sign-in");
     await scriptedApp.expectUnanswered("attributes");
   });
 
