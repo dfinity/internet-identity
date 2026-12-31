@@ -330,7 +330,7 @@ mod tests {
         use rsa::pkcs8::EncodePublicKey;
         use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand_0_10::rngs::SysRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 1024).expect("RSA 1024-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
         // Read the modulus bit length back through the same
@@ -358,7 +358,7 @@ mod tests {
         use rsa::pkcs8::EncodePublicKey;
         use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand_0_10::rngs::SysRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("RSA 2048-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
         let spki_der = public_key.to_public_key_der().expect("encode SPKI DER");
@@ -386,7 +386,7 @@ mod tests {
         use rsa::pkcs8::EncodePublicKey;
         use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 
-        let mut rng = rand_0_10::rngs::SysRng;
+        let mut rng = rand::rngs::SysRng;
         let private_key = RsaPrivateKey::new(&mut rng, 1024).expect("RSA 1024-bit keygen");
         let public_key = RsaPublicKey::from(&private_key);
         let actual_bits = public_key.n().bit_width_vartime() as usize;

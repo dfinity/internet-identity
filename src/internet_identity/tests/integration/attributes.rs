@@ -1475,7 +1475,7 @@ pub(crate) struct FakeJwtInput<'a> {
 /// matching the binding that II's generic OpenID provider enforces.
 pub(crate) fn build_fake_google_jwt_and_jwks(input: FakeJwtInput) -> (String, String) {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use rand_0_10::{rngs::StdRng, SeedableRng};
+    use rand::{rngs::StdRng, SeedableRng};
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{RandomizedSigner, SignatureEncoding};
     use rsa::traits::PublicKeyParts;

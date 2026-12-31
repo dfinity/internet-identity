@@ -3074,7 +3074,7 @@ pub(crate) mod dkim_signer {
             // 2048-bit keys make for big tests but match real-world
             // DKIM. Smaller keys would also work; the verifier
             // accepts >= 1024 bits per design §5.6.
-            let mut rng = rand_0_10::rngs::SysRng;
+            let mut rng = rand::rngs::SysRng;
             let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("RSA keygen");
             let public_key = RsaPublicKey::from(&private_key);
             Self {
