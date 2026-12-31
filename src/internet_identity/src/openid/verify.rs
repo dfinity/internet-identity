@@ -15,13 +15,14 @@ use super::{
     OpenIDJWTVerificationError, OpenIdCredential, PRIVATE_RELAY_EMAIL_METADATA_KEY,
 };
 use crate::jose::{CompactJws, Jwk, RsaParams, RS256};
+use crate::rsa_key::rsa_public_key;
 use crate::secs_to_nanos;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use base64::Engine;
 use candid::Deserialize;
 use ic_stable_structures::Storable;
 use internet_identity_interface::internet_identity::types::MetadataEntryV2;
-use rsa::{Pkcs1v15Sign, RsaPublicKey};
+use rsa::{Pkcs1v15Sign, PublicKey as RsaPublicKey};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -342,11 +343,7 @@ fn create_rsa_public_key(jwk: &Jwk) -> Result<RsaPublicKey, String> {
         .map_err(|_| "Unable to decode exponent")?;
 
     // Construct the RSA public key using the decoded modulus and exponent.
-    RsaPublicKey::new(
-        rsa::BigUint::from_bytes_be(&n),
-        rsa::BigUint::from_bytes_be(&e),
-    )
-    .map_err(|_| "Unable to construct RSA public key".into())
+    rsa_public_key(&n, &e).map_err(|_| "Unable to construct RSA public key".into())
 }
 
 /// Verify the RS256 signature of a JWT with the RSA public key in `jwk`.
@@ -358,7 +355,7 @@ fn verify_signature(jws: &CompactJws, jwk: &Jwk) -> Result<(), String> {
 
     create_rsa_public_key(jwk)?
         .verify(
-            Pkcs1v15Sign::new::<Sha256>(),
+            Pkcs1v15Sign::new::<rsa::sha2::Sha256>(),
             &Sha256::digest(jws.signing_input),
             &jws.signature,
         )

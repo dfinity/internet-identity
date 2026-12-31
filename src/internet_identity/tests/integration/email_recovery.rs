@@ -3059,7 +3059,7 @@ pub(crate) struct SignedEmail {
 
 pub(crate) mod dkim_signer {
     use rsa::pkcs8::EncodePublicKey;
-    use rsa::{Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+    use rsa::{Pkcs1v15Sign, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
     use sha2::{Digest, Sha256};
 
     pub struct TestSigner {
@@ -3074,7 +3074,7 @@ pub(crate) mod dkim_signer {
             // 2048-bit keys make for big tests but match real-world
             // DKIM. Smaller keys would also work; the verifier
             // accepts >= 1024 bits per design §5.6.
-            let mut rng = rand::rngs::OsRng;
+            let mut rng = rand_0_10::rngs::SysRng;
             let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("RSA keygen");
             let public_key = RsaPublicKey::from(&private_key);
             Self {
@@ -3143,7 +3143,7 @@ pub(crate) mod dkim_signer {
             let digest: [u8; 32] = Sha256::digest(&hash_input).into();
             let sig = self
                 .private_key
-                .sign(Pkcs1v15Sign::new::<Sha256>(), &digest)
+                .sign(Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &digest)
                 .expect("RSA sign");
             let sig_b64 = base64_encode(&sig);
 
@@ -3254,7 +3254,7 @@ pub(crate) mod dkim_signer {
             let digest: [u8; 32] = Sha256::digest(&hash_input).into();
             let sig = self
                 .private_key
-                .sign(Pkcs1v15Sign::new::<Sha256>(), &digest)
+                .sign(Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &digest)
                 .expect("RSA sign");
             format!("{sig_value_no_b}{}", base64_encode(&sig))
         }

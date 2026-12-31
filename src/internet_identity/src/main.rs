@@ -89,6 +89,7 @@ mod mcp_registration;
 mod notifications;
 mod openid;
 mod origin;
+mod rsa_key;
 mod session_delegation;
 mod sessions;
 mod single_flight_cache;

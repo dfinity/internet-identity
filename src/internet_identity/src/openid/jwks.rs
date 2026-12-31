@@ -62,11 +62,11 @@ const JWKS_MAX_KEYS: usize = 20;
 const MAX_KID_LENGTH: usize = 255;
 
 /// Maximum base64url length of a kept key's modulus `n`: a 4096-bit modulus,
-/// the largest `rsa::RsaPublicKey` accepts.
+/// the largest `rsa_public_key` accepts.
 const MAX_RSA_MODULUS_LENGTH: usize = 683;
 
 /// Maximum base64url length of a kept key's public exponent `e`: five bytes,
-/// covering the largest exponent `rsa::RsaPublicKey` accepts (`2^33 - 1`).
+/// covering the largest exponent `rsa::PublicKey` accepts (`2^33 - 1`).
 const MAX_RSA_EXPONENT_LENGTH: usize = 7;
 
 #[cfg(not(test))]

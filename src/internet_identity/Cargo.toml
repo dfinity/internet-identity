@@ -14,7 +14,7 @@ serde.workspace = true
 serde_bytes.workspace = true
 serde_cbor.workspace = true
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
-sha2 = { workspace = true, features = ["oid"] }
+sha2.workspace = true
 hkdf.workspace = true
 aes-gcm.workspace = true
 base64.workspace = true
@@ -82,6 +82,7 @@ ic-signature-verification.workspace = true
 proptest.workspace = true
 flate2 = "1.0"
 getrandom = "0.2"
+rand_0_10 = { package = "rand", version = "0.10" }
 # Read-only delegation enforcement tests (`delegation_ingress.rs`): submit
 # real signed request envelopes to a `make_live` PocketIC endpoint. The
 # envelopes are hand-rolled (no ic-agent) because no released agent stack

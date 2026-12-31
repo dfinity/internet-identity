@@ -1475,17 +1475,17 @@ pub(crate) struct FakeJwtInput<'a> {
 /// matching the binding that II's generic OpenID provider enforces.
 pub(crate) fn build_fake_google_jwt_and_jwks(input: FakeJwtInput) -> (String, String) {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use rand_chacha::rand_core::SeedableRng;
+    use rand_0_10::{rngs::StdRng, SeedableRng};
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{RandomizedSigner, SignatureEncoding};
     use rsa::traits::PublicKeyParts;
-    use rsa::{RsaPrivateKey, RsaPublicKey};
+    use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
     use serde_json::json;
     use sha2::{Digest, Sha256};
 
     // Deterministic RSA keygen. 2048 bits matches the RSA key size Google uses for its
     // JWT signing keys. The seed is arbitrary.
-    let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(0xDEAD_BEEF_CAFE_BABE_u64);
+    let mut rng = StdRng::seed_from_u64(0xDEAD_BEEF_CAFE_BABE_u64);
     let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
     let public_key = RsaPublicKey::from(&private_key);
 
@@ -1530,15 +1530,15 @@ pub(crate) fn build_fake_google_jwt_and_jwks(input: FakeJwtInput) -> (String, St
     let claims_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
     let signing_input = format!("{header_b64}.{claims_b64}");
 
-    let signing_key = SigningKey::<Sha256>::new(private_key);
+    let signing_key = SigningKey::<rsa::sha2::Sha256>::new(private_key);
     let signature = signing_key.sign_with_rng(&mut rng, signing_input.as_bytes());
     let signature_b64 = URL_SAFE_NO_PAD.encode(signature.to_bytes());
 
     let jwt = format!("{signing_input}.{signature_b64}");
 
     // Build JWKS with the matching public key.
-    let n_b64 = URL_SAFE_NO_PAD.encode(public_key.n().to_bytes_be());
-    let e_b64 = URL_SAFE_NO_PAD.encode(public_key.e().to_bytes_be());
+    let n_b64 = URL_SAFE_NO_PAD.encode(public_key.n_bytes());
+    let e_b64 = URL_SAFE_NO_PAD.encode(public_key.e_bytes());
     let jwks = json!({
         "keys": [{
             "kty": "RSA",

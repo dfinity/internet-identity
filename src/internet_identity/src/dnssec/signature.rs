@@ -33,6 +33,7 @@
 use super::canonical::ds_digest_input;
 use super::types::DnssecError;
 use super::wire::{DNSKEY_RDATA_HEADER_LEN, DS_DIGEST_TYPE_SHA256, DS_RDATA_HEADER_LEN};
+use crate::rsa_key::rsa_public_key;
 // The `verify(...)` calls below resolve to inherent methods on the
 // individual verifying-key types. Bringing the `Verifier` traits
 // into scope makes the dispatch unambiguous — without these imports
@@ -46,11 +47,12 @@ use ed25519_dalek::Verifier as Ed25519VerifierTrait;
 use p256::ecdsa::signature::Verifier as P256VerifierTrait;
 use rsa::pkcs1v15::Signature as RsaSignature;
 use rsa::pkcs1v15::VerifyingKey as RsaVerifyingKey;
+use rsa::sha2::{Sha256 as RsaSha256, Sha512 as RsaSha512};
 #[allow(unused_imports)]
 use rsa::signature::Verifier as RsaVerifierTrait;
 use rsa::traits::PublicKeyParts;
-use rsa::{BigUint, RsaPublicKey};
-use sha2::{Digest, Sha256, Sha512};
+use rsa::PublicKey as RsaPublicKey;
+use sha2::{Digest, Sha256};
 
 // IANA DNSSEC algorithm numbers (RFC 8624 §3.1, registry maintained
 // by IANA at <https://www.iana.org/assignments/dns-sec-alg-numbers>).
@@ -104,7 +106,7 @@ fn verify_rsa_sha256(
     public_key: &[u8],
 ) -> Result<(), DnssecError> {
     verify_rsa(
-        RsaVerifyingKey::<Sha256>::new,
+        RsaVerifyingKey::<RsaSha256>::new,
         signed_data,
         signature,
         public_key,
@@ -120,7 +122,7 @@ fn verify_rsa_sha512(
     public_key: &[u8],
 ) -> Result<(), DnssecError> {
     verify_rsa(
-        RsaVerifyingKey::<Sha512>::new,
+        RsaVerifyingKey::<RsaSha512>::new,
         signed_data,
         signature,
         public_key,
@@ -145,8 +147,7 @@ where
     K: rsa::signature::Verifier<RsaSignature>,
 {
     let (e, n) = parse_rfc3110_rsa_key(public_key)?;
-    let pk = RsaPublicKey::new(BigUint::from_bytes_be(n), BigUint::from_bytes_be(e))
-        .map_err(|_| DnssecError::Malformed("invalid RSA public key"))?;
+    let pk = rsa_public_key(n, e).map_err(|_| DnssecError::Malformed("invalid RSA public key"))?;
 
     // RFC 8017 §8.2.2: a PKCS#1 v1.5 signature must be exactly as
     // long as the modulus. `rsa::Signature::try_from` would catch
@@ -202,7 +203,7 @@ fn parse_rfc3110_rsa_key(key: &[u8]) -> Result<(&[u8], &[u8]), DnssecError> {
 
     // `header_len + exp_len < key.len()` guarantees a non-empty
     // modulus (the exponent itself may technically be zero-length
-    // only in pathological encodings, but `RsaPublicKey::new` rejects
+    // only in pathological encodings, but `rsa_public_key` rejects
     // that case downstream).
     if header_len + exp_len >= key.len() {
         return Err(DnssecError::Malformed("RSA key shorter than declared"));
