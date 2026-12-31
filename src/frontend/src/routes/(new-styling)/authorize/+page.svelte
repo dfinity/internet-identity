@@ -46,6 +46,7 @@
 
   // --- OpenID resume imports ---
   import {
+    type AuthorizationContext,
     authorizationContextStore,
     authorizationStore,
     requestedMaxTimeToLiveStore,
@@ -307,17 +308,19 @@
   };
 
   /**
-   * Resolve once the dapp's effective origin is known. Pending `?sso=`/`?openid=`
+   * Resolve once the origin the dapp signs in at is known. Pending `?sso=`/`?openid=`
    * flows don't have it until the dapp's authorize request arrives; times out so
    * a non-conforming dapp can't hang the flow.
    */
-  const waitForEffectiveOrigin = (
+  const waitForSignInOrigin = (
     timeoutMs = 15_000,
   ): Promise<string | undefined> =>
     new Promise((resolve) => {
-      const current = get(authorizationStore)?.effectiveOrigin;
-      if (current !== undefined) {
-        resolve(current);
+      const getSignInOrigin = (context: AuthorizationContext | undefined) =>
+        context?.effectiveOrigin ?? context?.silentOneClickOrigin;
+      const currentOrigin = getSignInOrigin(get(authorizationStore));
+      if (currentOrigin !== undefined) {
+        resolve(currentOrigin);
         return;
       }
       let settled = false;
@@ -330,8 +333,9 @@
       };
       const timer = setTimeout(() => finish(undefined), timeoutMs);
       const unsubscribe = authorizationStore.subscribe((context) => {
-        if (context?.effectiveOrigin !== undefined) {
-          finish(context.effectiveOrigin);
+        const origin = getSignInOrigin(context);
+        if (origin !== undefined) {
+          finish(origin);
         }
       });
     });
@@ -430,7 +434,7 @@
     // `sso:<domain>` attributes.
     let sso: { origin: string } | undefined;
     if (ssoDomain !== null) {
-      const dappOrigin = await waitForEffectiveOrigin();
+      const dappOrigin = await waitForSignInOrigin();
       if (dappOrigin !== undefined) {
         sso = { origin: dappOrigin };
       }
@@ -497,9 +501,11 @@
         if (
           e instanceof SsoNormalLoginRequiredError &&
           ssoDomain !== null &&
-          sso !== undefined
+          sso !== undefined &&
+          // Unknown in a silent window that only asks for details, which shows no screen.
+          $authorizationStore?.effectiveOrigin !== undefined
         ) {
-          const dappOrigin = await waitForEffectiveOrigin();
+          const dappOrigin = await waitForSignInOrigin();
           const appOrigin =
             dappOrigin !== undefined
               ? remapToLegacyDomain(dappOrigin)

@@ -220,6 +220,25 @@ describe("an identity change while notifications are checked", () => {
   });
 });
 
+it("remembers who it signed an app in as in a pop-up", async () => {
+  sessionStorage.clear();
+  notificationCheck.outcomes = ["done"];
+
+  const { sent } = await runRequest();
+
+  expect(sent).toHaveLength(1);
+  expect(
+    JSON.parse(sessionStorage.getItem("ii-signed-in-accounts") ?? "[]"),
+  ).toEqual([
+    expect.objectContaining({
+      effectiveOrigin: ORIGIN,
+      identityNumber: "10000",
+      isSignIn: true,
+      isAnsweredByRedirect: false,
+    }),
+  ]);
+});
+
 describe("credentials minted before the allow screen", () => {
   afterEach(() => {
     notificationCheck.outcomes = [];

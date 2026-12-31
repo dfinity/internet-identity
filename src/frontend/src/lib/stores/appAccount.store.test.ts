@@ -23,6 +23,10 @@ vi.mock("$lib/stores/session.store", () => ({
 
 const ORIGIN = "https://app.example.com";
 const OTHER_ORIGIN = "https://other.example.com";
+/** The app, answered by redirecting this tab back to it. */
+const REDIRECT = { origin: ORIGIN, isAnsweredByRedirect: true };
+/** The app, answered in a window it opened. */
+const POPUP = { origin: ORIGIN, isAnsweredByRedirect: false };
 const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
 const OTHER_PRINCIPAL = "2vxsx-fae";
 const KNOWN_IDENTITY = BigInt(10_000);
@@ -89,6 +93,8 @@ const loadPage = async () => {
       signInAs(identityNumber);
       authorizationStore.authorize(Promise.resolve(undefined), "full-access");
     },
+    askSilentOneClick: (hint?: string) =>
+      authorizationPromptStore.set({ prompt: "none", isOneClick: true, hint }),
     setHint: (hint: string | undefined, isOneClick = false) =>
       authorizationPromptStore.set({ hint, isOneClick }),
     appAccountsForOrigin,
@@ -117,7 +123,7 @@ describe("selectAppAccount", () => {
     );
     app.setHint(HINT);
 
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
     expect(get(app.appAccountStore)).toEqual({
@@ -137,7 +143,7 @@ describe("selectAppAccount", () => {
     );
     app.setHint(HINT);
 
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
     expect(get(app.appAccountStore)).toEqual({
@@ -164,7 +170,7 @@ describe("selectAppAccount", () => {
       origin: ORIGIN,
     });
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     expect(get(app.appAccountStore)).toEqual({
       identityNumber: KNOWN_IDENTITY,
@@ -212,7 +218,7 @@ describe("selectAppAccount", () => {
       );
       app.setHint(hint);
 
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
 
       expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
       expect(get(app.appAccountStore)).toBeUndefined();
@@ -226,7 +232,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     await app.rememberAccountRename({
       identityNumber: KNOWN_IDENTITY,
@@ -255,7 +261,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     await app.rememberAccountRename({
       identityNumber: KNOWN_IDENTITY,
@@ -274,10 +280,10 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
     app.lastUsedIdentitiesStore.selectIdentity(LAST_USED_IDENTITY);
 
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
   });
@@ -297,7 +303,7 @@ describe("selectAppAccount", () => {
         { accountPrincipal: HINT },
       );
       app.setHint(HINT);
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
 
       await app.updateAppAccount({
         identityNumber: KNOWN_IDENTITY,
@@ -319,7 +325,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
     const controller = new AbortController();
 
     const updatePromise = app.updateAppAccount({
@@ -385,7 +391,7 @@ describe("selectAppAccount", () => {
         { accountPrincipal: HINT },
       );
       app.setHint(HINT);
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
       expect(get(app.appAccountStore)).toEqual({
         identityNumber: KNOWN_IDENTITY,
         accountNumber: undefined,
@@ -437,7 +443,7 @@ describe("selectAppAccount", () => {
         { accountPrincipal: HINT },
       );
       app.setHint(hint);
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
       const appAccount = get(app.appAccountStore);
       const pickedAccount = {
         identityNumber: LAST_USED_IDENTITY,
@@ -477,7 +483,7 @@ describe("selectAppAccount", () => {
       { accountPrincipal: HINT },
     );
     app.setHint(HINT);
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
     expect(get(app.isIdentitySwitchableStore)).toBe(false);
 
     app.receiveSignIn();
@@ -499,7 +505,7 @@ describe("selectAppAccount", () => {
     });
 
     it("finds the account and leaves the identity to the provider", async () => {
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
 
       expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
       expect(get(app.appAccountStore)).toEqual({
@@ -511,7 +517,7 @@ describe("selectAppAccount", () => {
     it("finds the account of an identity this browser doesn't list", async () => {
       app.lastUsedIdentitiesStore.removeIdentity(KNOWN_IDENTITY);
 
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
       expect(get(app.appAccountStore)?.accountNumber).toBe(BigInt(7));
 
       app.continueInRegularFlow();
@@ -525,7 +531,7 @@ describe("selectAppAccount", () => {
         if (moment === "before") {
           app.continueInRegularFlow();
         }
-        await app.selectAppAccount(ORIGIN, false);
+        await app.selectAppAccount(ORIGIN);
         if (moment === "after") {
           app.continueInRegularFlow();
         }
@@ -535,7 +541,7 @@ describe("selectAppAccount", () => {
     );
 
     it("drops a partial sign-in, so the regular screens sign in the identity they show", async () => {
-      await app.selectAppAccount(ORIGIN, false);
+      await app.selectAppAccount(ORIGIN);
       app.signInAs(LAST_USED_IDENTITY);
 
       app.continueInRegularFlow();
@@ -552,7 +558,7 @@ describe("selectAppAccount", () => {
     ])(
       "leaves the user no choice of identity once $identity identity signed in",
       async ({ identityNumber }) => {
-        await app.selectAppAccount(ORIGIN, false);
+        await app.selectAppAccount(ORIGIN);
 
         app.authorizeAs(identityNumber);
 
@@ -695,7 +701,12 @@ describe("a question that comes in a page load after the sign-in", () => {
     nextHint: string | undefined,
   ) => {
     app.setHint(hint);
-    app.rememberSignedInAccount(ORIGIN, ACCOUNT);
+    app.rememberAnswer({
+      channel: REDIRECT,
+      effectiveOrigin: ORIGIN,
+      account: ACCOUNT,
+      isSignIn: true,
+    });
     app = await loadPage();
     app.setHint(nextHint);
   };
@@ -706,7 +717,7 @@ describe("a question that comes in a page load after the sign-in", () => {
   ])("selects the account signed in with for $name", async ({ hint }) => {
     await signInThenLoadPage(hint, hint);
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
     expect(get(app.appAccountStore)).toEqual(ACCOUNT);
@@ -714,13 +725,15 @@ describe("a question that comes in a page load after the sign-in", () => {
   });
 
   it("selects the account of the last sign-in", async () => {
-    app.rememberSignedInAccount(ORIGIN, {
-      identityNumber: LAST_USED_IDENTITY,
-      accountNumber: undefined,
+    app.rememberAnswer({
+      channel: REDIRECT,
+      effectiveOrigin: ORIGIN,
+      account: { identityNumber: LAST_USED_IDENTITY, accountNumber: undefined },
+      isSignIn: true,
     });
     await signInThenLoadPage(undefined, undefined);
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(get(app.appAccountStore)).toEqual(ACCOUNT);
   });
@@ -732,7 +745,7 @@ describe("a question that comes in a page load after the sign-in", () => {
       { accountPrincipal: HINT },
     );
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(get(app.appAccountStore)?.identityNumber).toBe(LAST_USED_IDENTITY);
   });
@@ -741,29 +754,32 @@ describe("a question that comes in a page load after the sign-in", () => {
     { name: "after ten minutes", ageMs: 10 * 60_000, isRemembered: false },
     { name: "until then", ageMs: 10 * 60_000 - 1, isRemembered: true },
   ])(
-    "remembers the sign-in $name: $isRemembered",
+    "remembers the sign-in in a page loaded $name: $isRemembered",
     async ({ ageMs, isRemembered }) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       await signInThenLoadPage(undefined, undefined);
       vi.setSystemTime(Date.now() + ageMs);
+      app = await loadPage();
 
-      await app.selectAppAccount(ORIGIN, true);
+      await app.selectAppAccount(ORIGIN, REDIRECT);
 
       expect(get(app.appAccountStore) !== undefined).toBe(isRemembered);
     },
   );
 
   it("forgets the sign-in before where the browser can't store another one", async () => {
-    app.rememberSignedInAccount(ORIGIN, {
-      identityNumber: LAST_USED_IDENTITY,
-      accountNumber: undefined,
+    app.rememberAnswer({
+      channel: REDIRECT,
+      effectiveOrigin: ORIGIN,
+      account: { identityNumber: LAST_USED_IDENTITY, accountNumber: undefined },
+      isSignIn: true,
     });
     vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
     await signInThenLoadPage(undefined, undefined);
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(get(app.appAccountStore)).toBeUndefined();
   });
@@ -774,15 +790,49 @@ describe("a question that comes in a page load after the sign-in", () => {
       throw new DOMException("denied", "SecurityError");
     });
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
   });
 
-  it("does not tell another app about the sign-in", async () => {
+  it.each([
+    {
+      name: "a question for another origin",
+      effectiveOrigin: OTHER_ORIGIN,
+      channel: REDIRECT,
+    },
+    {
+      name: "a question of another app for the same origin",
+      effectiveOrigin: ORIGIN,
+      channel: { ...REDIRECT, origin: OTHER_ORIGIN },
+    },
+  ])("ignores the sign-in for $name", async ({ effectiveOrigin, channel }) => {
     await signInThenLoadPage(undefined, undefined);
 
-    await app.selectAppAccount(OTHER_ORIGIN, true);
+    await app.selectAppAccount(effectiveOrigin, channel);
+
+    expect(get(app.appAccountStore)).toBeUndefined();
+  });
+
+  it("selects in a pop-up the account it signed in with itself", async () => {
+    app.rememberAnswer({
+      channel: POPUP,
+      effectiveOrigin: ORIGIN,
+      account: ACCOUNT,
+      isSignIn: true,
+    });
+    app = await loadPage();
+
+    await app.selectAppAccount(ORIGIN, POPUP);
+
+    expect(app.selectedIdentityNumber()).toBe(KNOWN_IDENTITY);
+    expect(get(app.appAccountStore)).toEqual(ACCOUNT);
+  });
+
+  it("ignores in a pop-up the sign-in of the tab that opened it", async () => {
+    await signInThenLoadPage(undefined, undefined);
+
+    await app.selectAppAccount(ORIGIN, POPUP);
 
     expect(get(app.appAccountStore)).toBeUndefined();
   });
@@ -790,7 +840,7 @@ describe("a question that comes in a page load after the sign-in", () => {
   it("ignores the sign-in for a request that may not be about it", async () => {
     await signInThenLoadPage(undefined, undefined);
 
-    await app.selectAppAccount(ORIGIN, false);
+    await app.selectAppAccount(ORIGIN);
 
     expect(app.selectedIdentityNumber()).toBe(LAST_USED_IDENTITY);
     expect(get(app.appAccountStore)).toBeUndefined();
@@ -800,7 +850,7 @@ describe("a question that comes in a page load after the sign-in", () => {
     await signInThenLoadPage(undefined, undefined);
     app.lastUsedIdentitiesStore.removeIdentity(KNOWN_IDENTITY);
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(get(app.appAccountStore)).toBeUndefined();
   });
@@ -808,7 +858,228 @@ describe("a question that comes in a page load after the sign-in", () => {
   it("ignores what it cannot read", async () => {
     sessionStorage.setItem("ii-signed-in-accounts", '{"broken":');
 
-    await app.selectAppAccount(ORIGIN, true);
+    await app.selectAppAccount(ORIGIN, REDIRECT);
+
+    expect(get(app.appAccountStore)).toBeUndefined();
+  });
+});
+
+describe("the answers of a silent 1-click window", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const ACCOUNT = { identityNumber: KNOWN_IDENTITY, accountNumber: BigInt(7) };
+  const PRIMARY_ACCOUNT = {
+    identityNumber: KNOWN_IDENTITY,
+    accountNumber: undefined,
+  };
+  const OTHER_IDENTITY_ACCOUNT = {
+    identityNumber: LAST_USED_IDENTITY,
+    accountNumber: undefined,
+  };
+  type Answer = Parameters<typeof app.claimSilentAnswer>[0];
+  const signInAs = (
+    account: Answer["account"],
+    channel: Answer["channel"] = REDIRECT,
+  ): Answer => ({ channel, effectiveOrigin: ORIGIN, account, isSignIn: true });
+  const detailsOf = (
+    account: Answer["account"],
+    channel: Answer["channel"] = REDIRECT,
+  ): Answer => ({ ...signInAs(account, channel), isSignIn: false });
+
+  /** Loads the page anew, as every request over the redirect transport does. */
+  const loadSilentPage = async (hint?: string) => {
+    app = await loadPage();
+    app.askSilentOneClick(hint);
+  };
+
+  it.each([
+    {
+      name: "details of another account of the identity signed in",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: detailsOf(PRIMARY_ACCOUNT),
+      isAllowed: false,
+    },
+    {
+      name: "details of the account signed in",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: detailsOf(ACCOUNT),
+      isAllowed: true,
+    },
+    {
+      name: "a sign-in of another account than the details",
+      earlierAnswer: detailsOf(PRIMARY_ACCOUNT),
+      answer: signInAs(ACCOUNT),
+      isAllowed: false,
+    },
+    {
+      name: "details of another identity than the details before",
+      earlierAnswer: detailsOf(PRIMARY_ACCOUNT),
+      answer: detailsOf(OTHER_IDENTITY_ACCOUNT),
+      isAllowed: true,
+    },
+    {
+      name: "details of another account at another origin of the app",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: { ...detailsOf(PRIMARY_ACCOUNT), effectiveOrigin: OTHER_ORIGIN },
+      isAllowed: true,
+    },
+    {
+      name: "details of another identity at another origin of the app",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: {
+        ...detailsOf(OTHER_IDENTITY_ACCOUNT),
+        effectiveOrigin: OTHER_ORIGIN,
+      },
+      isAllowed: false,
+    },
+    {
+      name: "details of another identity for another app",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: {
+        ...detailsOf(OTHER_IDENTITY_ACCOUNT, {
+          ...REDIRECT,
+          origin: OTHER_ORIGIN,
+        }),
+        effectiveOrigin: OTHER_ORIGIN,
+      },
+      isAllowed: true,
+    },
+    {
+      name: "details of another identity in a pop-up of that tab",
+      earlierAnswer: signInAs(ACCOUNT),
+      answer: detailsOf(OTHER_IDENTITY_ACCOUNT, POPUP),
+      isAllowed: true,
+    },
+  ])(
+    "may be $name in the next page load: $isAllowed",
+    async ({ earlierAnswer, answer, isAllowed }) => {
+      await loadSilentPage();
+      expect(app.claimSilentAnswer(earlierAnswer)).toBe(true);
+      await loadSilentPage();
+
+      expect(app.claimSilentAnswer(answer)).toBe(isAllowed);
+    },
+  );
+
+  it("still have to be for the account signed in after details of it", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    app.claimSilentAnswer(detailsOf(ACCOUNT));
+    await loadSilentPage();
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
+      false,
+    );
+  });
+
+  it("still have to be for the account signed in after another app was answered at the same origin", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    app.claimSilentAnswer(
+      signInAs(OTHER_IDENTITY_ACCOUNT, { ...REDIRECT, origin: OTHER_ORIGIN }),
+    );
+    await loadSilentPage();
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
+      false,
+    );
+  });
+
+  it("are not compared with one from before another user, where the hint of that one comes back", async () => {
+    await loadSilentPage(HINT);
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    await loadSilentPage(OTHER_PRINCIPAL);
+    app.claimSilentAnswer({
+      ...signInAs(OTHER_IDENTITY_ACCOUNT),
+      effectiveOrigin: OTHER_ORIGIN,
+    });
+    await loadSilentPage(HINT);
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(true);
+  });
+
+  it("can be tried again for the same account where the first one never reached the app", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    await loadSilentPage();
+
+    expect(app.claimSilentAnswer(signInAs(ACCOUNT))).toBe(true);
+  });
+
+  it.each([
+    { transport: "a redirect", channel: REDIRECT },
+    { transport: "a pop-up that is used again", channel: POPUP },
+  ])(
+    "follow the user where they sign in as another identity on the screens of $transport",
+    async ({ channel }) => {
+      await loadSilentPage();
+      app.claimSilentAnswer(signInAs(ACCOUNT, channel));
+      app = await loadPage();
+      app.setHint(undefined);
+      app.rememberAnswer(signInAs(OTHER_IDENTITY_ACCOUNT, channel));
+      await loadSilentPage();
+
+      expect(
+        app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT, channel)),
+      ).toBe(true);
+      expect(app.claimSilentAnswer(detailsOf(ACCOUNT, channel))).toBe(false);
+    },
+  );
+
+  it.each([
+    { name: "a window that stays open", isReloaded: false, isAllowed: false },
+    { name: "a page loaded after that", isReloaded: true, isAllowed: true },
+  ])(
+    "may be for another identity after ten minutes in $name: $isAllowed",
+    async ({ isReloaded, isAllowed }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await loadSilentPage();
+      app.claimSilentAnswer(signInAs(ACCOUNT));
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      if (isReloaded) {
+        await loadSilentPage();
+      }
+
+      expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
+        isAllowed,
+      );
+    },
+  );
+
+  it("are refused where the browser can't store who they are for", async () => {
+    await loadSilentPage();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+
+    expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(false);
+  });
+
+  it("still have to be for the account signed in after one the browser couldn't store", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(signInAs(ACCOUNT));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(false);
+    await loadSilentPage();
+
+    expect(app.claimSilentAnswer(detailsOf(OTHER_IDENTITY_ACCOUNT))).toBe(
+      false,
+    );
+    expect(app.claimSilentAnswer(detailsOf(ACCOUNT))).toBe(true);
+  });
+
+  it("don't decide which account a question opens on where they are only details", async () => {
+    await loadSilentPage();
+    app.claimSilentAnswer(detailsOf(ACCOUNT));
+    app = await loadPage();
+    app.setHint(undefined);
+
+    await app.selectAppAccount(ORIGIN, REDIRECT);
 
     expect(get(app.appAccountStore)).toBeUndefined();
   });

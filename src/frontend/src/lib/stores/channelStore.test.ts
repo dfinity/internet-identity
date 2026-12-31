@@ -1,4 +1,12 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import "fake-indexeddb/auto";
 import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import { DelegationChain, ECDSAKeyIdentity } from "@icp-sdk/core/identity";
@@ -7,7 +15,12 @@ import { get, type Writable } from "svelte/store";
 import type { PrepareIcrc3AttributeRequest } from "$lib/generated/internet_identity_types";
 import type { AuthorizationFlow } from "$lib/stores/authorization.store";
 import type { getChannelRequestHandlers } from "$lib/stores/channelStore";
-import type { JsonRequest, JsonResponse } from "$lib/utils/transport/utils";
+import {
+  INTERACTION_REQUIRED_ERROR_CODE,
+  type JsonRequest,
+  type JsonResponse,
+} from "$lib/utils/transport/utils";
+import { remapToLegacyDomain } from "$lib/utils/urlUtils";
 
 vi.mock("$lib/globals", async () => {
   const { Principal } = await import("@icp-sdk/core/principal");
@@ -26,6 +39,18 @@ vi.mock("$lib/globals", async () => {
     notificationsEnabled: () => true,
   };
 });
+/** The canister, asked with a kept session, which it still holds. */
+vi.mock("@icp-sdk/core/agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@icp-sdk/core/agent")>();
+  return {
+    ...actual,
+    HttpAgent: { ...actual.HttpAgent, createSync: () => ({}) },
+    Actor: {
+      ...actual.Actor,
+      createActor: () => ({ check_session: () => Promise.resolve(true) }),
+    },
+  };
+});
 vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
@@ -42,8 +67,15 @@ const QUESTION_ORIGIN = "https://rrkah-fqaaa-aaaaa-aaaaq-cai.icp0.io";
 const ISSUER = "https://accounts.example.com";
 const SSO_DOMAIN = "example.org";
 const IDENTITY_NUMBER = BigInt(10_000);
+const OTHER_IDENTITY_NUMBER = BigInt(10_001);
+/** An account that every identity has at the app, next to its first one. */
+const SECOND_ACCOUNT_NUMBER = BigInt(7);
+/** Where the app gets its answers over the redirect transport. */
+const CALLBACK = `${APP_ORIGIN}/callback`;
 /** The principal the app knows the user by. */
 const HINT = "rwlgt-iiaaa-aaaaa-aaaaa-cai";
+/** The principal of the first account, where `HINT` is that of the second one. */
+const FIRST_ACCOUNT_PRINCIPAL = "rrkah-fqaaa-aaaaa-aaaaq-cai";
 const NONCE = btoa("n".repeat(32));
 
 const REGULAR: AuthorizationFlow = { type: "regular" };
@@ -171,6 +203,14 @@ const createActor = async () => {
   const respondWith = (value: unknown) => () => Promise.resolve({ Ok: value });
 
   return {
+    get_accounts: respondWith(
+      [[], [SECOND_ACCOUNT_NUMBER]].map((account_number) => ({
+        name: [],
+        origin: APP_ORIGIN,
+        account_number,
+        last_used: [],
+      })),
+    ),
     prepare_account_delegation: respondWith({ user_key, expiration }),
     get_account_delegation: respondWith(signed_delegation),
     prepare_account_session: respondWith({
@@ -224,10 +264,14 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     await import("$lib/stores/authorization.store");
   const { appAccountStore, authorizeOneClick } =
     await import("$lib/stores/appAccount.store");
-  const { rememberAppAccount } = await import("$lib/stores/app-session.store");
+  const {
+    purgeAppSessions,
+    rememberAppAccount,
+    rememberPrimaryAccountNumber,
+    storeAppSession,
+  } = await import("$lib/stores/app-session.store");
   const { lastUsedIdentitiesStore } =
     await import("$lib/stores/last-used-identities.store");
-  const { remapToLegacyDomain } = await import("$lib/utils/urlUtils");
   const { authorizeScreenStore } =
     await import("$lib/stores/authorizeScreen.store");
   const { attributeConsentStore } =
@@ -249,6 +293,8 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
   }
   const responses: JsonResponse[] = [];
   const steps: string[] = [];
+  const detailsAccountNumbers: PrepareIcrc3AttributeRequest["account_number"][] =
+    [];
   vi.spyOn(appWindow, "postMessage").mockImplementation(
     (response: JsonResponse) => {
       if (response.id !== "heartbeat") {
@@ -280,10 +326,13 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
     askOneClick: () => authorizationPromptStore.set({ isOneClick: true }),
     /** The canister calls and the answers to the app, in the order they were made. */
     steps,
+    /** The account of every details the canister was asked to certify. */
+    detailsAccountNumbers,
     send,
-    /** Opens the window with `prompt=none` and a 1-click sign-in in its URL. */
-    askSilentOneClick: () =>
-      authorizationPromptStore.set({ prompt: "none", isOneClick: true }),
+    /** Opens the window with `prompt=none`, a 1-click sign-in and `hint`, if any, in its
+     *  URL. */
+    askSilentOneClick: (hint?: string) =>
+      authorizationPromptStore.set({ prompt: "none", isOneClick: true, hint }),
     /** Opens the window with `hint`, in a browser that knows it as the user's first
      *  account at `origin`. */
     openWithHint: async (hint: string, origin: string) => {
@@ -300,12 +349,95 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
       );
       authorizationPromptStore.set({ hint });
     },
+    /** Keeps a session of `identityNumber` at the app, and no other one, for its first
+     *  account or the one with `accountNumber`. */
+    keepSession: async (identityNumber: bigint, accountNumber?: bigint) => {
+      await purgeAppSessions(IDENTITY_NUMBER);
+      await purgeAppSessions(OTHER_IDENTITY_NUMBER);
+      const sessionKey = await ECDSAKeyIdentity.generate();
+      const expiresAtMillis = Date.now() + 60 * 60 * 1000;
+      const chain = await DelegationChain.create(
+        await ECDSAKeyIdentity.generate(),
+        sessionKey.getPublicKey(),
+        new Date(expiresAtMillis),
+      );
+      const account = { identityNumber, accountNumber, origin: APP_ORIGIN };
+      await rememberAppAccount(account, { accountPrincipal: HINT });
+      await storeAppSession(account, {
+        keyPair: sessionKey.getKeyPair(),
+        chainJson: JSON.stringify(chain.toJSON()),
+        expiresAtMillis,
+        sessionId: BigInt(1),
+        accessLevel: "full-access",
+      });
+    },
+    /** Records the first account of `IDENTITY_NUMBER` at the app without a number, as a
+     *  sign-in before it got its name does. */
+    rememberFirstAccount: (accountPrincipal: string) =>
+      rememberAppAccount(
+        { identityNumber: IDENTITY_NUMBER, origin: APP_ORIGIN },
+        { accountPrincipal },
+      ),
+    /** Gives the first account of `IDENTITY_NUMBER` at the app `accountNumber`, as naming
+     *  it does. */
+    nameFirstAccount: (accountNumber: bigint) =>
+      rememberPrimaryAccountNumber({
+        identityNumber: IDENTITY_NUMBER,
+        accountNumber,
+        origin: APP_ORIGIN,
+      }),
     appAccount: () => get(appAccountStore),
     /** The origin the sign-in screens are open for. */
     requestOrigin: () => get(authorizationStore)?.effectiveOrigin,
+    silentOneClickOrigin: () => get(authorizationStore)?.silentOneClickOrigin,
     connect: () => {
       channelStore.establish();
       send({ jsonrpc: "2.0", id: "heartbeat", method: "icrc29_status" });
+    },
+    /** Loads the page with `requests` over the redirect transport, or without any as the
+     *  provider's redirect back does. Returns the answers the app got, once it did. */
+    visit: (requests?: JsonRequest[]) => {
+      const assign = vi.fn<(url: string) => void>();
+      const hash =
+        requests !== undefined
+          ? `#${new URLSearchParams({
+              message: JSON.stringify(requests),
+              callback: CALLBACK,
+              state: "state",
+            })}`
+          : "";
+      vi.stubGlobal("location", {
+        href: `${window.origin}/authorize${hash}`,
+        origin: window.origin,
+        pathname: "/authorize",
+        search: "",
+        hash,
+        assign,
+      });
+      // No app opened this page.
+      vi.stubGlobal("opener", null);
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ callbacks: [CALLBACK] })),
+      );
+      const storedFlow = sessionStorage.getItem("ii-icrc167-url-flow");
+      channelStore.establish(
+        requests === undefined && storedFlow !== null
+          ? {
+              allowedOrigin: APP_ORIGIN,
+              resumeToken: JSON.parse(storedFlow).resumeToken,
+            }
+          : undefined,
+      );
+      return (): JsonResponse[] => {
+        const [deliveryUrl] = assign.mock.calls.flat();
+        return deliveryUrl === undefined
+          ? []
+          : JSON.parse(
+              new URLSearchParams(new URL(deliveryUrl).hash.slice(1)).get(
+                "message",
+              ) ?? "[]",
+            );
+      };
     },
     isConnected: () => get(channelStore) !== undefined,
     /** Signs in and continues to the app, as the user does at a sign-in of kind `flow`.
@@ -323,6 +455,9 @@ const openPage = async (loadFirst?: () => Promise<unknown>) => {
             method,
             (request: PrepareIcrc3AttributeRequest) => {
               steps.push(method);
+              if (method === "prepare_icrc3_attributes") {
+                detailsAccountNumbers.push(request.account_number);
+              }
               return method === failingMethod
                 ? Promise.reject(new Error("refused"))
                 : call(request);
@@ -701,7 +836,7 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it.each(oneClickDetails)(
+  it.each(oneClickDetails.filter(({ name }) => name !== "consentAttributes"))(
     "answers $name asked for alone after a silent $flow.type sign-in",
     async ({ flow, name }) => {
       const page = await openPage();
@@ -717,21 +852,182 @@ describe("the order of an app's requests", () => {
     },
   );
 
-  it("opens no sign-in screens for details where a silent 1-click sign-in failed", async () => {
+  it.each([
+    { origin: "the app's own origin", icrc95DerivationOrigin: undefined },
+    {
+      origin: "another origin of the app",
+      icrc95DerivationOrigin: DERIVATION_ORIGIN,
+    },
+  ])(
+    "tells a silent 1-click sign-in that details are asked for $origin before it is done",
+    async ({ icrc95DerivationOrigin }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [APP_ORIGIN] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES.oneClickSsoAttributes;
+      page.send(
+        requestOf({
+          name: "oneClickSsoAttributes",
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin },
+        }),
+      );
+
+      await vi.waitFor(() =>
+        expect(page.silentOneClickOrigin()).toBe(
+          remapToLegacyDomain(icrc95DerivationOrigin ?? APP_ORIGIN),
+        ),
+      );
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.responses).toEqual([]);
+    },
+  );
+
+  it.each([
+    { flow: ONE_CLICK_OPENID, name: "consentAttributes" },
+    { flow: ONE_CLICK_SSO, name: "consentAttributes" },
+    { flow: REGULAR, name: "consentAttributes" },
+    { flow: REGULAR, name: "oneClickOpenIdAttributes" },
+    { flow: REGULAR, name: "oneClickSsoAttributes" },
+  ] as const)(
+    "refuses $name in a silent 1-click window that ends in a $flow.type sign-in",
+    async ({ flow, name }) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+      expect(page.responses).toEqual([
+        expect.objectContaining({
+          id: name,
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ]);
+      expect(questions).toEqual([]);
+      expect(page.requestOrigin()).toBeUndefined();
+      expect(page.errors).toEqual([]);
+    },
+  );
+
+  it("refuses an empty list of keys in a silent 1-click window that ends in a regular sign-in", async () => {
     const page = await openPage();
     page.askSilentOneClick();
-    page.answerQuestions();
+    const questions = page.answerQuestions();
     page.connect();
-    const orderCase = {
-      name: "consentAttributes",
-      ...ORDER_CASES.consentAttributes,
-    };
-    page.send(requestOf(orderCase));
+    page.send(
+      requestOf({
+        name: "consentAttributes",
+        ...ORDER_CASES.consentAttributes,
+        params: { keys: [], nonce: NONCE },
+      }),
+    );
     await page.continueToApp(REGULAR);
 
-    await expectOneResultEach(page.responses, [orderCase]);
+    await vi.waitFor(() => expect(page.responses).toHaveLength(1));
+    expect(page.responses).toEqual([
+      expect.objectContaining({
+        error: {
+          code: INTERACTION_REQUIRED_ERROR_CODE,
+          message: "Interaction required",
+        },
+      }),
+    ]);
+    expect(questions).toEqual([]);
     expect(page.requestOrigin()).toBeUndefined();
+    expect(page.errors).toEqual([]);
   });
+
+  it.each([
+    {
+      name: "oneClickSsoAttributes",
+      outcome: "shows an error",
+      responses: [],
+      errors: ["unverified-origin"],
+    },
+    {
+      name: "consentAttributes",
+      outcome: "refuses the request",
+      responses: [
+        expect.objectContaining({
+          error: {
+            code: INTERACTION_REQUIRED_ERROR_CODE,
+            message: "Interaction required",
+          },
+        }),
+      ],
+      errors: [],
+    },
+  ] as const)(
+    "$outcome where $name is asked for an origin the app may not use in a silent 1-click window",
+    async ({ name, responses, errors }) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(Response.json({ alternativeOrigins: [] })),
+      );
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      const { params, ...orderCase } = ORDER_CASES[name];
+      page.send(
+        requestOf({
+          name,
+          ...orderCase,
+          params: { ...params, icrc95DerivationOrigin: DERIVATION_ORIGIN },
+        }),
+      );
+      await page.continueToApp(ONE_CLICK_SSO);
+
+      await vi.waitFor(() =>
+        expect([...page.responses, ...page.errors]).toHaveLength(1),
+      );
+      expect(page.responses).toEqual(responses);
+      expect(page.errors).toEqual(errors);
+      expect(questions).toEqual([]);
+      expect(page.silentOneClickOrigin()).toBeUndefined();
+    },
+  );
+
+  it.each([ONE_CLICK_OPENID, ONE_CLICK_SSO])(
+    "refuses details a silent $type sign-in doesn't approve, and still sends the sign-in the app asks for",
+    async (flow) => {
+      const page = await openPage();
+      page.askSilentOneClick();
+      const questions = page.answerQuestions();
+      page.connect();
+      for (const name of ["delegation", "consentAttributes"] as const) {
+        page.send(requestOf({ name, ...ORDER_CASES[name] }));
+      }
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(page.responses).toHaveLength(2));
+      expect(page.responses).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "delegation",
+            result: expect.anything(),
+          }),
+          expect.objectContaining({
+            id: "consentAttributes",
+            error: {
+              code: INTERACTION_REQUIRED_ERROR_CODE,
+              message: "Interaction required",
+            },
+          }),
+        ]),
+      );
+      expect(questions).toEqual([]);
+      expect(page.errors).toEqual([]);
+    },
+  );
 
   it.each(oneClickDetails)(
     "answers $name asked for alone where a $flow.type sign-in ends while the app's origin is checked",
@@ -839,6 +1135,22 @@ describe("the order of an app's requests", () => {
     expect(questions).toEqual(["attributes"]);
   });
 
+  it("asks for details asked for alone where no account of the app is known", async () => {
+    const page = await openPage();
+    const questions = page.answerQuestions();
+    page.connect();
+    const orderCase = {
+      name: "consentAttributes",
+      ...ORDER_CASES.consentAttributes,
+    };
+    page.send(requestOf(orderCase));
+    await vi.waitFor(() => expect(page.requestOrigin()).toBe(APP_ORIGIN));
+    await page.continueToApp(REGULAR);
+
+    await expectOneResultEach(page.responses, [orderCase]);
+    expect(questions).toEqual(["attributes"]);
+  });
+
   it("answers every request where a request handler is loaded before the channel", async () => {
     const page = await openPage(
       () => import("$lib/stores/channelHandlers/attributes"),
@@ -902,6 +1214,356 @@ describe("the order of an app's requests", () => {
       expect(page.responses).toEqual([]);
     },
   );
+});
+
+describe("a silent 1-click window of an app with a kept session", () => {
+  const SESSION = requestOf({
+    name: "sessionDelegation",
+    ...ORDER_CASES.sessionDelegation,
+  });
+  const NAMED_DETAILS = [
+    {
+      flow: ONE_CLICK_OPENID,
+      details: requestOf({
+        name: "details",
+        ...ORDER_CASES.oneClickOpenIdAttributes,
+      }),
+    },
+    {
+      flow: ONE_CLICK_SSO,
+      details: requestOf({
+        name: "details",
+        ...ORDER_CASES.oneClickSsoAttributes,
+      }),
+    },
+  ];
+  const DETAILS = [
+    ...NAMED_DETAILS.map((namedDetails) => ({
+      ...namedDetails,
+      keys: "the email address",
+    })),
+    ...NAMED_DETAILS.map(({ flow, details }) => ({
+      flow,
+      details: { ...details, params: { keys: [], nonce: NONCE } },
+      keys: "an empty list of keys",
+    })),
+  ];
+  const refusedResponse = expect.objectContaining({
+    error: expect.objectContaining({ code: INTERACTION_REQUIRED_ERROR_CODE }),
+  });
+  const answeredResponse = expect.objectContaining({
+    result: expect.anything(),
+  });
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+    sessionStorage.clear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  describe.each(DETAILS)("$keys, $flow.type sign-in", ({ flow, details }) => {
+    it.each([
+      { first: "the session", requests: [SESSION, details] },
+      { first: "the details", requests: [details, SESSION] },
+    ])(
+      "gets only $first where those are answered first and the other is of another identity",
+      async ({ requests: [firstRequest, secondRequest] }) => {
+        const page = await openPage();
+        await page.keepSession(OTHER_IDENTITY_NUMBER);
+        page.askSilentOneClick();
+        page.connect();
+        await page.continueToApp(flow);
+
+        page.send(firstRequest);
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse]),
+        );
+        page.send(secondRequest);
+
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse, refusedResponse]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it("gets one of the two where both are asked for at once and are of two identities", async () => {
+      const page = await openPage();
+      await page.keepSession(OTHER_IDENTITY_NUMBER);
+      page.askSilentOneClick();
+      page.connect();
+      [details, SESSION].forEach(page.send);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, refusedResponse]),
+      );
+      expect(page.errors).toEqual([]);
+    });
+
+    it("gets both where they are of one identity", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER);
+      page.askSilentOneClick();
+      page.connect();
+      [details, SESSION].forEach(page.send);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
+      );
+      expect(page.errors).toEqual([]);
+    });
+
+    it.each([
+      {
+        outcome: "no details of another identity than",
+        identityNumber: OTHER_IDENTITY_NUMBER,
+        detailsAnswer: refusedResponse,
+      },
+      {
+        outcome: "the details of the identity of",
+        identityNumber: IDENTITY_NUMBER,
+        detailsAnswer: answeredResponse,
+      },
+    ])(
+      "gets $outcome the session answered before the redirect to the provider",
+      async ({ identityNumber, detailsAnswer }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(identityNumber);
+        firstPage.askSilentOneClick();
+        firstPage.visit([SESSION, details]);
+        await vi.waitFor(() =>
+          expect(sessionStorage.getItem("ii-icrc167-url-flow")).toContain(
+            "signerDelegation",
+          ),
+        );
+
+        const page = await openPage();
+        page.askSilentOneClick();
+        const readAnswers = page.visit();
+        await page.continueToApp(flow);
+
+        await vi.waitFor(() =>
+          expect(readAnswers()).toEqual([answeredResponse, detailsAnswer]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it("gets no details of another identity than the session it got at an earlier redirect", async () => {
+      const firstPage = await openPage();
+      await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
+      firstPage.askSilentOneClick();
+      const readFirstAnswers = firstPage.visit([SESSION]);
+      await vi.waitFor(() =>
+        expect(readFirstAnswers()).toEqual([answeredResponse]),
+      );
+
+      const page = await openPage();
+      page.askSilentOneClick();
+      const readAnswers = page.visit([details]);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() => expect(readAnswers()).toEqual([refusedResponse]));
+      expect(page.errors).toEqual([]);
+    });
+
+    it.each([
+      {
+        owner: "another identity",
+        identityNumber: OTHER_IDENTITY_NUMBER,
+        accountNumber: undefined,
+        sessionAnswer: refusedResponse,
+      },
+      {
+        owner: "another account",
+        identityNumber: IDENTITY_NUMBER,
+        accountNumber: SECOND_ACCOUNT_NUMBER,
+        sessionAnswer: refusedResponse,
+      },
+      {
+        owner: "the same account",
+        identityNumber: IDENTITY_NUMBER,
+        accountNumber: undefined,
+        sessionAnswer: answeredResponse,
+      },
+    ])(
+      "gets the details at an earlier redirect, then a session of $owner",
+      async ({ identityNumber, accountNumber, sessionAnswer }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(identityNumber, accountNumber);
+        firstPage.askSilentOneClick();
+        const readFirstAnswers = firstPage.visit([details]);
+        await firstPage.continueToApp(flow);
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
+
+        const page = await openPage();
+        page.askSilentOneClick();
+        const readAnswers = page.visit([SESSION]);
+
+        await vi.waitFor(() => expect(readAnswers()).toEqual([sessionAnswer]));
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it("gets no session of another account than the details before it", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER, SECOND_ACCOUNT_NUMBER);
+      await page.rememberFirstAccount(FIRST_ACCOUNT_PRINCIPAL);
+      page.askSilentOneClick();
+      page.connect();
+      await page.continueToApp(flow);
+      page.send(details);
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
+      page.send(SESSION);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, refusedResponse]),
+      );
+      expect(page.detailsAccountNumbers).toEqual([[]]);
+      expect(page.errors).toEqual([]);
+    });
+
+    it("gets both where the session is from before the account got its name", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER);
+      await page.nameFirstAccount(SECOND_ACCOUNT_NUMBER);
+      page.askSilentOneClick(HINT);
+      page.connect();
+      page.send(details);
+      await page.continueToApp(flow);
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
+      page.send(SESSION);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
+      );
+      expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
+    });
+
+    it("gets the session after the details where the account got its name before both", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER, SECOND_ACCOUNT_NUMBER);
+      await page.rememberFirstAccount(HINT);
+      page.askSilentOneClick();
+      page.connect();
+      page.send(details);
+      await page.continueToApp(flow);
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
+      page.send(SESSION);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
+      );
+      expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
+      expect(page.errors).toEqual([]);
+    });
+
+    it("gets the details of the account of the session before them", async () => {
+      const page = await openPage();
+      await page.keepSession(IDENTITY_NUMBER, SECOND_ACCOUNT_NUMBER);
+      page.askSilentOneClick();
+      page.connect();
+      page.send(SESSION);
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
+      page.send(details);
+      await page.continueToApp(flow);
+
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
+      );
+      expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
+      expect(page.errors).toEqual([]);
+    });
+
+    it.each([
+      {
+        owner: "another",
+        identityNumber: OTHER_IDENTITY_NUMBER,
+        sessionAnswer: refusedResponse,
+      },
+      {
+        owner: "the same",
+        identityNumber: IDENTITY_NUMBER,
+        sessionAnswer: answeredResponse,
+      },
+    ])(
+      "gets the details in a pop-up after a redirect that answered with a session of $owner identity",
+      async ({ identityNumber, sessionAnswer }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(identityNumber);
+        firstPage.askSilentOneClick();
+        const readFirstAnswers = firstPage.visit([SESSION]);
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
+        vi.unstubAllGlobals();
+
+        const page = await openPage();
+        page.askSilentOneClick();
+        page.connect();
+        page.send(details);
+        await page.continueToApp(flow);
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse]),
+        );
+        page.send(SESSION);
+
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse, sessionAnswer]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+
+    it.each([
+      {
+        window: "a window that isn't silent",
+        open: (page: Awaited<ReturnType<typeof openPage>>) =>
+          page.askOneClick(),
+      },
+      {
+        window: "a window with another hint",
+        open: (page: Awaited<ReturnType<typeof openPage>>) =>
+          page.askSilentOneClick(HINT),
+      },
+    ])(
+      "gets details of another identity than the session before in $window",
+      async ({ open }) => {
+        const firstPage = await openPage();
+        await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
+        firstPage.askSilentOneClick();
+        const readFirstAnswers = firstPage.visit([SESSION]);
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
+
+        const page = await openPage();
+        open(page);
+        const readAnswers = page.visit([details]);
+        await page.continueToApp(flow);
+
+        await vi.waitFor(() =>
+          expect(readAnswers()).toEqual([answeredResponse]),
+        );
+        expect(page.errors).toEqual([]);
+      },
+    );
+  });
 });
 
 it("shows an error and sends no sign-in where an app has more than 100 waiting", async () => {

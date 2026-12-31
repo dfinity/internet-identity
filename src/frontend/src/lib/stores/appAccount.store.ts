@@ -9,6 +9,7 @@
  * - Over the redirect transport, the sign-in this tab answered just before. Every request
  *   is a page load of its own there, and a client sends all of them to the URL its flow
  *   started with, so the hint is still the one from before that sign-in.
+ * - In a pop-up, the sign-in it answered itself.
  */
 import { get, type Readable, writable } from "svelte/store";
 import { z } from "zod";
@@ -29,6 +30,7 @@ import {
 } from "$lib/stores/authorization.store";
 import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
 import { sessionStore } from "$lib/stores/session.store";
+import type { Channel } from "$lib/utils/transport/utils";
 import { throwCanisterError, waitForStore } from "$lib/utils/utils";
 
 /** An account of an identity at an app. */
@@ -38,88 +40,150 @@ export interface AppAccount {
   accountNumber: bigint | undefined;
 }
 
-/** How long a question still belongs to the sign-in before it: as long as the flows of
+/** How long a question still belongs to the sign-in before it, and how long the answers of
+ *  silent 1-click windows are compared with the last one: as long as the flows of
  *  `@icp-sdk/signer`'s URL transport last, after which a client starts another one. */
-const SIGNED_IN_ACCOUNT_LIFETIME_MS = 10 * 60 * 1000;
+const ANSWER_LIFETIME_MS = 10 * 60 * 1000;
 
 /** An identity or account number, stored as decimal text because JSON has no `bigint`. */
 const NumberTextSchema = z.string().regex(/^\d+$/).transform(BigInt);
 
-/** The accounts this tab signed apps in with over the redirect transport, by the origin
- *  their principals are derived for. */
-const SignedInAccountsSchema = z.record(
-  z.string(),
+/** The last answer this tab gave each app at each origin that principals are derived for: a
+ *  sign-in, or details in a silent 1-click window. */
+const AccountAnswersSchema = z.array(
   z.object({
+    /** The origin of the app that got the answer. */
+    appOrigin: z.string(),
+    effectiveOrigin: z.string(),
     identityNumber: NumberTextSchema,
     accountNumber: NumberTextSchema.optional(),
-    /** The hint in the URL of that sign-in. */
+    /** Whether the app got a sign-in, and not only details. */
+    isSignIn: z.boolean(),
+    /** The hint in the URL of that request. */
     hint: z.string().optional(),
-    signedInAtMillis: z.number(),
+    /** A pop-up starts with a copy of the storage of the tab that opened it, so its own
+     *  answers are told apart from those that tab gave over the redirect transport. */
+    isAnsweredByRedirect: z.boolean(),
+    answeredAtMillis: z.number(),
   }),
 );
 
-const readSignedInAccounts = (): z.infer<typeof SignedInAccountsSchema> => {
+/** What the age of an answer is measured against, so a page that stays open for longer than
+ *  `ANSWER_LIFETIME_MS` still knows what it answered. */
+const pageLoadedAtMillis = Date.now();
+
+const readAccountAnswers = (): z.infer<typeof AccountAnswersSchema> => {
   try {
     const storedText = sessionStorage.getItem(
       storeSessionStorageKey.SignedInAccounts,
     );
-    if (storedText === null) {
-      return {};
-    }
-    const storedAccounts = SignedInAccountsSchema.parse(JSON.parse(storedText));
-    return Object.fromEntries(
-      Object.entries(storedAccounts).filter(
-        ([, { signedInAtMillis }]) =>
-          Date.now() - signedInAtMillis < SIGNED_IN_ACCOUNT_LIFETIME_MS,
-      ),
-    );
+    return storedText !== null
+      ? AccountAnswersSchema.parse(JSON.parse(storedText)).filter(
+          ({ answeredAtMillis }) =>
+            pageLoadedAtMillis - answeredAtMillis < ANSWER_LIFETIME_MS,
+        )
+      : [];
   } catch {
-    return {};
+    return [];
   }
 };
 
-/** Remembers in this tab that the app at `effectiveOrigin` is signed in with `account`,
- *  in place of an earlier sign-in there. */
-export const rememberSignedInAccount = (
-  effectiveOrigin: string,
-  account: AppAccount,
-): void => {
-  const signedInAccounts = {
-    ...readSignedInAccounts(),
-    [effectiveOrigin]: {
+/** An answer to the app at the other end of `channel`, for `account` at `effectiveOrigin`. */
+interface AccountAnswer {
+  channel: Pick<Channel, "origin" | "isAnsweredByRedirect">;
+  effectiveOrigin: string;
+  account: AppAccount;
+  /** Whether it signs the app in, and doesn't only share details. */
+  isSignIn: boolean;
+}
+
+/** Stores an answer in this tab, in place of the earlier one to that app for
+ *  `effectiveOrigin` and of those it got over the same transport with another hint: that
+ *  user is gone, also where the hint comes back later. Returns whether the browser stored
+ *  it, and leaves the earlier answers as they are where it didn't. */
+const storeAnswer = ({
+  channel,
+  effectiveOrigin,
+  account,
+  isSignIn,
+}: AccountAnswer): boolean => {
+  const { hint } = get(authorizationPromptStore);
+  const accountAnswers = [
+    ...readAccountAnswers().filter(
+      (earlierAnswer) =>
+        earlierAnswer.appOrigin !== channel.origin ||
+        (earlierAnswer.effectiveOrigin !== effectiveOrigin &&
+          (earlierAnswer.isAnsweredByRedirect !==
+            channel.isAnsweredByRedirect ||
+            earlierAnswer.hint === hint)),
+    ),
+    {
       ...account,
-      hint: get(authorizationPromptStore).hint,
-      signedInAtMillis: Date.now(),
+      appOrigin: channel.origin,
+      effectiveOrigin,
+      isSignIn,
+      hint,
+      isAnsweredByRedirect: channel.isAnsweredByRedirect,
+      answeredAtMillis: Date.now(),
     },
-  };
+  ];
   try {
-    // Removed first, so an earlier sign-in never stays where this one can't be stored.
-    sessionStorage.removeItem(storeSessionStorageKey.SignedInAccounts);
     sessionStorage.setItem(
       storeSessionStorageKey.SignedInAccounts,
-      JSON.stringify(signedInAccounts, (_, value: unknown) =>
+      JSON.stringify(accountAnswers, (_, value: unknown) =>
         typeof value === "bigint" ? value.toString() : value,
       ),
     );
+    return true;
   } catch {
-    // The next question then opens on the account the hint names, or else on the identity
-    // used last.
+    return false;
   }
 };
 
-/** The account of the sign-in before this page load, unless the app has changed its hint
- *  since, and so its user. */
-const findSignedInAccount = (
-  effectiveOrigin: string,
-  hint: string | undefined,
-): AppAccount | undefined => {
-  const signedInAccount = new Map(Object.entries(readSignedInAccounts())).get(
-    effectiveOrigin,
+/** Remembers an answer that is sent to the app in any case. Where the browser can't store
+ *  it, the earlier answers are forgotten too, so none stays in its place: the next question
+ *  then opens on the account the hint names, or else on the identity used last. */
+export const rememberAnswer = (answer: AccountAnswer): void => {
+  if (storeAnswer(answer)) {
+    return;
+  }
+  try {
+    sessionStorage.removeItem(storeSessionStorageKey.SignedInAccounts);
+  } catch {
+    // A browser that refuses its storage has no earlier answers either.
+  }
+};
+
+/** The answers this tab gave the app at the other end of `channel` over the same transport,
+ *  with the hint it sends now: another hint stands for another user. */
+const findEarlierAnswers = ({
+  origin,
+  isAnsweredByRedirect,
+}: AccountAnswer["channel"]): z.infer<typeof AccountAnswersSchema> => {
+  const { hint } = get(authorizationPromptStore);
+  return readAccountAnswers().filter(
+    (earlierAnswer) =>
+      earlierAnswer.appOrigin === origin &&
+      earlierAnswer.isAnsweredByRedirect === isAnsweredByRedirect &&
+      earlierAnswer.hint === hint,
   );
-  return signedInAccount !== undefined && signedInAccount.hint === hint
+};
+
+/** The account this tab signed the app at the other end of `channel` in with at
+ *  `effectiveOrigin`. */
+const findSignedInAccount = (
+  channel: AccountAnswer["channel"],
+  effectiveOrigin: string,
+): AppAccount | undefined => {
+  const signIn = findEarlierAnswers(channel).find(
+    (earlierAnswer) =>
+      earlierAnswer.isSignIn &&
+      earlierAnswer.effectiveOrigin === effectiveOrigin,
+  );
+  return signIn !== undefined
     ? {
-        identityNumber: signedInAccount.identityNumber,
-        accountNumber: signedInAccount.accountNumber,
+        identityNumber: signIn.identityNumber,
+        accountNumber: signIn.accountNumber,
       }
     : undefined;
 };
@@ -251,7 +315,7 @@ export const rememberAccountRename = async (
 /** The number the primary account of `identityNumber` got with its name, `undefined` where
  *  neither this window nor a record in this browser tells. A number is never taken away, so
  *  a read that lists the account without one is from before. */
-const findPrimaryAccountNumber = async (
+export const findPrimaryAccountNumber = async (
   identityNumber: bigint,
   effectiveOrigin: string,
 ): Promise<bigint | undefined> => {
@@ -406,14 +470,16 @@ export const refreshAppAccount = async (
 };
 
 /** Authorizes the identity a 1-click sign-in signed in, with the account the app is
- *  using where that is one of this identity. */
+ *  using where that is one of this identity, and with its primary account otherwise. */
 export const authorizeOneClick = (flow: AuthorizationFlow): void => {
   const accountNumberPromise = Promise.all([
     waitForStore(authenticationStore),
     waitForStore(authorizationStore, (context) => context?.effectiveOrigin),
-  ])
-    .then(([authenticated, origin]) => refreshAppAccount(authenticated, origin))
-    .then((account) => account?.accountNumber);
+  ]).then(
+    async ([authenticated, origin]) =>
+      (await refreshAppAccount(authenticated, origin))?.accountNumber ??
+      (await findPrimaryAccountNumber(authenticated.identityNumber, origin)),
+  );
   authorizationStore.setFlow(flow);
   // 1-click flow: no access-level toggle, always full access.
   authorizationStore.authorize(accountNumberPromise, "full-access");
@@ -444,13 +510,52 @@ export const continueInRegularFlow = (): void => {
   authorizationStore.setFlow({ type: "regular" });
 };
 
+/** Whether a silent 1-click window, where a kept session and the sign-in at the provider can
+ *  be of two accounts, may send `answer`. A sign-in and details have to be for one account,
+ *  and for one identity where the app asks for them at two origins. Of what this tab
+ *  answered the app before, the last answer at each origin counts too, until the app sends
+ *  another hint. Always `true` in other windows. Remembers an answer that may be sent, in
+ *  other windows only a sign-in. An `icrc34_delegation` is not checked here, and replaces
+ *  the last answer like a sign-in with screens. Call it right before sending. */
+export const claimSilentAnswer = (answer: AccountAnswer): boolean => {
+  const { channel, effectiveOrigin, account, isSignIn } = answer;
+  const { prompt, isOneClick } = get(authorizationPromptStore);
+  if (prompt !== "none" || isOneClick !== true) {
+    if (isSignIn) {
+      rememberAnswer(answer);
+    }
+    return true;
+  }
+
+  // Details are only compared with sign-ins: an app that asks for nothing else can get those
+  // of another identity the next time.
+  const comparedAnswers = findEarlierAnswers(channel).filter(
+    (earlierAnswer) => isSignIn || earlierAnswer.isSignIn,
+  );
+  const isForOneAccount = comparedAnswers.every(
+    (earlierAnswer) =>
+      earlierAnswer.identityNumber === account.identityNumber &&
+      (earlierAnswer.effectiveOrigin !== effectiveOrigin ||
+        earlierAnswer.accountNumber === account.accountNumber),
+  );
+  if (!isForOneAccount) {
+    return false;
+  }
+
+  const shouldRememberAsSignIn =
+    isSignIn ||
+    comparedAnswers.some(
+      (earlierAnswer) => earlierAnswer.effectiveOrigin === effectiveOrigin,
+    );
+  return storeAnswer({ ...answer, isSignIn: shouldRememberAsSignIn });
+};
+
 let accountSelection: Promise<void> | undefined;
 
 /**
  * Selects the identity the app at `effectiveOrigin` is using, which has to be an origin
- * the requesting app may use. `isAfterSignIn` tells that the app may be asking about the
- * sign-in this tab answered before: a request over the redirect transport that comes
- * without one.
+ * the requesting app may use. A request that comes without a sign-in passes its
+ * `questionChannel`: the app may be asking about the sign-in this tab answered before.
  *
  * Call it before the request makes the sign-in screens render, so they open on that
  * identity. Only the window's first call selects anything: whoever the user picks
@@ -460,15 +565,16 @@ let accountSelection: Promise<void> | undefined;
  */
 export const selectAppAccount = (
   effectiveOrigin: string,
-  isAfterSignIn: boolean,
+  questionChannel?: AccountAnswer["channel"],
 ): Promise<void> => {
   accountSelection ??= (async () => {
     const { hint, isOneClick } = get(authorizationPromptStore);
     const isOneClickSignIn = () =>
       isOneClick === true && get(authorizationStore)?.flow?.type !== "regular";
-    const signedInAccount = isAfterSignIn
-      ? findSignedInAccount(effectiveOrigin, hint)
-      : undefined;
+    const signedInAccount =
+      questionChannel !== undefined
+        ? findSignedInAccount(questionChannel, effectiveOrigin)
+        : undefined;
     const isUsable =
       isKnownIdentity(signedInAccount) ||
       (signedInAccount !== undefined && isOneClickSignIn());

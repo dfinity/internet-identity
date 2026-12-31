@@ -3,6 +3,10 @@ import {
   type BrowserContext,
   type Request,
 } from "@playwright/test";
+import { TEST_APP_CANONICAL_URL } from "../utils";
+
+/** Where Internet Identity reads which origins may use the test app's canister origin. */
+const ALTERNATIVE_ORIGINS_URL = `${TEST_APP_CANONICAL_URL}/.well-known/ii-alternative-origins*`;
 
 /** The calls to one canister method, which a test stops before they leave the browser. */
 export interface HeldCalls {
@@ -90,6 +94,9 @@ export const test = base.extend<{
     method: string,
     otherContext?: BrowserContext,
   ) => Promise<HeldCalls>;
+  /** Lets exactly `origins` use the test app's canister origin as their derivation
+   *  origin. */
+  allowAlternativeOrigins: (origins: string[]) => Promise<void>;
 }>({
   holdCanisterCalls: async ({ context }, use) => {
     const heldCalls: HeldCalls[] = [];
@@ -102,5 +109,15 @@ export const test = base.extend<{
     });
     heldCalls.forEach(({ release }) => release());
     await context.unrouteAll({ behavior: "ignoreErrors" });
+  },
+  allowAlternativeOrigins: async ({ context }, use) => {
+    await use(async (origins) => {
+      await context.route(ALTERNATIVE_ORIGINS_URL, (route) =>
+        route.fulfill({
+          headers: { "Access-Control-Allow-Origin": "*" },
+          json: { alternativeOrigins: origins },
+        }),
+      );
+    });
   },
 });

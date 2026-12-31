@@ -111,6 +111,20 @@ export const JsonResponseSchema = z
 
 export type JsonResponse = z.infer<typeof JsonResponseSchema>;
 
+/** Tells the app that its silent request needs the user. */
+export const createInteractionRequiredResponse = (
+  requestId: string | number,
+  data?: JsonObject,
+): JsonResponse => ({
+  jsonrpc: "2.0",
+  id: requestId,
+  error: {
+    code: INTERACTION_REQUIRED_ERROR_CODE,
+    message: "Interaction required",
+    ...(data !== undefined ? { data } : {}),
+  },
+});
+
 export const Base64ToBytesCodec = z.codec(
   z.base64(),
   z.instanceof(Uint8Array),

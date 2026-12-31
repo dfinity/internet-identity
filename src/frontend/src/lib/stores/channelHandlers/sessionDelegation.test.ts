@@ -549,7 +549,7 @@ describe("who a silent sign-in was for", () => {
     { transport: "redirect", isAnsweredByRedirect: true },
     { transport: "window", isAnsweredByRedirect: false },
   ])(
-    "is remembered over the $transport transport: $isAnsweredByRedirect",
+    "is remembered with the $transport transport it was sent over",
     async ({ isAnsweredByRedirect }) => {
       sessionStorage.clear();
       await purgeAppSessions(BigInt(10_000));
@@ -571,12 +571,16 @@ describe("who a silent sign-in was for", () => {
       });
 
       expect(sent[0]).toMatchObject({ result: {} });
-      const storedAccounts = JSON.parse(
-        sessionStorage.getItem("ii-signed-in-accounts") ?? "{}",
+      const storedAnswers: unknown = JSON.parse(
+        sessionStorage.getItem("ii-signed-in-accounts") ?? "[]",
       );
-      expect(storedAccounts[ORIGIN]?.identityNumber).toBe(
-        isAnsweredByRedirect ? "10000" : undefined,
-      );
+      expect(storedAnswers).toEqual([
+        expect.objectContaining({
+          effectiveOrigin: ORIGIN,
+          identityNumber: "10000",
+          isAnsweredByRedirect,
+        }),
+      ]);
       authorizationPromptStore.set({});
     },
   );
@@ -1031,17 +1035,30 @@ describe("an identity switched while a question holds the sign-in", () => {
   });
 });
 
-describe("who a sign-in over a redirect was for", () => {
+describe("who a sign-in with screens was for", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it.each([
-    { outcome: "sent", isKept: true },
-    { outcome: "not sent because its session can't be kept", isKept: false },
+    {
+      outcome: "sent over a redirect",
+      isKept: true,
+      isAnsweredByRedirect: true,
+    },
+    {
+      outcome: "sent to the window of the app",
+      isKept: true,
+      isAnsweredByRedirect: false,
+    },
+    {
+      outcome: "not sent because its session can't be kept",
+      isKept: false,
+      isAnsweredByRedirect: true,
+    },
   ])(
     "is remembered where the sign-in is $outcome: $isKept",
-    async ({ isKept }) => {
+    async ({ isKept, isAnsweredByRedirect }) => {
       sessionStorage.clear();
       const putRecord = IDBObjectStore.prototype.put;
       vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
@@ -1061,15 +1078,23 @@ describe("who a sign-in over a redirect was for", () => {
         undefined,
         undefined,
         undefined,
-        true,
+        isAnsweredByRedirect,
       );
 
       expect(sent).toHaveLength(isKept ? 1 : 0);
-      const storedAccounts = JSON.parse(
-        sessionStorage.getItem("ii-signed-in-accounts") ?? "{}",
+      const storedAnswers: unknown = JSON.parse(
+        sessionStorage.getItem("ii-signed-in-accounts") ?? "[]",
       );
-      expect(storedAccounts[ORIGIN]?.identityNumber).toBe(
-        isKept ? "10000" : undefined,
+      expect(storedAnswers).toEqual(
+        isKept
+          ? [
+              expect.objectContaining({
+                effectiveOrigin: ORIGIN,
+                identityNumber: "10000",
+                isAnsweredByRedirect,
+              }),
+            ]
+          : [],
       );
     },
   );

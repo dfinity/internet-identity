@@ -2,6 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   AttributesParamsSchema,
   Icrc3AttributesParamsSchema,
+  createInteractionRequiredResponse,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
@@ -43,7 +44,8 @@ import {
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
 import {
-  appAccountStore,
+  type AppAccount,
+  claimSilentAnswer,
   selectAppAccount,
 } from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
@@ -150,6 +152,14 @@ const isOneClickKey = (flow: AuthorizationFlow, key: string): boolean => {
       return false;
   }
 };
+
+/** Whether `flow` is a 1-click sign-in that approved sharing every one of `requestedKeys`. */
+const isApprovedByOneClick = (
+  flow: AuthorizationFlow,
+  requestedKeys: string[],
+): boolean =>
+  flow.type !== "regular" &&
+  requestedKeys.every((key) => isOneClickKey(flow, key));
 
 /** Resolve a single requested key against available attributes.
  *  A scoped request (e.g. `openid:google:email`) matches only the exact
@@ -821,6 +831,36 @@ const waitForOneClickIdentity = async (
   return outcome === "switched" ? "switched" : authorizedIdentity;
 };
 
+/** Sends the app the certified details of `account`, or tells it that the user is needed where
+ *  a silent window answered it for another account. */
+const sendDetails = async ({
+  channel,
+  requestId,
+  params,
+  account,
+  result,
+}: {
+  channel: Channel;
+  requestId: string | number;
+  params: z.infer<typeof Icrc3AttributesParamsSchema>;
+  account: AppAccount;
+  result: CertifiedAnswer["result"];
+}): Promise<void> => {
+  const isClaimed = claimSilentAnswer({
+    channel,
+    effectiveOrigin: remapToLegacyDomain(
+      params.icrc95DerivationOrigin ?? channel.origin,
+    ),
+    account,
+    isSignIn: false,
+  });
+  if (!isClaimed) {
+    await channel.send(createInteractionRequiredResponse(requestId));
+    return;
+  }
+  await channel.send({ jsonrpc: "2.0", id: requestId, result });
+};
+
 /**
  * Certifies those of `requestedKeys` that the identity of a 1-click sign-in has, and sends
  * them without the consent UI. Where the user switched identity first, the other one is
@@ -864,20 +904,31 @@ const shareOneClickAttributes = async ({
       return;
     }
 
-    const result = await resolveUnlessSwitched(
+    const answer = await resolveUnlessSwitched(
       authorizedIdentity,
-      certifyAvailableAttributes({
-        authorizedIdentity,
-        requestedKeys: params.keys,
-        nonce: params.nonce,
-        unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
-      }),
+      Promise.all([
+        certifyAvailableAttributes({
+          authorizedIdentity,
+          requestedKeys: params.keys,
+          nonce: params.nonce,
+          unmappedOrigin: params.icrc95DerivationOrigin ?? channel.origin,
+        }),
+        authorized.accountNumberPromise,
+      ]),
     );
     if (
-      result !== "switched" &&
+      answer !== "switched" &&
       (await question.settle(authorized)) === "released"
     ) {
-      await channel.send({ jsonrpc: "2.0", id: requestId, result });
+      const [result, accountNumber] = answer;
+      const { identityNumber } = authorizedIdentity.authenticated;
+      await sendDetails({
+        channel,
+        requestId,
+        params,
+        account: { identityNumber, accountNumber },
+        result,
+      });
       return;
     }
   }
@@ -1055,18 +1106,34 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     const question = receiveQuestion("attributes");
     try {
-      await openScreensWithoutSignIn({
+      const { prompt, isOneClick } = get(authorizationPromptStore);
+      if (prompt === "none" && isOneClick === true) {
+        await setSilentOneClickOrigin({
+          channel,
+          question,
+          derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+        });
+        if (!isApprovedByOneClick(await waitForSettledFlow(), requestedKeys)) {
+          await channel.send(createInteractionRequiredResponse(requestId));
+          return;
+        }
+      }
+
+      const isVerified = await openScreensWithoutSignIn({
         channel,
         question,
         derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
       });
+      if (!isVerified) {
+        onError("unverified-origin");
+        return;
+      }
 
       // A request one of the 1-click handlers takes asks nothing, so it leaves before
       // it would wait behind another request's question.
       const flow = await waitForSettledFlow();
       const oneClickHandlerWillHandle =
-        requestedKeys.length > 0 &&
-        requestedKeys.every((key) => isOneClickKey(flow, key));
+        requestedKeys.length > 0 && isApprovedByOneClick(flow, requestedKeys);
       if (oneClickHandlerWillHandle) {
         return;
       }
@@ -1088,12 +1155,39 @@ export const handleIcrc3ConsentAttributes =
   };
 
 /**
- * Opens the sign-in screens for a window that asks only for attributes, where it is
- * known which account the app is using. A window with another request is opened by that
- * one. A 1-click window shows those screens only once its sign-in was canceled or failed,
- * and reads the app's account for the origin set here, known or not. A silent window opens
- * nothing: it only finds the account for a 1-click sign-in that succeeded.
- * An unverified `derivationOrigin` is reported once the attributes are read for it.
+ * Tells a silent 1-click sign-in which origin it is for where only attributes are asked
+ * for: an SSO sign-in waits for it, and can share its own details only when it was made
+ * for that origin. An origin the app may not use is left out here, and reported once the
+ * sign-in is done.
+ */
+const setSilentOneClickOrigin = async ({
+  channel,
+  question,
+  derivationOrigin,
+}: {
+  channel: Channel;
+  question: Question;
+  derivationOrigin: string | undefined;
+}): Promise<void> => {
+  const { result } = await validateDerivationOrigin({
+    requestOrigin: channel.origin,
+    derivationOrigin,
+  });
+  if (result === "valid" && !question.isSignInPending()) {
+    authorizationStore.setSilentOneClickOrigin(
+      remapToLegacyDomain(derivationOrigin ?? channel.origin),
+    );
+  }
+};
+
+/**
+ * Opens the sign-in screens for a window that asks only for attributes, on the account
+ * the app is using where that is known. A window with a sign-in is opened by that one. A
+ * 1-click window shows those screens only once its sign-in was canceled or failed, and
+ * reads the app's account for the origin set here. A silent window opens nothing: it only
+ * finds the account for a 1-click sign-in that succeeded and approved the details.
+ * Resolves `false` where the app may not use `derivationOrigin` and no other request
+ * opened the window, which would leave the failure unreported.
  */
 const openScreensWithoutSignIn = async ({
   channel,
@@ -1103,43 +1197,38 @@ const openScreensWithoutSignIn = async ({
   channel: Channel;
   question: Question;
   derivationOrigin: string | undefined;
-}): Promise<void> => {
+}): Promise<boolean> => {
   const { prompt, isOneClick } = get(authorizationPromptStore);
-  if (prompt === "none") {
-    if (isOneClick !== true) {
-      return;
-    }
-    const flow = await waitForSettledFlow();
-    if (flow.type === "regular") {
-      return;
-    }
+  if (prompt === "none" && isOneClick !== true) {
+    return true;
   }
 
   const isOpened = () =>
     question.isSignInPending() ||
     get(authorizationStore)?.effectiveOrigin !== undefined;
   if (isOpened()) {
-    return;
+    return true;
   }
 
   const validationResult = await validateDerivationOrigin({
     requestOrigin: channel.origin,
     derivationOrigin,
   });
-  if (isOpened() || validationResult.result === "invalid") {
-    return;
+  if (isOpened()) {
+    return true;
+  }
+  if (validationResult.result === "invalid") {
+    return false;
   }
 
   const effectiveOrigin = remapToLegacyDomain(
     derivationOrigin ?? channel.origin,
   );
-  await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
-  if (
-    !isOpened() &&
-    (isOneClick === true || get(appAccountStore) !== undefined)
-  ) {
+  await selectAppAccount(effectiveOrigin, channel);
+  if (!isOpened()) {
     authorizationStore.setRequestOrigin(effectiveOrigin);
   }
+  return true;
 };
 
 /**
@@ -1303,7 +1392,7 @@ const askForAttributes = async ({
       }
       if ("result" in answer) {
         attributeConsentStore.clear();
-        const { authorized } = answer.authorizedIdentity;
+        const { authenticated, authorized } = answer.authorizedIdentity;
         if ((await question.waitForSignIn(authorized)) === "switched") {
           continue;
         }
@@ -1323,12 +1412,16 @@ const askForAttributes = async ({
         if (latestAnswer === "restart" || latestAnswer === "switched") {
           continue;
         }
+        const { identityNumber } = authenticated;
+        const accountNumber = await authorized.accountNumberPromise;
         if ((await question.settle(authorized)) === "switched") {
           continue;
         }
-        await channel.send({
-          jsonrpc: "2.0",
-          id: requestId,
+        await sendDetails({
+          channel,
+          requestId,
+          params,
+          account: { identityNumber, accountNumber },
           // Nothing the user was not asked about is shared where they would have to be
           // asked by now: the earlier answer stands.
           result: (latestAnswer === "ask" ? answer : latestAnswer).result,
@@ -1397,10 +1490,11 @@ const askForAttributes = async ({
         continue;
       }
 
-      const result = await resolveUnlessSwitched(
+      const certifiedAnswer = await resolveUnlessSwitched(
         pipeline,
-        pipeline.accountNumberPromise.then((accountNumber) =>
-          certifyAttributes({
+        pipeline.accountNumberPromise.then(async (accountNumber) => ({
+          accountNumber,
+          result: await certifyAttributes({
             nonce: params.nonce,
             authenticated: pipeline.authenticated,
             accountNumber,
@@ -1409,15 +1503,23 @@ const askForAttributes = async ({
             attributeSpecs: [...pipeline.oneClickSpecs, ...attributeSpecs],
             declinedAttributes,
           }),
-        ),
+        })),
       );
       if (
-        result === "switched" ||
+        certifiedAnswer === "switched" ||
         (await question.settle(pipeline.authorized)) === "switched"
       ) {
         continue;
       }
-      await channel.send({ jsonrpc: "2.0", id: requestId, result });
+      const { accountNumber, result } = certifiedAnswer;
+      const { identityNumber } = pipeline.authenticated;
+      await sendDetails({
+        channel,
+        requestId,
+        params,
+        account: { identityNumber, accountNumber },
+        result,
+      });
       return;
     }
   } finally {
