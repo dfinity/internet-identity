@@ -258,14 +258,16 @@ describe("writableStored", () => {
 
     it("ignores what another tab stores under another key", () => {
       const store = createStore(true);
-      store.set({ "10001": true });
+      const onChange = vi.fn();
+      store.subscribe(onChange);
+      onChange.mockClear();
 
       storeInOtherTab(storeLocalStorageKey.AccessLevel, {
         data: { "10002": true },
         version: 1,
       });
 
-      expect(get(store)).toEqual({ "10001": true });
+      expect(onChange).not.toHaveBeenCalled();
       store.unsubscribeStorage();
     });
 
