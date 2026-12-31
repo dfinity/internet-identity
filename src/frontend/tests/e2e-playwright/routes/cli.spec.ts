@@ -1,6 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 import { Principal } from "@icp-sdk/core/principal";
 import { test } from "../fixtures";
+import {
+  expectCliAccessChangeToReach,
+  openSettingsFromGatedScreen,
+  turnOnCliAccess,
+} from "../fixtures/cli";
 import { addVirtualAuthenticator, authorize, II_URL } from "../utils";
 
 /** Decodes a hex string (as delegation chains encode public keys) to bytes. */
@@ -68,14 +73,7 @@ const enableCliAccessInSettings = async (
   }
   await page.getByRole("link", { name: "Settings" }).click();
   await page.waitForURL(II_URL + "/manage/settings");
-  await page.getByRole("switch", { name: "CLI access" }).check();
-  await page
-    .getByLabel("I'm using the official ICP CLI and I trust this device.")
-    .check();
-  await page.getByRole("button", { name: "Enable CLI access" }).click();
-  await expect(
-    page.getByText("Enabled on this device", { exact: true }),
-  ).toBeVisible();
+  await turnOnCliAccess(page);
 };
 
 test("Invalid params show the error screen", async ({ page }) => {
@@ -274,6 +272,100 @@ test("Returning user without CLI access lands on the gated screen immediately", 
     page.getByRole("heading", { name: "CLI access not enabled" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Allow access" })).toBeHidden();
+});
+
+test("Enabling CLI access in the settings tab continues the waiting CLI sign-in", async ({
+  page,
+  cli,
+  identities,
+  signInWithIdentity,
+}) => {
+  const identityNumber = identities[0].identityNumber;
+  await page.goto(II_URL);
+  await signInWithIdentity(page, identityNumber);
+  await page.waitForURL(II_URL + "/manage");
+
+  // The CLI opens its sign-in while access is still disabled.
+  await page.goto(
+    await cli.resolveAuthorizeUrl(page, { domain: "nice-name.com" }),
+  );
+  const gatedHeading = page.getByRole("heading", {
+    name: "CLI access not enabled",
+  });
+  await expect(gatedHeading).toBeVisible();
+
+  // Follow the screen's own link, which opens the settings in a new tab.
+  const settingsPage = await openSettingsFromGatedScreen(page);
+  await signInWithIdentity(settingsPage, identityNumber);
+  await settingsPage.waitForURL(II_URL + "/manage/settings");
+  await expect(gatedHeading).toBeVisible();
+  await turnOnCliAccess(settingsPage);
+
+  // The first tab moves on without a reload, and still asks before it signs in.
+  await expect(gatedHeading).toBeHidden();
+  expect(cli.receivedDelegations).toHaveLength(0);
+  await page.getByRole("button", { name: "Allow access" }).click();
+
+  expect(await cli.receivedDelegation).toMatchObject({
+    delegations: expect.any(Array),
+    publicKey: expect.any(String),
+  });
+  await expect(
+    page.getByRole("heading", { name: "You're signed in" }),
+  ).toBeVisible();
+});
+
+test.describe("with two identities", () => {
+  test.use({
+    identityConfig: {
+      createIdentities: [{ name: "Waiting" }, { name: "Other" }],
+    },
+  });
+
+  test("Enabling CLI access for another identity keeps the waiting one gated", async ({
+    page,
+    cli,
+    identities,
+    signInWithIdentity,
+  }) => {
+    const [waitingIdentity, otherIdentity] = identities;
+    await page.goto(II_URL);
+    await signInWithIdentity(page, waitingIdentity.identityNumber);
+    await page.waitForURL(II_URL + "/manage");
+    await page.goto(
+      await cli.resolveAuthorizeUrl(page, { domain: "nice-name.com" }),
+    );
+    const gatedHeading = page.getByRole("heading", {
+      name: "CLI access not enabled",
+    });
+    await expect(gatedHeading).toBeVisible();
+
+    // The settings tab is signed in with the other identity.
+    const otherSettingsPage = await openSettingsFromGatedScreen(page);
+    await signInWithIdentity(otherSettingsPage, otherIdentity.identityNumber);
+    await otherSettingsPage.waitForURL(II_URL + "/manage/settings");
+    await expectCliAccessChangeToReach(page, () =>
+      turnOnCliAccess(otherSettingsPage),
+    );
+    await expect(gatedHeading).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Allow access" }),
+    ).toBeHidden();
+    await otherSettingsPage.close();
+
+    // Only enabling it for the waiting identity continues the sign-in.
+    const waitingSettingsPage = await openSettingsFromGatedScreen(page);
+    await signInWithIdentity(
+      waitingSettingsPage,
+      waitingIdentity.identityNumber,
+    );
+    await waitingSettingsPage.waitForURL(II_URL + "/manage/settings");
+    await turnOnCliAccess(waitingSettingsPage);
+    await expect(
+      page.getByRole("button", { name: "Allow access" }),
+    ).toBeVisible();
+    expect(cli.receivedDelegations).toHaveLength(0);
+  });
 });
 
 test("Requested TTL within bounds is honoured", async ({ page, cli }) => {
