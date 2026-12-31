@@ -2,6 +2,7 @@ import type { Channel, JsonRequest } from "$lib/utils/transport/utils";
 import {
   AttributesParamsSchema,
   Icrc3AttributesParamsSchema,
+  INTERACTION_REQUIRED_ERROR_CODE,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
 import { frontendCanisterConfig } from "$lib/globals";
@@ -18,6 +19,7 @@ import {
 import {
   type AuthorizationFlow,
   type Authorized,
+  authorizationPromptStore,
   authorizationStore,
   authorizedStore,
 } from "$lib/stores/authorization.store";
@@ -659,17 +661,53 @@ const needsConsent = (error: unknown): boolean => {
 };
 
 /**
+ * Whether the user shared every key in `requestedKeys` earlier, for the account numbered
+ * `accountNumber` (the unnumbered account where `undefined`) at `origin`, with a value the
+ * identity still holds. A key the user declined, never chose about or shared another value
+ * for counts as not shared.
+ */
+const hasSharedEveryKey = async (params: {
+  authenticated: Authenticated;
+  accountNumber: bigint | undefined;
+  origin: string;
+  requestedKeys: string[];
+}): Promise<boolean> => {
+  const { authenticated, accountNumber, origin, requestedKeys } = params;
+  const availableAttributes = await authenticated.actor
+    .list_available_attributes({
+      identity_number: authenticated.identityNumber,
+      attributes: [],
+      include_private_relay_emails: [get(SHARE_PRIVATE_RELAY_EMAILS)],
+      origin: [origin],
+      account_number: accountNumber !== undefined ? [accountNumber] : [],
+    })
+    .then(throwCanisterError);
+
+  return requestedKeys.every((key) =>
+    resolveAttributeGroups([key], availableAttributes).some(({ options }) =>
+      options.some(
+        ({ previousChoice }) =>
+          previousChoice !== undefined && "Shared" in previousChoice,
+      ),
+    ),
+  );
+};
+
+/**
  * Answer the request with what the account `authorizedIdentity` names shared
  * with this app before, without the consent screen: every requested key goes to
  * `prepare_icrc3_attributes` without a value (an unscoped key with
  * `omit_scope`), and the canister certifies the earlier choices. Resolves
  * `"ask"` where the user has to be asked: no choice within the past 30 days,
- * a new value since, or keys the canister can't answer this way. Resolves `"restart"`
+ * a new value since, or keys the canister can't answer this way. The canister leaves
+ * out a key the user declined or the identity has no value for; with `isSilent` such a key
+ * resolves `"ask"` too, before `prepare_icrc3_attributes` is called (see
+ * {@link hasSharedEveryKey}), and so does any failure. Resolves `"restart"`
  * without answering when, by the time the answer is certified or has failed,
  * the user has switched identity or authorized again, so a switch of identity
  * mid-call never sends the earlier account's attributes or error. Resolves
- * `"done"` once the request is answered, or its failure reported through
- * `onError`. `releaseScreen` is called once `prepare_icrc3_attributes` has
+ * `"done"` once the request is answered, or, without `isSilent`, its failure reported
+ * through `onError`. `releaseScreen` is called once `prepare_icrc3_attributes` has
  * succeeded, before the signature of the answer is fetched.
  * `derivationOrigin` has to be validated already.
  */
@@ -681,6 +719,7 @@ const shareAsBefore = async (params: {
   derivationOrigin: string | undefined;
   requestedKeys: string[];
   authorizedIdentity: AuthorizedIdentity;
+  isSilent: boolean;
   releaseScreen: () => void;
 }): Promise<"done" | "ask" | "restart"> => {
   const {
@@ -691,6 +730,7 @@ const shareAsBefore = async (params: {
     derivationOrigin,
     requestedKeys,
     authorizedIdentity,
+    isSilent,
     releaseScreen,
   } = params;
   const { authenticated, authorized } = authorizedIdentity;
@@ -698,6 +738,18 @@ const shareAsBefore = async (params: {
     const unmappedOrigin = derivationOrigin ?? channel.origin;
     const origin = remapToLegacyDomain(unmappedOrigin);
     const accountNumber = await authorized.accountNumberPromise;
+
+    if (
+      isSilent &&
+      !(await hasSharedEveryKey({
+        authenticated,
+        accountNumber,
+        origin,
+        requestedKeys,
+      }))
+    ) {
+      return isSuperseded(authorizedIdentity) ? "restart" : "ask";
+    }
 
     const prepared = await authenticated.actor
       .prepare_icrc3_attributes({
@@ -745,6 +797,9 @@ const shareAsBefore = async (params: {
       return "restart";
     }
     console.error(error);
+    if (isSilent) {
+      return "ask";
+    }
     onError("attributes-failed");
     return "done";
   }
@@ -964,6 +1019,13 @@ export const handleIcrc3OneClickSsoAttributes =
  * have nothing to certify). Pairs with `handleIcrc3OneClickOpenIdAttributes`
  * and `handleIcrc3OneClickSsoAttributes`: returns early when either of those
  * handlers will take the request.
+ *
+ * A silent request, on a page opened with `prompt=none`, never asks the user. Without a
+ * 1-click sign-in it is refused at once with `INTERACTION_REQUIRED_ERROR_CODE` (3002).
+ * After one, it is answered where it asks for no details, or only for ones the user
+ * shared with this app before and has no new choice to make about. Otherwise, or when
+ * sharing those again fails, it is refused with the same error, except where the app's
+ * derivation origin is not allowed: that shows the error screen and sends no answer.
  */
 export const handleIcrc3ConsentAttributes =
   (channel: Channel, onError: (error: ChannelError) => void) =>
@@ -988,10 +1050,31 @@ export const handleIcrc3ConsentAttributes =
 
     const requestedKeys = paramsResult.data.keys;
 
+    const { prompt, isOneClickSignIn } = get(authorizationPromptStore);
+    const isSilent = prompt === "none";
+    const refuseSilentRequest = () =>
+      channel.send({
+        jsonrpc: "2.0",
+        id: requestId,
+        error: {
+          code: INTERACTION_REQUIRED_ERROR_CODE,
+          message: "Interaction required",
+        },
+      });
+    // Only a 1-click sign-in can share details without a screen, and its flow is known
+    // once the user is back from the provider. Any other silent request for details is
+    // refused at once, also beside an `icrc34_delegation` request, which ignores
+    // `prompt=none` and shows the sign-in screens. `ii_session_delegation` respects it.
+    if (isSilent && isOneClickSignIn !== true) {
+      await refuseSilentRequest();
+      return;
+    }
+
+    const claimScreenToAsk = () => (isSilent ? () => {} : claimScreen());
     // Held from here until this request knows its answer, its wait behind another
     // consent request included, so neither authorizing nor answering that one takes the
     // screen the user is on while this one may still have something to ask.
-    let releaseScreen = claimScreen();
+    let releaseScreen = claimScreenToAsk();
     // A request one of the 1-click handlers takes asks nothing, so it leaves before it
     // would wait behind another request's question.
     const flow = await waitForSettledFlow();
@@ -1003,6 +1086,10 @@ export const handleIcrc3ConsentAttributes =
           requestedKeys.every((key) => isOneClickSsoKey(key, flow.domain))));
     if (oneClickHandlerWillHandle) {
       releaseScreen();
+      return;
+    }
+    if (isSilent && flow.type === "regular") {
+      await refuseSilentRequest();
       return;
     }
 
@@ -1027,7 +1114,7 @@ export const handleIcrc3ConsentAttributes =
           // as before releases it before it knows whether it has to restart, and
           // before the previous pass's claim is released, so the screen is never
           // let go between two passes.
-          const releasePassScreen = claimScreen();
+          const releasePassScreen = claimScreenToAsk();
           releaseScreen();
           releaseScreen = releasePassScreen;
 
@@ -1053,7 +1140,10 @@ export const handleIcrc3ConsentAttributes =
             const knownRequestedKeys = [...new Set(requestedKeys)].filter(
               isKnownAttributeKey,
             );
+            const isUnknownKeyRequested =
+              !requestedKeys.every(isKnownAttributeKey);
             if (
+              !(isSilent && isUnknownKeyRequested) &&
               authorizedIdentity.authorized.shouldShareAsBefore &&
               knownRequestedKeys.length > 0
             ) {
@@ -1065,11 +1155,16 @@ export const handleIcrc3ConsentAttributes =
                 derivationOrigin,
                 requestedKeys: knownRequestedKeys,
                 authorizedIdentity,
+                isSilent,
                 releaseScreen: releasePassScreen,
               });
               if (outcome !== "ask") {
                 return outcome;
               }
+            }
+            if (isSilent && requestedKeys.length > 0) {
+              await refuseSilentRequest();
+              return "done";
             }
             return resolveConsentPipeline({
               channel,
@@ -1083,22 +1178,24 @@ export const handleIcrc3ConsentAttributes =
             answer === "done" ? null : answer,
           );
 
-          attributeConsentStore.setContext(
-            pipelinePromise.then((pipeline) =>
-              pipeline === "restart"
-                ? // Never settles, so it stays loading until the next pass replaces it.
-                  new Promise<never>(() => {})
-                : {
-                    groups: pipeline?.groups ?? [],
-                    ssoNames: pipeline?.ssoNames ?? {},
-                    effectiveOrigin: pipeline?.origin ?? "",
-                    requestedKeys,
-                    recoveryAddresses: pipeline?.recoveryAddresses ?? [],
-                    verifiedAddresses: pipeline?.verifiedAddresses ?? [],
-                    openidAddresses: pipeline?.openidAddresses ?? [],
-                  },
-            ),
-          );
+          if (!isSilent) {
+            attributeConsentStore.setContext(
+              pipelinePromise.then((pipeline) =>
+                pipeline === "restart"
+                  ? // Never settles, so it stays loading until the next pass replaces it.
+                    new Promise<never>(() => {})
+                  : {
+                      groups: pipeline?.groups ?? [],
+                      ssoNames: pipeline?.ssoNames ?? {},
+                      effectiveOrigin: pipeline?.origin ?? "",
+                      requestedKeys,
+                      recoveryAddresses: pipeline?.recoveryAddresses ?? [],
+                      verifiedAddresses: pipeline?.verifiedAddresses ?? [],
+                      openidAddresses: pipeline?.openidAddresses ?? [],
+                    },
+              ),
+            );
+          }
 
           const answer = await answerPromise;
           if (answer === "restart") {

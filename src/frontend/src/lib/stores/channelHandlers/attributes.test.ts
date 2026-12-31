@@ -1,3 +1,4 @@
+import { AnonymousIdentity } from "@icp-sdk/core/agent";
 import {
   discoverSsoNames,
   handleIcrc3ConsentAttributes,
@@ -6,10 +7,13 @@ import {
   ssoDomainsOf,
 } from "./attributes";
 import { discoverSsoConfig } from "$lib/utils/ssoDiscovery";
-import type { ListAvailableAttributesResponse } from "$lib/generated/internet_identity_types";
+import type {
+  AttributeMetadata,
+  ListAvailableAttributesResponse,
+} from "$lib/generated/internet_identity_types";
 import { authenticationStore } from "$lib/stores/authentication.store";
 import { authorizationStore } from "$lib/stores/authorization.store";
-import type { Channel } from "$lib/utils/transport/utils";
+import type { Channel, JsonResponse } from "$lib/utils/transport/utils";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import type { Writable } from "svelte/store";
 
@@ -740,4 +744,492 @@ describe("handleIcrc3ConsentAttributes", () => {
     expect(actor.list_available_attributes).not.toHaveBeenCalled();
     expect(channel.send).not.toHaveBeenCalled();
   });
+});
+
+describe("silent ii-icrc3-attributes requests", () => {
+  /** The email address a 1-click sign-in with Google shares by itself. */
+  const GOOGLE_EMAIL_KEY = `openid:${GOOGLE_ISSUER}:email`;
+  /** What the app gets when the user would have to be asked. */
+  const INTERACTION_REQUIRED_RESPONSE = {
+    jsonrpc: "2.0",
+    id: "details",
+    error: { code: 3002, message: "Interaction required" },
+  };
+
+  /** Hands a request with `params` to the consent handler on a page opened with
+   *  `prompt=none`, with stores of its own. `consentContexts` and `screenClaims` list
+   *  every value their stores held, starting with the one before the request. */
+  const requestSilently = async ({
+    params,
+    isOneClickSignIn,
+  }: {
+    params: Record<string, unknown>;
+    isOneClickSignIn: boolean;
+  }) => {
+    vi.resetModules();
+    const { authenticationStore } =
+      await import("$lib/stores/authentication.store");
+    const { authorizationPromptStore, authorizationStore } =
+      await import("$lib/stores/authorization.store");
+    const { attributeConsentStore } =
+      await import("$lib/stores/attributeConsent.store");
+    const { pendingScreenStore } =
+      await import("$lib/stores/pendingScreen.store");
+    const { handleIcrc3ConsentAttributes } = await import("./attributes");
+    authorizationPromptStore.set({ prompt: "none", isOneClickSignIn });
+    const consentContexts: unknown[] = [];
+    attributeConsentStore.subscribe((context) => consentContexts.push(context));
+    const screenClaims: boolean[] = [];
+    pendingScreenStore.subscribe((isClaimed) => screenClaims.push(isClaimed));
+    const responses: JsonResponse[] = [];
+    const errors: string[] = [];
+    const channel: Channel = {
+      origin: "https://app.example.com",
+      closed: false,
+      resumeToken: "resume-token",
+      addEventListener: () => () => {},
+      send: (response) => {
+        responses.push(response);
+        return Promise.resolve();
+      },
+      close: () => Promise.resolve(),
+    };
+    const handling = handleIcrc3ConsentAttributes(channel, (error) =>
+      errors.push(error),
+    )({
+      jsonrpc: "2.0",
+      id: "details",
+      method: "ii-icrc3-attributes",
+      params: { nonce: btoa("nonce"), ...params },
+    });
+    return {
+      authorizationStore,
+      handling,
+      responses,
+      errors,
+      consentContexts,
+      screenClaims,
+      /** Signs in with 1-click as an identity whose canister calls go to `actor`. */
+      signInWithOneClick: (actor: Record<string, unknown>) => {
+        const authenticated = {
+          identityNumber: BigInt(10_000),
+          identity: new AnonymousIdentity(),
+          authMethod: { passkey: { credentialId: new Uint8Array() } },
+          actor,
+        };
+        void authenticationStore.set(authenticated);
+        authorizationStore.setFlow({
+          type: "1-click-openid",
+          issuer: GOOGLE_ISSUER,
+        });
+        authorizationStore.authorize(Promise.resolve(undefined), "full-access");
+      },
+    };
+  };
+
+  it("are refused at once, without a screen", async () => {
+    const { handling, responses, errors, consentContexts, screenClaims } =
+      await requestSilently({
+        params: { keys: [GOOGLE_EMAIL_KEY] },
+        isOneClickSignIn: false,
+      });
+
+    await handling;
+
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
+    expect(errors).toEqual([]);
+    expect(consentContexts).toEqual([undefined]);
+    expect(screenClaims).toEqual([false]);
+  });
+
+  it("are told apart from malformed ones, which show no error either", async () => {
+    const { handling, responses, errors } = await requestSilently({
+      params: { keys: "email" },
+      isOneClickSignIn: false,
+    });
+
+    await handling;
+
+    expect(responses).toMatchObject([
+      { id: "details", error: { code: -32602 } },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  it("are refused when a 1-click sign-in falls back to the regular sign-in screens", async () => {
+    const {
+      authorizationStore,
+      handling,
+      responses,
+      errors,
+      consentContexts,
+      screenClaims,
+    } = await requestSilently({
+      params: { keys: ["name"] },
+      isOneClickSignIn: true,
+    });
+
+    authorizationStore.setFlow({ type: "regular" });
+    await handling;
+
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
+    expect(errors).toEqual([]);
+    expect(consentContexts).toEqual([undefined]);
+    expect(screenClaims).toEqual([false]);
+  });
+
+  it("are left to the 1-click handler for the details it shares by itself", async () => {
+    const { authorizationStore, handling, responses } = await requestSilently({
+      params: { keys: [GOOGLE_EMAIL_KEY] },
+      isOneClickSignIn: true,
+    });
+
+    authorizationStore.setFlow({
+      type: "1-click-openid",
+      issuer: GOOGLE_ISSUER,
+    });
+    await handling;
+
+    expect(responses).toEqual([]);
+  });
+
+  /** The canister calls of an identity that holds `availableAttributes`:
+   *  `prepareResult` is what `prepare_icrc3_attributes` returns. */
+  const createActor = (
+    availableAttributes: ListAvailableAttributesResponse,
+    prepareResult: Record<string, unknown>,
+  ) => ({
+    list_available_attributes: vi.fn(() =>
+      Promise.resolve({ Ok: availableAttributes }),
+    ),
+    prepare_icrc3_attributes: vi.fn(() => Promise.resolve(prepareResult)),
+    get_icrc3_attributes: () =>
+      Promise.resolve({ Ok: { signature: bytes("signature") } }),
+  });
+  /** What `prepare_icrc3_attributes` returns when it certifies the details. */
+  const CERTIFIED_RESULT = { Ok: { message: bytes("message") } };
+  /** What `prepare_icrc3_attributes` returns when the user has to choose again. */
+  const CONSENT_REQUIRED_RESULT = { Err: { ConsentRequired: null } };
+  /** What the app gets for a message and signature from `createActor`. */
+  const ANSWERED_RESPONSE = {
+    jsonrpc: "2.0",
+    id: "details",
+    result: { data: btoa("message"), signature: btoa("signature") },
+  };
+  /** The key the identity's name from Google is listed under. */
+  const NAME_KEY = `openid:${GOOGLE_ISSUER}:name`;
+  /** An email address from another provider than the 1-click sign-in uses. */
+  const OTHER_EMAIL_KEY = "openid:https://other.example.com:email";
+
+  it.each([
+    {
+      name: "shared before",
+      keys: ["name"],
+      availableAttributes: [
+        [
+          NAME_KEY,
+          bytes("Alice"),
+          [
+            {
+              previous_choice: [],
+              previous_choice_unscoped: [{ Shared: null }],
+            },
+          ],
+        ],
+      ] satisfies ListAvailableAttributesResponse,
+    },
+    {
+      name: "shared before as an email address from any source",
+      keys: ["email"],
+      availableAttributes: [
+        [
+          OTHER_EMAIL_KEY,
+          bytes("alice@example.com"),
+          [
+            {
+              previous_choice: [],
+              previous_choice_unscoped: [{ Shared: null }],
+            },
+          ],
+        ],
+      ] satisfies ListAvailableAttributesResponse,
+    },
+  ])(
+    "are answered after a 1-click sign-in for details $name",
+    async ({ keys, availableAttributes }) => {
+      const {
+        signInWithOneClick,
+        handling,
+        responses,
+        errors,
+        consentContexts,
+        screenClaims,
+      } = await requestSilently({ params: { keys }, isOneClickSignIn: true });
+
+      signInWithOneClick(createActor(availableAttributes, CERTIFIED_RESULT));
+      await handling;
+
+      expect(responses).toEqual([ANSWERED_RESPONSE]);
+      expect(errors).toEqual([]);
+      expect(consentContexts).toEqual([undefined]);
+      expect(screenClaims).toEqual([false]);
+    },
+  );
+
+  /** The user declined a detail an app asked for by its source. */
+  const DECLINED_SCOPED_CHOICE = {
+    previous_choice: [{ Declined: null }],
+    previous_choice_unscoped: [],
+  } satisfies AttributeMetadata;
+  /** The user declined a detail an app asked for from any source. */
+  const DECLINED_UNSCOPED_CHOICE = {
+    previous_choice: [],
+    previous_choice_unscoped: [{ Declined: null }],
+  } satisfies AttributeMetadata;
+
+  it.each([
+    {
+      name: "a detail the identity has",
+      keys: [OTHER_EMAIL_KEY],
+      actor: createActor(
+        [[OTHER_EMAIL_KEY, bytes("alice@example.com"), []]],
+        CONSENT_REQUIRED_RESULT,
+      ),
+    },
+    {
+      // Also what the canister reports when the user chose about a value that is gone since.
+      name: "a detail the identity does not have",
+      keys: [OTHER_EMAIL_KEY],
+      actor: createActor([], CERTIFIED_RESULT),
+    },
+    {
+      name: "a name the identity has",
+      keys: ["name"],
+      actor: createActor(
+        [[NAME_KEY, bytes("Alice"), []]],
+        CONSENT_REQUIRED_RESULT,
+      ),
+    },
+    {
+      name: "a name the identity does not have",
+      keys: ["name"],
+      actor: createActor([], CERTIFIED_RESULT),
+    },
+    {
+      name: "an email address from any source, when the identity has none",
+      keys: ["email"],
+      actor: createActor([], CONSENT_REQUIRED_RESULT),
+    },
+    {
+      name: "a detail declined before that the identity has",
+      keys: [OTHER_EMAIL_KEY],
+      actor: createActor(
+        [
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_SCOPED_CHOICE],
+          ],
+        ],
+        CERTIFIED_RESULT,
+      ),
+    },
+    {
+      name: "a name declined before that the identity has",
+      keys: ["name"],
+      actor: createActor(
+        [[NAME_KEY, bytes("Alice"), [DECLINED_UNSCOPED_CHOICE]]],
+        CERTIFIED_RESULT,
+      ),
+    },
+    {
+      name: "an email address from any source declined before, with an email address",
+      keys: ["email"],
+      actor: createActor(
+        [
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_UNSCOPED_CHOICE],
+          ],
+        ],
+        CERTIFIED_RESULT,
+      ),
+    },
+    {
+      name: "a detail declined before beside one shared before",
+      keys: ["name", OTHER_EMAIL_KEY],
+      actor: createActor(
+        [
+          [
+            NAME_KEY,
+            bytes("Alice"),
+            [
+              {
+                previous_choice: [],
+                previous_choice_unscoped: [{ Shared: null }],
+              },
+            ],
+          ],
+          [
+            OTHER_EMAIL_KEY,
+            bytes("alice@example.com"),
+            [DECLINED_SCOPED_CHOICE],
+          ],
+        ],
+        CERTIFIED_RESULT,
+      ),
+    },
+    {
+      name: "a detail that does not exist",
+      keys: ["favorite_color"],
+      actor: createActor([], CERTIFIED_RESULT),
+    },
+    {
+      name: "a detail that does not exist beside one shared before",
+      keys: ["name", "favorite_color"],
+      actor: createActor(
+        [
+          [
+            NAME_KEY,
+            bytes("Alice"),
+            [
+              {
+                previous_choice: [],
+                previous_choice_unscoped: [{ Shared: null }],
+              },
+            ],
+          ],
+        ],
+        CERTIFIED_RESULT,
+      ),
+    },
+  ])(
+    "are refused after a 1-click sign-in for a detail that was not shared before: $name",
+    async ({ keys, actor }) => {
+      const {
+        signInWithOneClick,
+        handling,
+        responses,
+        errors,
+        consentContexts,
+        screenClaims,
+      } = await requestSilently({ params: { keys }, isOneClickSignIn: true });
+
+      signInWithOneClick(actor);
+      await handling;
+
+      expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
+      expect(errors).toEqual([]);
+      expect(consentContexts).toEqual([undefined]);
+      expect(screenClaims).toEqual([false]);
+      expect(actor.prepare_icrc3_attributes).not.toHaveBeenCalled();
+    },
+  );
+
+  it("are refused after a 1-click sign-in when the canister asks for a new choice about a detail shared before", async () => {
+    const { signInWithOneClick, handling, responses, errors } =
+      await requestSilently({
+        params: { keys: [OTHER_EMAIL_KEY] },
+        isOneClickSignIn: true,
+      });
+
+    const actor = createActor(
+      [
+        [
+          OTHER_EMAIL_KEY,
+          bytes("alice@example.com"),
+          [
+            {
+              previous_choice: [{ Shared: null }],
+              previous_choice_unscoped: [],
+            },
+          ],
+        ],
+      ],
+      CONSENT_REQUIRED_RESULT,
+    );
+
+    signInWithOneClick(actor);
+    await handling;
+
+    expect(actor.prepare_icrc3_attributes).toHaveBeenCalledOnce();
+    expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
+    expect(errors).toEqual([]);
+  });
+
+  /** What an identity holds whose user shared its name with the app before. */
+  const ATTRIBUTES_WITH_SHARED_NAME = [
+    [
+      NAME_KEY,
+      bytes("Alice"),
+      [
+        {
+          previous_choice: [],
+          previous_choice_unscoped: [{ Shared: null }],
+        },
+      ],
+    ],
+  ] satisfies ListAvailableAttributesResponse;
+
+  it.each([
+    {
+      name: "the earlier choices",
+      failingCall: {
+        list_available_attributes: vi.fn(() =>
+          Promise.reject(new Error("network failure")),
+        ),
+      },
+    },
+    {
+      name: "the answer",
+      failingCall: {
+        prepare_icrc3_attributes: vi.fn(() =>
+          Promise.reject(new Error("network failure")),
+        ),
+      },
+    },
+    {
+      name: "the signature of the answer",
+      failingCall: {
+        get_icrc3_attributes: vi.fn(() =>
+          Promise.resolve({ Err: { ValidationError: { problems: [] } } }),
+        ),
+      },
+    },
+  ])(
+    "are refused after a 1-click sign-in, without an error screen, when $name can't be read",
+    async ({ failingCall }) => {
+      const {
+        signInWithOneClick,
+        handling,
+        responses,
+        errors,
+        consentContexts,
+        screenClaims,
+      } = await requestSilently({
+        params: { keys: ["name"] },
+        isOneClickSignIn: true,
+      });
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      signInWithOneClick({
+        ...createActor(ATTRIBUTES_WITH_SHARED_NAME, CERTIFIED_RESULT),
+        ...failingCall,
+      });
+      await vi.runAllTimersAsync();
+      await handling;
+
+      for (const call of Object.values(failingCall)) {
+        expect(call).toHaveBeenCalled();
+      }
+      expect(responses).toEqual([INTERACTION_REQUIRED_RESPONSE]);
+      expect(errors).toEqual([]);
+      expect(consentContexts).toEqual([undefined]);
+      expect(screenClaims).toEqual([false]);
+    },
+  );
 });
