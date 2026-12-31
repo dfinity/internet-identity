@@ -1248,10 +1248,12 @@ describe("a silent 1-click window of an app with a kept session", () => {
       keys: "an empty list of keys",
     })),
   ];
-  const refused = expect.objectContaining({
+  const refusedResponse = expect.objectContaining({
     error: expect.objectContaining({ code: INTERACTION_REQUIRED_ERROR_CODE }),
   });
-  const answered = expect.objectContaining({ result: expect.anything() });
+  const answeredResponse = expect.objectContaining({
+    result: expect.anything(),
+  });
 
   beforeEach(() => {
     vi.unstubAllGlobals();
@@ -1276,11 +1278,13 @@ describe("a silent 1-click window of an app with a kept session", () => {
         await page.continueToApp(flow);
 
         page.send(firstRequest);
-        await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse]),
+        );
         page.send(secondRequest);
 
         await vi.waitFor(() =>
-          expect(page.responses).toEqual([answered, refused]),
+          expect(page.responses).toEqual([answeredResponse, refusedResponse]),
         );
         expect(page.errors).toEqual([]);
       },
@@ -1295,7 +1299,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
       await page.continueToApp(flow);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, refused]),
+        expect(page.responses).toEqual([answeredResponse, refusedResponse]),
       );
       expect(page.errors).toEqual([]);
     });
@@ -1309,7 +1313,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
       await page.continueToApp(flow);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, answered]),
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
       );
       expect(page.errors).toEqual([]);
     });
@@ -1318,12 +1322,12 @@ describe("a silent 1-click window of an app with a kept session", () => {
       {
         outcome: "no details of another identity than",
         identityNumber: OTHER_IDENTITY_NUMBER,
-        detailsAnswer: refused,
+        detailsAnswer: refusedResponse,
       },
       {
         outcome: "the details of the identity of",
         identityNumber: IDENTITY_NUMBER,
-        detailsAnswer: answered,
+        detailsAnswer: answeredResponse,
       },
     ])(
       "gets $outcome the session answered before the redirect to the provider",
@@ -1344,7 +1348,7 @@ describe("a silent 1-click window of an app with a kept session", () => {
         await page.continueToApp(flow);
 
         await vi.waitFor(() =>
-          expect(readAnswers()).toEqual([answered, detailsAnswer]),
+          expect(readAnswers()).toEqual([answeredResponse, detailsAnswer]),
         );
         expect(page.errors).toEqual([]);
       },
@@ -1355,14 +1359,16 @@ describe("a silent 1-click window of an app with a kept session", () => {
       await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
       firstPage.askSilentOneClick();
       const readFirstAnswers = firstPage.visit([SESSION]);
-      await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+      await vi.waitFor(() =>
+        expect(readFirstAnswers()).toEqual([answeredResponse]),
+      );
 
       const page = await openPage();
       page.askSilentOneClick();
       const readAnswers = page.visit([details]);
       await page.continueToApp(flow);
 
-      await vi.waitFor(() => expect(readAnswers()).toEqual([refused]));
+      await vi.waitFor(() => expect(readAnswers()).toEqual([refusedResponse]));
       expect(page.errors).toEqual([]);
     });
 
@@ -1371,19 +1377,19 @@ describe("a silent 1-click window of an app with a kept session", () => {
         owner: "another identity",
         identityNumber: OTHER_IDENTITY_NUMBER,
         accountNumber: undefined,
-        sessionAnswer: refused,
+        sessionAnswer: refusedResponse,
       },
       {
         owner: "another account",
         identityNumber: IDENTITY_NUMBER,
         accountNumber: SECOND_ACCOUNT_NUMBER,
-        sessionAnswer: refused,
+        sessionAnswer: refusedResponse,
       },
       {
         owner: "the same account",
         identityNumber: IDENTITY_NUMBER,
         accountNumber: undefined,
-        sessionAnswer: answered,
+        sessionAnswer: answeredResponse,
       },
     ])(
       "gets the details at an earlier redirect, then a session of $owner",
@@ -1393,7 +1399,9 @@ describe("a silent 1-click window of an app with a kept session", () => {
         firstPage.askSilentOneClick();
         const readFirstAnswers = firstPage.visit([details]);
         await firstPage.continueToApp(flow);
-        await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
 
         const page = await openPage();
         page.askSilentOneClick();
@@ -1412,11 +1420,13 @@ describe("a silent 1-click window of an app with a kept session", () => {
       page.connect();
       await page.continueToApp(flow);
       page.send(details);
-      await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
       page.send(SESSION);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, refused]),
+        expect(page.responses).toEqual([answeredResponse, refusedResponse]),
       );
       expect(page.detailsAccountNumbers).toEqual([[]]);
       expect(page.errors).toEqual([]);
@@ -1430,11 +1440,13 @@ describe("a silent 1-click window of an app with a kept session", () => {
       page.connect();
       page.send(details);
       await page.continueToApp(flow);
-      await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
       page.send(SESSION);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, answered]),
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
       );
       expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
     });
@@ -1447,11 +1459,13 @@ describe("a silent 1-click window of an app with a kept session", () => {
       page.connect();
       page.send(details);
       await page.continueToApp(flow);
-      await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
       page.send(SESSION);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, answered]),
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
       );
       expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
       expect(page.errors).toEqual([]);
@@ -1463,12 +1477,14 @@ describe("a silent 1-click window of an app with a kept session", () => {
       page.askSilentOneClick();
       page.connect();
       page.send(SESSION);
-      await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+      await vi.waitFor(() =>
+        expect(page.responses).toEqual([answeredResponse]),
+      );
       page.send(details);
       await page.continueToApp(flow);
 
       await vi.waitFor(() =>
-        expect(page.responses).toEqual([answered, answered]),
+        expect(page.responses).toEqual([answeredResponse, answeredResponse]),
       );
       expect(page.detailsAccountNumbers).toEqual([[SECOND_ACCOUNT_NUMBER]]);
       expect(page.errors).toEqual([]);
@@ -1478,12 +1494,12 @@ describe("a silent 1-click window of an app with a kept session", () => {
       {
         owner: "another",
         identityNumber: OTHER_IDENTITY_NUMBER,
-        sessionAnswer: refused,
+        sessionAnswer: refusedResponse,
       },
       {
         owner: "the same",
         identityNumber: IDENTITY_NUMBER,
-        sessionAnswer: answered,
+        sessionAnswer: answeredResponse,
       },
     ])(
       "gets the details in a pop-up after a redirect that answered with a session of $owner identity",
@@ -1492,7 +1508,9 @@ describe("a silent 1-click window of an app with a kept session", () => {
         await firstPage.keepSession(identityNumber);
         firstPage.askSilentOneClick();
         const readFirstAnswers = firstPage.visit([SESSION]);
-        await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
         vi.unstubAllGlobals();
 
         const page = await openPage();
@@ -1500,11 +1518,13 @@ describe("a silent 1-click window of an app with a kept session", () => {
         page.connect();
         page.send(details);
         await page.continueToApp(flow);
-        await vi.waitFor(() => expect(page.responses).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(page.responses).toEqual([answeredResponse]),
+        );
         page.send(SESSION);
 
         await vi.waitFor(() =>
-          expect(page.responses).toEqual([answered, sessionAnswer]),
+          expect(page.responses).toEqual([answeredResponse, sessionAnswer]),
         );
         expect(page.errors).toEqual([]);
       },
@@ -1528,14 +1548,18 @@ describe("a silent 1-click window of an app with a kept session", () => {
         await firstPage.keepSession(OTHER_IDENTITY_NUMBER);
         firstPage.askSilentOneClick();
         const readFirstAnswers = firstPage.visit([SESSION]);
-        await vi.waitFor(() => expect(readFirstAnswers()).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(readFirstAnswers()).toEqual([answeredResponse]),
+        );
 
         const page = await openPage();
         open(page);
         const readAnswers = page.visit([details]);
         await page.continueToApp(flow);
 
-        await vi.waitFor(() => expect(readAnswers()).toEqual([answered]));
+        await vi.waitFor(() =>
+          expect(readAnswers()).toEqual([answeredResponse]),
+        );
         expect(page.errors).toEqual([]);
       },
     );

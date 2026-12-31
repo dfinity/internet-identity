@@ -532,12 +532,12 @@ export const claimSilentAnswer = (answer: AccountAnswer): boolean => {
     return false;
   }
 
-  const isSignedIn =
+  const shouldRememberAsSignIn =
     isSignIn ||
     comparedAnswers.some(
       (earlierAnswer) => earlierAnswer.effectiveOrigin === effectiveOrigin,
     );
-  return rememberAnswer({ ...answer, isSignIn: isSignedIn });
+  return rememberAnswer({ ...answer, isSignIn: shouldRememberAsSignIn });
 };
 
 let accountSelection: Promise<void> | undefined;
