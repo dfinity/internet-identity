@@ -23,8 +23,8 @@
   "devDependencies": {
     "@dfinity/utils": "^4.2.1",
     "typescript": "*",
-    "undici": "^7.30.0",
+    "undici": "^7.30.5",
     "vite": "^8.4.6",
-    "vite-plugin-compression2": "^2.5.3"
+    "vite-plugin-compression2": "^2.5.4"
   }
 }

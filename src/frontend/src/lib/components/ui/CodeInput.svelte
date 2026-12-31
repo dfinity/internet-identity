@@ -13,7 +13,6 @@
 
   let {
     length,
-    // eslint-disable-next-line no-useless-assignment -- $bindable() default is required so the parent's bind:element can propagate
     element = $bindable(),
     value = $bindable(),
     hint,

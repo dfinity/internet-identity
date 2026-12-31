@@ -54,9 +54,7 @@
     customColor,
     customColorMode,
     containerHeight,
-    // eslint-disable-next-line no-useless-assignment -- $bindable() default is required so the parent's bind:triggerAnimation can propagate
     triggerAnimation = $bindable(),
-    // eslint-disable-next-line no-useless-assignment -- $bindable() default is required so the parent's bind:clearAnimation can propagate
     clearAnimation = $bindable(),
   }: FlairCanvasProps = $props();
 
@@ -260,10 +258,8 @@
     getVignetteConfig(vignette, clientHeight, clientWidth),
   );
 
-  // eslint-disable-next-line no-useless-assignment -- assigned to bindable prop so parent reads it via bind:clearAnimation
   clearAnimation = async () => await clearWave(opacityWaveMotion, springs);
 
-  // eslint-disable-next-line no-useless-assignment -- assigned to bindable prop so parent reads it via bind:triggerAnimation
   triggerAnimation = async (opts) => {
     const {
       location,
