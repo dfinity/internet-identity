@@ -156,17 +156,22 @@ export const repairNotificationPath = async ({
           context.disabledInstalledApps === undefined &&
           !isIdentityChanged
         ) {
-          await stopRepairChecks({
-            identityNumber,
-            actor,
-            onFailure: (error) => {
-              recordFailure(
-                isCanisterError(error) ? "register-failed" : "subscribe-failed",
-                failureMessage(error),
-              );
-              failure = error;
-            },
-          });
+          await checkWithin(
+            stopController.signal,
+            stopRepairChecks({
+              identityNumber,
+              actor,
+              onFailure: (error) => {
+                recordFailure(
+                  isCanisterError(error)
+                    ? "register-failed"
+                    : "subscribe-failed",
+                  failureMessage(error),
+                );
+                failure = error;
+              },
+            }),
+          );
         }
       }
     }

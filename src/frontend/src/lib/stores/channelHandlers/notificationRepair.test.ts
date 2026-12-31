@@ -380,6 +380,31 @@ describe("repairNotificationPath on an iPhone", () => {
     await expect(repaired).resolves.toBe("identity-changed");
   });
 
+  it("tells the sign-in the identity changed when the user switches while stopping the checks never answers", async () => {
+    const removeSubscription = vi.fn(() => new Promise<never>(() => {}));
+    vi.mocked(currentBrowserId).mockResolvedValue(THIS_BROWSER_ID);
+    const repaired = repairNotificationPath({
+      identityNumber: IDENTITY_NUMBER,
+      origin: "https://app.example",
+      frontendOrigin: "https://app.example",
+      accountPrincipal: Principal.fromText("2vxsx-fae"),
+      isInstalledApp: false,
+      actor: {
+        ...actor,
+        remove_webpush_subscription: removeSubscription,
+      } as unknown as ActorSubclass<_SERVICE>,
+      browserActor: () => Promise.resolve(silentBrowser),
+    });
+    await vi.advanceTimersByTimeAsync(PAST_THE_PROBE_WAIT_MS);
+    notificationConsentStore.settle(get(notificationConsentStore), "declined");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(removeSubscription).toHaveBeenCalledOnce();
+
+    signedIn.set({ identityNumber: OTHER_IDENTITY_NUMBER });
+
+    await expect(repaired).resolves.toBe("identity-changed");
+  });
+
   it("closes the screen at the press on Not now, and stays declined when stopping the checks then fails", async () => {
     let failRemoval: (error: Error) => void = () => {};
     const removeSubscription = vi.fn(
