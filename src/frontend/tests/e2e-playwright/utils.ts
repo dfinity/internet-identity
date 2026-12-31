@@ -189,6 +189,35 @@ export const installTestAppClock = async (page: Page): Promise<void> => {
 };
 
 /**
+ * Watches for `page` to start a timer of `delayMs`, and returns a function that tells
+ * whether it has.
+ *
+ * A clock moved before the page starts a timer doesn't bring that timer closer, so a test
+ * that moves a paused clock has to know the timer is there.
+ */
+export const watchForTimer = async (
+  page: Page,
+  delayMs: number,
+): Promise<() => Promise<boolean>> => {
+  const watchedTimer = await page.evaluateHandle((watchedDelayMs) => {
+    const timer = { hasStarted: false };
+    const originalSetTimeout = window.setTimeout;
+    window.setTimeout = new Proxy(originalSetTimeout, {
+      apply: (target, thisArg, args) => {
+        if (args[1] === watchedDelayMs) {
+          timer.hasStarted = true;
+          window.setTimeout = originalSetTimeout;
+        }
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    return timer;
+  }, delayMs);
+
+  return () => watchedTimer.evaluate((timer) => timer.hasStarted);
+};
+
+/**
  * Reports what the test app only tells its own console.
  *
  * The app writes a failed call to `console.error` and leaves the element it was
