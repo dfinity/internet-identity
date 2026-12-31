@@ -32,6 +32,7 @@ import {
   turnsOnWithoutPress,
 } from "$lib/utils/notifications/enableNotifications";
 import { notificationDeclinesStore } from "$lib/stores/notificationDeclines.store";
+import { selectAppAccount } from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/urlUtils";
@@ -160,6 +161,11 @@ export const handleNotificationConsentRequest =
         notificationDeclinesStore.forgetPendingAnswers(effectiveOrigin);
         onError("unverified-origin");
         return;
+      }
+
+      // A sign-in selects the account for its own origin, which can be another one.
+      if (!question.isSignInPending()) {
+        await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
       }
 
       const granted = await askUntilReleased({

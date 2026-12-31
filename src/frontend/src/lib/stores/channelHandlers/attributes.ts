@@ -16,6 +16,7 @@ import {
 } from "$lib/stores/authentication.store";
 import {
   type AuthorizationFlow,
+  authorizationPromptStore,
   type Authorized,
   authorizationStore,
   authorizedStore,
@@ -41,6 +42,10 @@ import {
   authorizedIdentityStore,
   isSuperseded,
 } from "$lib/stores/authorizedIdentity.store";
+import {
+  appAccountStore,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { claimScreen } from "$lib/stores/pendingScreen.store";
 import {
   type Question,
@@ -311,7 +316,7 @@ export const handleLegacyAttributes =
     const configIssuer = flow.issuer;
 
     // Wait for the user to authorize before serving attributes.
-    await waitForStore(authorizedStore);
+    const authorized = await waitForStore(authorizedStore);
     const authenticated = await waitForStore(authenticationStore);
 
     // Confirm `icrc95DerivationOrigin` is an alternate origin the channel's
@@ -338,6 +343,15 @@ export const handleLegacyAttributes =
     );
 
     try {
+      // An account number belongs to the origin of the sign-in. A window that only asks for
+      // attributes has no such origin, and its account would never be looked up.
+      const accountNumber =
+        get(authorizationStore)?.effectiveOrigin === origin
+          ? await authorized.accountNumberPromise
+          : undefined;
+      const accountNumberArg: [] | [bigint] =
+        accountNumber !== undefined ? [accountNumber] : [];
+
       // Two-phase certification: `prepare_attributes` produces the message
       // to certify, `get_attributes` returns the signature once the message
       // has been certified (retried because certification lags by a few
@@ -346,7 +360,7 @@ export const handleLegacyAttributes =
         .prepare_attributes({
           origin,
           attribute_keys: oneClickKeys,
-          account_number: [],
+          account_number: accountNumberArg,
           identity_number: authenticated.identityNumber,
         })
         .then(throwCanisterError);
@@ -357,7 +371,7 @@ export const handleLegacyAttributes =
           authenticated.actor
             .get_attributes({
               origin,
-              account_number: [],
+              account_number: accountNumberArg,
               identity_number: authenticated.identityNumber,
               attributes,
               issued_at_timestamp_ns,
@@ -1041,6 +1055,12 @@ export const handleIcrc3ConsentAttributes =
     const releaseScreen = claimScreen();
     const question = receiveQuestion("attributes");
     try {
+      await openScreensWithoutSignIn({
+        channel,
+        question,
+        derivationOrigin: paramsResult.data.icrc95DerivationOrigin,
+      });
+
       // A request one of the 1-click handlers takes asks nothing, so it leaves before
       // it would wait behind another request's question.
       const flow = await waitForSettledFlow();
@@ -1066,6 +1086,61 @@ export const handleIcrc3ConsentAttributes =
       releaseScreen();
     }
   };
+
+/**
+ * Opens the sign-in screens for a window that asks only for attributes, where it is
+ * known which account the app is using. A window with another request is opened by that
+ * one. A 1-click window shows those screens only once its sign-in was canceled or failed,
+ * and reads the app's account for the origin set here, known or not. A silent window opens
+ * nothing: it only finds the account for a 1-click sign-in that succeeded.
+ * An unverified `derivationOrigin` is reported once the attributes are read for it.
+ */
+const openScreensWithoutSignIn = async ({
+  channel,
+  question,
+  derivationOrigin,
+}: {
+  channel: Channel;
+  question: Question;
+  derivationOrigin: string | undefined;
+}): Promise<void> => {
+  const { prompt, isOneClick } = get(authorizationPromptStore);
+  if (prompt === "none") {
+    if (isOneClick !== true) {
+      return;
+    }
+    const flow = await waitForSettledFlow();
+    if (flow.type === "regular") {
+      return;
+    }
+  }
+
+  const isOpened = () =>
+    question.isSignInPending() ||
+    get(authorizationStore)?.effectiveOrigin !== undefined;
+  if (isOpened()) {
+    return;
+  }
+
+  const validationResult = await validateDerivationOrigin({
+    requestOrigin: channel.origin,
+    derivationOrigin,
+  });
+  if (isOpened() || validationResult.result === "invalid") {
+    return;
+  }
+
+  const effectiveOrigin = remapToLegacyDomain(
+    derivationOrigin ?? channel.origin,
+  );
+  await selectAppAccount(effectiveOrigin, channel.isAnsweredByRedirect);
+  if (
+    !isOpened() &&
+    (isOneClick === true || get(appAccountStore) !== undefined)
+  ) {
+    authorizationStore.setRequestOrigin(effectiveOrigin);
+  }
+};
 
 /**
  * Ask the user which attributes to share, and send the answer once the sign-in

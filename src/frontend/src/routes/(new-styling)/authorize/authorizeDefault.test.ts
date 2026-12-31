@@ -12,6 +12,7 @@ vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
 });
+vi.mock("$lib/stores/session.store", () => ({ sessionStore: {} }));
 
 /** Signs in, with `readAccount` as what the canister says about the default account. */
 const signIn = (readAccount: () => Promise<unknown>) =>

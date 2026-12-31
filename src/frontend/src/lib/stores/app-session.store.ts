@@ -191,6 +191,32 @@ export const appAccountsForOrigin = async (
     },
   );
 
+/** Records the primary account of `identityNumber` at `origin` under `accountNumber` too,
+ *  the number it got with its first name. It keeps its principal, so a hint for it then
+ *  names the account that still exists. */
+export const rememberPrimaryAccountNumber = async ({
+  identityNumber,
+  accountNumber,
+  origin,
+}: {
+  identityNumber: bigint;
+  accountNumber: bigint;
+  origin: string;
+}): Promise<void> => {
+  const primaryAccount = (await appAccountsForOrigin(origin)).find(
+    (account) =>
+      account.identityNumber === identityNumber &&
+      account.accountNumber === undefined,
+  );
+  if (primaryAccount === undefined) {
+    return;
+  }
+  await rememberAppAccount(
+    { identityNumber, accountNumber, origin },
+    primaryAccount.record,
+  );
+};
+
 /** Every session this identity holds here, whatever origin it is at. */
 const purgeSessionsOf = async (identityNumber: bigint): Promise<void> => {
   const keys = (await readAll<unknown>(APP_SESSION_STORE))

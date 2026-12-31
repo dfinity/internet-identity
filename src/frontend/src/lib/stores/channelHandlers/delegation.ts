@@ -17,6 +17,10 @@ import {
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
 import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
+import {
+  rememberSignedInAccount,
+  selectAppAccount,
+} from "$lib/stores/appAccount.store";
 import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { grantedTimeToLive } from "$lib/utils/sessionDuration";
@@ -73,6 +77,7 @@ export const handleDelegationRequest =
         const effectiveOrigin = remapToLegacyDomain(
           params.icrc95DerivationOrigin ?? channel.origin,
         );
+        await selectAppAccount(effectiveOrigin, false);
         // Set the effective origin (which makes the sign-in UI render) and the
         // app's requested session duration together, so the sign-in screen
         // always sees the requested duration — the picker's ceiling — from its
@@ -83,7 +88,7 @@ export const handleDelegationRequest =
           params.maxTimeToLive,
         );
 
-        const { delegationChain } = await completeSignIn({
+        const { credentials, account } = await completeSignIn({
           signIn,
           origin: effectiveOrigin,
           mint: async ({ authorized, authenticated }) => {
@@ -170,10 +175,16 @@ export const handleDelegationRequest =
                 MIN_REMAINING_LIFETIME_MS,
             ),
         });
+        const encodedResult = DelegationResultSchema.encode(
+          credentials.delegationChain,
+        );
+        if (channel.isAnsweredByRedirect) {
+          rememberSignedInAccount(effectiveOrigin, account);
+        }
         await channel.send({
           jsonrpc: "2.0",
           id: requestId,
-          result: DelegationResultSchema.encode(delegationChain),
+          result: encodedResult,
         });
         signIn.markSent();
       } catch (error) {
