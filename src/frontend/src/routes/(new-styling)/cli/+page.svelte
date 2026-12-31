@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { AccessLevel } from "$lib/utils/accessLevel";
   import type { PageProps } from "./$types";
-  import { isAuthenticatedStore } from "$lib/stores/authentication.store";
   import { authenticationStore } from "$lib/stores/authentication.store";
   import { lastUsedIdentitiesStore } from "$lib/stores/last-used-identities.store";
   import { sessionStore } from "$lib/stores/session.store";
@@ -69,10 +68,9 @@
       } else {
         cliAuthorizeFunnel.trigger(CliAuthorizeEvents.RequestReceived);
         // A returning user without device CLI access opens straight on the
-        // gated screen, so record that terminal outcome here.
+        // gated screen, so record that here.
         if (phase.kind === "cli-disabled") {
           cliAuthorizeFunnel.trigger(CliAuthorizeEvents.CliDisabled);
-          cliAuthorizeFunnel.close();
         }
       }
     }
@@ -99,17 +97,21 @@
     | { kind: "wizard" }
     | { kind: "authorize" }
     | { kind: "close" }
-    | { kind: "cli-disabled" }
+    | { kind: "cli-disabled"; identityNumber: bigint }
     | { kind: "invalid" }
     | { kind: "error" };
 
   // In app mode the chosen identity must have CLI access enabled on this
   // device; otherwise it's a generic CLI sign-in with no gate.
-  const isCliAccessGated = (identityNumber: bigint | undefined): boolean =>
+  const isCliAccessGated = (identityNumber: bigint): boolean =>
     params.kind === "valid" &&
     params.appOrigin !== undefined &&
-    identityNumber !== undefined &&
-    !cliAccessStore.isEnabled(identityNumber);
+    $cliAccessStore[`${identityNumber}`] !== true;
+
+  const authorizePhase = (identityNumber: bigint): Phase =>
+    isCliAccessGated(identityNumber)
+      ? { kind: "cli-disabled", identityNumber }
+      : { kind: "authorize" };
 
   // The phase the page opens on. The success/error outcomes the loopback
   // server redirects back with take priority; a mismatch keeps the request
@@ -140,9 +142,7 @@
       // CLI access is a device-local flag we can read up front, so when it's
       // off for this identity (app mode) show the gated screen immediately
       // rather than the Continue button followed by a gate after sign-in.
-      return isCliAccessGated(selected.identityNumber)
-        ? { kind: "cli-disabled" }
-        : { kind: "authorize" };
+      return authorizePhase(selected.identityNumber);
     }
     return { kind: "wizard" };
   };
@@ -156,15 +156,24 @@
     );
   });
 
+  // The gated screen sends the user to another tab to enable CLI access. The
+  // CLI is still waiting for this one, so carry on here once it is enabled.
+  $effect(() => {
+    if (
+      phase.kind === "cli-disabled" &&
+      !isCliAccessGated(phase.identityNumber)
+    ) {
+      phase = { kind: "authorize" };
+    }
+  });
+
   // The only transition driven by auth state: once an identity has actually
   // signed in (via the wizard here or the "use another identity" dialog in the
   // layout), advance from the wizard to the authorize step. Switching identity
   // only *selects* and never authenticates, so it never triggers this.
   $effect(() => {
-    if (phase.kind === "wizard" && $isAuthenticatedStore) {
-      phase = isCliAccessGated($authenticationStore?.identityNumber)
-        ? { kind: "cli-disabled" }
-        : { kind: "authorize" };
+    if (phase.kind === "wizard" && $authenticationStore !== undefined) {
+      phase = authorizePhase($authenticationStore.identityNumber);
     }
   });
 
@@ -193,8 +202,10 @@
       }
       if (isCliAccessGated(authenticated.identityNumber)) {
         cliAuthorizeFunnel.trigger(CliAuthorizeEvents.CliDisabled);
-        cliAuthorizeFunnel.close();
-        phase = { kind: "cli-disabled" };
+        phase = {
+          kind: "cli-disabled",
+          identityNumber: authenticated.identityNumber,
+        };
         return;
       }
       // On success `cliAuthorize` navigates the browser to the loopback server,

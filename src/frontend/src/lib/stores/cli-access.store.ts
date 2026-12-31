@@ -1,4 +1,4 @@
-import { derived, get, type Readable } from "svelte/store";
+import { derived, type Readable } from "svelte/store";
 import { storeLocalStorageKey } from "$lib/constants/store.constants";
 import { writableStored } from "./writable.store";
 
@@ -7,7 +7,6 @@ type CliAccessState = {
 };
 
 type CliAccessStore = Readable<CliAccessState> & {
-  isEnabled: (identityNumber: bigint) => boolean;
   enable: (identityNumber: bigint) => void;
   disable: (identityNumber: bigint) => void;
 };
@@ -17,12 +16,12 @@ export const initCliAccessStore = (): CliAccessStore => {
     key: storeLocalStorageKey.CliAccess,
     defaultValue: {},
     version: 1,
+    // Access is enabled in the settings tab while the /cli tab waits for it.
+    syncTabs: true,
   });
 
   return {
     subscribe: store.subscribe,
-    isEnabled: (identityNumber) =>
-      get(store)[identityNumber.toString()] === true,
     enable: (identityNumber) => {
       store.update((state) => ({
         ...state,

@@ -220,6 +220,133 @@ describe("writableStored", () => {
     });
   });
 
+  describe("syncTabs", () => {
+    const KEY = storeLocalStorageKey.CliAccess;
+
+    /** Stores `value` the way another tab does: this tab only gets the event. */
+    const storeInOtherTab = (key: string, value: unknown) => {
+      const newValue = JSON.stringify(value);
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    };
+
+    const createStore = (syncTabs?: boolean) =>
+      writableStored<Record<string, boolean>>({
+        key: KEY,
+        defaultValue: {},
+        version: 1,
+        syncTabs,
+      });
+
+    it("takes over what another tab stores", () => {
+      const store = createStore(true);
+
+      storeInOtherTab(KEY, { data: { "10001": true }, version: 1 });
+
+      expect(get(store)).toEqual({ "10001": true });
+      store.unsubscribeStorage();
+    });
+
+    it("keeps its own state when not enabled", () => {
+      const store = createStore();
+
+      storeInOtherTab(KEY, { data: { "10001": true }, version: 1 });
+
+      expect(get(store)).toEqual({});
+      store.unsubscribeStorage();
+    });
+
+    it("ignores what another tab stores under another key", () => {
+      const store = createStore(true);
+      const onChange = vi.fn();
+      store.subscribe(onChange);
+      onChange.mockClear();
+
+      storeInOtherTab(storeLocalStorageKey.AccessLevel, {
+        data: { "10002": true },
+        version: 1,
+      });
+
+      expect(onChange).not.toHaveBeenCalled();
+      store.unsubscribeStorage();
+    });
+
+    it("returns to the default value when another tab clears the storage", () => {
+      const store = createStore(true);
+      store.set({ "10001": true });
+
+      localStorage.clear();
+      window.dispatchEvent(new StorageEvent("storage", { key: null }));
+
+      expect(get(store)).toEqual({});
+      expect(localStorage.getItem(KEY)).toBeNull();
+      store.unsubscribeStorage();
+    });
+
+    it("still stores its own changes after taking over another tab's", () => {
+      const store = createStore(true);
+      storeInOtherTab(KEY, { data: { "10001": true }, version: 1 });
+
+      store.update((state) => ({ ...state, "10002": true }));
+
+      expect(localStorage.getItem(KEY)).toEqual(
+        JSON.stringify({ data: { "10001": true, "10002": true }, version: 1 }),
+      );
+      store.unsubscribeStorage();
+    });
+
+    it("leaves data another tab stores with another version alone", () => {
+      const store = createStore(true);
+      store.set({ "10001": true });
+      const otherVersion = { data: ["10002"], version: 2 };
+
+      storeInOtherTab(KEY, otherVersion);
+
+      expect(get(store)).toEqual({ "10001": true });
+      expect(localStorage.getItem(KEY)).toEqual(JSON.stringify(otherVersion));
+      store.unsubscribeStorage();
+    });
+
+    it("takes over a stored null instead of the default value", () => {
+      const store = writableStored<string | null>({
+        key: KEY,
+        defaultValue: "default",
+        version: 1,
+        syncTabs: true,
+      });
+
+      storeInOtherTab(KEY, { data: null, version: 1 });
+
+      expect(get(store)).toBeNull();
+      store.unsubscribeStorage();
+    });
+
+    it("takes over one state when the storage changes again meanwhile", () => {
+      const store = createStore(true);
+      const getItem = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockReturnValue(JSON.stringify({ data: ["10002"], version: 2 }))
+        .mockReturnValueOnce(
+          JSON.stringify({ data: { "10001": true }, version: 1 }),
+        );
+
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+      getItem.mockRestore();
+
+      expect(get(store)).toEqual({ "10001": true });
+      store.unsubscribeStorage();
+    });
+
+    it("stops following other tabs after unsubscribeStorage", () => {
+      const store = createStore(true);
+      store.unsubscribeStorage();
+
+      storeInOtherTab(KEY, { data: { "10001": true }, version: 1 });
+
+      expect(get(store)).toEqual({});
+    });
+  });
+
   it("should resetForTesting", () => {
     const defaultState = mockIdentity1;
 
