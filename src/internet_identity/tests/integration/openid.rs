@@ -11,10 +11,13 @@ use internet_identity_interface::internet_identity::types::{
     OpenIdCredentialAddError, OpenIdCredentialKey, OpenIdDelegationError, OpenIdResult,
     PublicKeyAuthn,
 };
-use pocket_ic::common::rest::{CanisterHttpReply, CanisterHttpResponse, MockCanisterHttpResponse};
+use pocket_ic::common::rest::{
+    CanisterHttpReject, CanisterHttpReply, CanisterHttpResponse, MockCanisterHttpResponse,
+};
 use pocket_ic::{PocketIc, RejectResponse};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 fn sync_time(env: &PocketIc, test_time: u64) {
@@ -122,7 +125,11 @@ fn linked_account_keeps_the_time_it_was_linked() -> Result<(), RejectResponse> {
 #[test]
 fn can_link_google_account_with_seeded_jwks() -> Result<(), RejectResponse> {
     let env = env();
-    let canister_id = setup_canister_with_seeded_google_jwks(&env);
+    let canister_id = install_with_google_seed_jwks(
+        &env,
+        II_WASM.clone(),
+        &[GOOGLE_DECOY_JWK, GOOGLE_SIGNING_JWK],
+    );
     let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
         openid_google_test_data();
 
@@ -146,6 +153,124 @@ fn can_link_google_account_with_seeded_jwks() -> Result<(), RejectResponse> {
         1
     );
 
+    Ok(())
+}
+
+/// Verifies that a seeded key that is not a complete RSA key is skipped, also when it
+/// comes before a complete key with the same `kid`.
+#[test]
+fn incomplete_seeded_jwks_are_skipped() -> Result<(), RejectResponse> {
+    let env = env();
+    let [other_type, without_exponent] = INCOMPLETE_GOOGLE_JWKS;
+    let canister_id = install_with_google_seed_jwks(
+        &env,
+        II_WASM.clone(),
+        &[other_type, without_exponent, GOOGLE_SIGNING_JWK],
+    );
+    let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
+        openid_google_test_data();
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
+    sync_time(&env, test_time);
+
+    api::openid_credential_add(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &jwt,
+        &salt,
+    )?
+    .expect("openid_credential_add failed");
+
+    assert_eq!(
+        number_of_openid_credentials(&env, canister_id, test_principal, identity_number)?,
+        1
+    );
+    Ok(())
+}
+
+/// Verifies that an upgrade whose seeded keys are all incomplete keeps verifying with the
+/// keys that were stored before it.
+#[test]
+fn upgrade_with_only_incomplete_seeded_jwks_keeps_the_stored_keys() -> Result<(), RejectResponse> {
+    let env = env();
+    let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
+        openid_google_test_data();
+    sync_time(&env, test_time);
+    let canister_id = install_with_google_seed_jwks(&env, II_WASM.clone(), &[GOOGLE_SIGNING_JWK]);
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
+
+    fail_google_certs_fetch(&env);
+    upgrade_ii_canister_with_arg(
+        &env,
+        canister_id,
+        II_WASM.clone(),
+        Some(google_args_with_seed_jwks(&INCOMPLETE_GOOGLE_JWKS)),
+    )?;
+    fail_google_certs_fetch(&env);
+
+    api::openid_credential_add(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &jwt,
+        &salt,
+    )?
+    .expect("openid_credential_add failed");
+
+    assert_eq!(
+        number_of_openid_credentials(&env, canister_id, test_principal, identity_number)?,
+        1
+    );
+    Ok(())
+}
+
+/// Verifies that the keys the previous release stored verify a sign-in after the upgrade,
+/// and the keys this version stored verify one after a rollback, both before any refresh.
+#[test]
+fn stored_jwks_verify_sign_ins_across_upgrade_and_rollback() -> Result<(), RejectResponse> {
+    let env = env();
+    let (jwt, salt, _claims, test_time, test_principal, test_authn_method) =
+        openid_google_test_data();
+    sync_time(&env, test_time);
+    let canister_id = install_with_google_seed_jwks(
+        &env,
+        II_WASM_PREVIOUS.clone(),
+        &[GOOGLE_DECOY_JWK, GOOGLE_SIGNING_JWK],
+    );
+    let identity_number = create_identity_with_authn_method(&env, canister_id, &test_authn_method);
+
+    fail_google_certs_fetch(&env);
+    upgrade_ii_canister_with_arg(
+        &env,
+        canister_id,
+        II_WASM.clone(),
+        Some(google_args_with_seed_jwks(&[])),
+    )?;
+    fail_google_certs_fetch(&env);
+    api::openid_credential_add(
+        &env,
+        canister_id,
+        test_principal,
+        identity_number,
+        &jwt,
+        &salt,
+    )?
+    .expect("openid_credential_add failed after the upgrade");
+
+    upgrade_ii_canister(&env, canister_id, II_WASM_PREVIOUS.clone());
+    let prepared = api::openid_prepare_delegation(
+        &env,
+        canister_id,
+        test_principal,
+        &jwt,
+        &salt,
+        &ByteBuf::from("session public key"),
+    )?
+    .expect("openid_prepare_delegation failed after the rollback");
+
+    assert_eq!(prepared.anchor_number, identity_number);
     Ok(())
 }
 
@@ -1148,37 +1273,35 @@ pub fn setup_canister(env: &PocketIc) -> Principal {
     canister_id
 }
 
-/// Installs II with a single Google provider whose JWK cache is seeded — via
-/// `OpenIdConfig.seed_jwks` — with *two* keys served by
-/// [`mock_google_certs_response`]: a decoy (kid
-/// `25f8211713788b6145474b5029b0141bd5b3de9c`) and the key that signed the JWT
-/// returned by [`openid_google_test_data`] (kid
-/// `763f7c4cd26a1eb2b1b39a88f4434d1f4d9a368b`). Seeding more than one key
-/// exercises the multi-JWK seed path and the by-`kid` match during
-/// verification.
-///
-/// Each JWK is expressed exactly as the API expects it: the list of that JWK's
-/// JSON `(field, value)` pairs. Unlike [`setup_canister`], this does NOT mock
-/// the certs HTTP response, so a successful link proves verification used the
-/// seeded cache.
-pub fn setup_canister_with_seeded_google_jwks(env: &PocketIc) -> Principal {
-    // Turn a JWK JSON object into the `(field, value)` pair list `seed_jwks`
-    // expects for a single key.
-    let jwk_pairs = |jwk_json: &str| -> Vec<(String, String)> {
-        serde_json::from_str::<serde_json::Value>(jwk_json)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(field, value)| (field.clone(), value.as_str().unwrap().to_string()))
-            .collect()
-    };
-    // A decoy key (not used to sign the JWT) plus the actual signing key.
-    let decoy_jwk_json = r#"{"kty":"RSA","use":"sig","alg":"RS256","kid":"25f8211713788b6145474b5029b0141bd5b3de9c","n":"0qTcwnqUqJqsyu57JAC4IOAgTuMrccabAKKj5T93F68NoCk4kAax0oJhDArisYpiLrQ__YJJ9HFm3TKkuiPZeb1xqSSXAnIZVo8UigTLQDQLCTq3O-aD5EyQTOhOHWxJBZcpyLO-dZVuOIbv8fNMcXpNCioHVHO04gI_mvaw8ZzbU_j8ZeHSPk4wTBNfmH4l0mYRDhoQHLkZxxvc2V71ppBPYbnX-4t6h7XcuTkLJKBxfrR43G5nNzDuFsIbBnS2fjVLEv_1LYj9G5Q5XwiCFS0BON-oqQNzRWF53nkf91bMm2TaROg21KKJbZqfEjUhCVlMDFmBW-MNv69-C19PZQ","e":"AQAB"}"#;
-    let signing_jwk_json = r#"{"kty":"RSA","use":"sig","alg":"RS256","kid":"763f7c4cd26a1eb2b1b39a88f4434d1f4d9a368b","n":"y8TPCPz2Fp0OhBxsxu6d_7erT9f9XJ7mx7ZJPkkeZRxhdnKtg327D4IGYsC4fLAfpkC8qN58sZGkwRTNs-i7yaoD5_8nupq1tPYvnt38ddVghG9vws-2MvxfPQ9m2uxBEdRHmels8prEYGCH6oFKcuWVsNOt4l_OPoJRl4uiuiwd6trZik2GqDD_M6bn21_w6AD_jmbzN4mh8Od4vkA1Z9lKb3Qesksxdog-LWHsljN8ieiz1NhbG7M-GsIlzu-typJfud3tSJ1QHb-E_dEfoZ1iYK7pMcojb5ylMkaCj5QySRdJESq9ngqVRDjF4nX8DK5RQUS7AkrpHiwqyW0Csw","e":"AQAB"}"#;
-    let seed_jwks = vec![jwk_pairs(decoy_jwk_json), jwk_pairs(signing_jwk_json)];
+/// A key Google published next to [`GOOGLE_SIGNING_JWK`], which signed no test JWT.
+const GOOGLE_DECOY_JWK: &str = r#"{"kty":"RSA","use":"sig","alg":"RS256","kid":"25f8211713788b6145474b5029b0141bd5b3de9c","n":"0qTcwnqUqJqsyu57JAC4IOAgTuMrccabAKKj5T93F68NoCk4kAax0oJhDArisYpiLrQ__YJJ9HFm3TKkuiPZeb1xqSSXAnIZVo8UigTLQDQLCTq3O-aD5EyQTOhOHWxJBZcpyLO-dZVuOIbv8fNMcXpNCioHVHO04gI_mvaw8ZzbU_j8ZeHSPk4wTBNfmH4l0mYRDhoQHLkZxxvc2V71ppBPYbnX-4t6h7XcuTkLJKBxfrR43G5nNzDuFsIbBnS2fjVLEv_1LYj9G5Q5XwiCFS0BON-oqQNzRWF53nkf91bMm2TaROg21KKJbZqfEjUhCVlMDFmBW-MNv69-C19PZQ","e":"AQAB"}"#;
 
-    let args = InternetIdentityInit {
+/// The key that signed the JWT returned by [`openid_google_test_data`].
+const GOOGLE_SIGNING_JWK: &str = r#"{"kty":"RSA","use":"sig","alg":"RS256","kid":"763f7c4cd26a1eb2b1b39a88f4434d1f4d9a368b","n":"y8TPCPz2Fp0OhBxsxu6d_7erT9f9XJ7mx7ZJPkkeZRxhdnKtg327D4IGYsC4fLAfpkC8qN58sZGkwRTNs-i7yaoD5_8nupq1tPYvnt38ddVghG9vws-2MvxfPQ9m2uxBEdRHmels8prEYGCH6oFKcuWVsNOt4l_OPoJRl4uiuiwd6trZik2GqDD_M6bn21_w6AD_jmbzN4mh8Od4vkA1Z9lKb3Qesksxdog-LWHsljN8ieiz1NhbG7M-GsIlzu-typJfud3tSJ1QHb-E_dEfoZ1iYK7pMcojb5ylMkaCj5QySRdJESq9ngqVRDjF4nX8DK5RQUS7AkrpHiwqyW0Csw","e":"AQAB"}"#;
+
+/// Keys with the `kid` of [`GOOGLE_SIGNING_JWK`] that are not a complete RSA key: one of
+/// another type, and one without its exponent.
+const INCOMPLETE_GOOGLE_JWKS: [&str; 2] = [
+    r#"{"kty":"EC","kid":"763f7c4cd26a1eb2b1b39a88f4434d1f4d9a368b","crv":"P-256","x":"x","y":"y"}"#,
+    r#"{"kty":"RSA","kid":"763f7c4cd26a1eb2b1b39a88f4434d1f4d9a368b","n":"y8TP"}"#,
+];
+
+/// Init args with a single Google provider whose JWK cache is seeded with `seed_jwks`.
+///
+/// Each JWK is passed exactly as the API expects it: the list of that JWK's JSON
+/// `(field, value)` pairs. Unlike [`setup_canister`], a test using these args does NOT mock
+/// the certs HTTP response, so a successful link proves verification used the stored keys.
+fn google_args_with_seed_jwks(seed_jwks: &[&str]) -> InternetIdentityInit {
+    let seed_jwks = seed_jwks
+        .iter()
+        .map(|jwk| {
+            serde_json::from_str::<BTreeMap<String, String>>(jwk)
+                .unwrap()
+                .into_iter()
+                .collect()
+        })
+        .collect();
+    InternetIdentityInit {
         openid_configs: Some(vec![OpenIdConfig {
             name: "Google".into(),
             logo: String::new(),
@@ -1194,10 +1317,44 @@ pub fn setup_canister_with_seeded_google_jwks(env: &PocketIc) -> Principal {
         }]),
         canister_creation_cycles_cost: Some(0),
         ..Default::default()
-    };
+    }
+}
 
-    // Cycles are needed before installation because of the async HTTP outcalls.
-    install_ii_canister_with_arg_and_cycles(env, II_WASM.clone(), Some(args), 10_000_000_000_000)
+/// Installs `wasm` with [`google_args_with_seed_jwks`], and the cycles its HTTP outcalls need.
+fn install_with_google_seed_jwks(env: &PocketIc, wasm: Vec<u8>, seed_jwks: &[&str]) -> Principal {
+    install_ii_canister_with_arg_and_cycles(
+        env,
+        wasm,
+        Some(google_args_with_seed_jwks(seed_jwks)),
+        10_000_000_000_000,
+    )
+}
+
+/// Fails the pending fetch of Google's keys, so that verification has only the stored keys
+/// and no outcall is left open when the canister is upgraded.
+fn fail_google_certs_fetch(env: &PocketIc) {
+    const MAX_TICKS: u32 = 10;
+    for _ in 0..MAX_TICKS {
+        env.tick();
+        if let Some(request) = env
+            .get_canister_http()
+            .into_iter()
+            .find(|request| request.url == "https://www.googleapis.com/oauth2/v3/certs")
+        {
+            env.mock_canister_http_response(MockCanisterHttpResponse {
+                subnet_id: request.subnet_id,
+                request_id: request.request_id,
+                response: CanisterHttpResponse::CanisterHttpReject(CanisterHttpReject {
+                    reject_code: 2,
+                    message: "unavailable".to_string(),
+                }),
+                additional_responses: vec![],
+            });
+            env.tick();
+            return;
+        }
+    }
+    panic!("no fetch of Google's keys after {MAX_TICKS} ticks");
 }
 
 pub fn mock_google_certs_response(env: &PocketIc) {
