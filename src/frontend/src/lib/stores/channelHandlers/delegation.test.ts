@@ -20,13 +20,6 @@ vi.mock("$lib/stores/authentication.store", async () => {
   const { writable } = await import("svelte/store");
   return { authenticationStore: writable<unknown>(undefined) };
 });
-vi.mock("$lib/stores/attributeConsent.store", async () => {
-  const { writable } = await import("svelte/store");
-  return {
-    attributeConsentStore: writable<unknown>(undefined),
-    attributeConsentResultStore: writable<unknown>(undefined),
-  };
-});
 vi.mock("$lib/stores/authorization.store", async () => {
   const { writable } = await import("svelte/store");
   return {
@@ -62,8 +55,10 @@ import { authorizeAddedIdentity } from "../../../routes/(new-styling)/authorize/
 const signedIn = authenticationStore as unknown as Writable<unknown>;
 const authorized = authorizedStore as unknown as Writable<unknown>;
 
-const authorizedNow = () =>
+/** An identity number stands in for the `identity` of its sign-in. */
+const authorizeAs = (identityNumber: bigint) =>
   authorized.set({
+    identity: identityNumber,
     accountNumberPromise: Promise.resolve(undefined),
     accessLevel: "full-access",
     maxTimeToLive: undefined,
@@ -126,10 +121,11 @@ const runRequest = async (
   const { actor } = await actorMinting(key, minted, firstLifetimeMs);
   signedIn.set({
     identityNumber: BigInt(10_000),
+    identity: BigInt(10_000),
     actor,
     authMethod: { passkey: { credentialId: new Uint8Array() } },
   });
-  authorizedNow();
+  authorizeAs(BigInt(10_000));
 
   const sent: unknown[] = [];
   const channel = {
@@ -178,10 +174,11 @@ describe("an identity change while notifications are checked", () => {
     notificationCheck.onIdentityChanged = () => {
       signedIn.set({
         identityNumber: BigInt(10_001),
+        identity: BigInt(10_001),
         actor: second.actor,
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
-      authorizedNow();
+      authorizeAs(BigInt(10_001));
     };
 
     const { sent, numMinted } = await runRequest(undefined, appKey);
@@ -202,11 +199,12 @@ describe("an identity change while notifications are checked", () => {
     notificationCheck.onIdentityChanged = () => {
       signedIn.set({
         identityNumber: BigInt(10_001),
+        identity: BigInt(10_001),
         actor: added.actor,
         authMethod: { passkey: { credentialId: new Uint8Array() } },
       });
       void authorizeAddedIdentity(() => {
-        authorizedNow();
+        authorizeAs(BigInt(10_001));
         return Promise.resolve();
       });
     };

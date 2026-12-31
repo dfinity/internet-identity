@@ -5,11 +5,7 @@ import {
   DelegationResultSchema,
   INVALID_PARAMS_ERROR_CODE,
 } from "$lib/utils/transport/utils";
-import {
-  authorizationStore,
-  authorizedStore,
-  type Authorized,
-} from "$lib/stores/authorization.store";
+import { authorizationStore } from "$lib/stores/authorization.store";
 import { validateDerivationOrigin } from "$lib/utils/validateDerivationOrigin";
 import { remapToLegacyDomain } from "$lib/utils/iiConnection";
 import { DelegationChain } from "@icp-sdk/core/identity";
@@ -17,16 +13,11 @@ import {
   retryFor,
   throwCanisterError,
   transformSignedDelegation,
-  waitForStore,
 } from "$lib/utils/utils";
 import { z } from "zod";
 import type { ChannelError } from "$lib/stores/channelStore";
-import { authenticationStore } from "$lib/stores/authentication.store";
-import {
-  attributeConsentResultStore,
-  attributeConsentStore,
-} from "$lib/stores/attributeConsent.store";
-import { get } from "svelte/store";
+import { completeSignIn } from "$lib/stores/channelHandlers/completeSignIn";
+import { receiveSignIn } from "$lib/stores/signInQuestions.store";
 import { serializeSignInRequest } from "$lib/stores/channelHandlers/serialize";
 import { grantedTimeToLive } from "$lib/utils/sessionDuration";
 import { repairNotificationPath } from "$lib/stores/channelHandlers/notificationRepair";
@@ -61,7 +52,9 @@ export const handleDelegationRequest =
       return;
     }
 
+    const signIn = receiveSignIn();
     await serializeSignInRequest(async () => {
+      let isSent = false;
       try {
         const params = result.data;
 
@@ -91,71 +84,44 @@ export const handleDelegationRequest =
           params.maxTimeToLive,
         );
 
-        // The authorization a sign-in that was given up on was minted for, so the next
-        // turn waits for another one.
-        let previousAuthorization: Authorized | undefined;
-        for (;;) {
-          let authorized = await waitForStore(authorizedStore, (current) =>
-            current !== previousAuthorization ? current : undefined,
-          );
-          while (
-            get(attributeConsentStore) !== undefined &&
-            get(attributeConsentResultStore) === undefined
-          ) {
-            const outcome = await Promise.race([
-              waitForStore(attributeConsentResultStore).then(
-                () => "settled" as const,
-              ),
-              waitForStore(authorizedStore, (current) =>
-                current !== authorized ? ("switched" as const) : undefined,
-              ),
-            ]);
-            if (outcome === "settled") {
-              break;
-            }
-            authorized = await waitForStore(authorizedStore);
-          }
+        const { delegationChain } = await completeSignIn({
+          signIn,
+          origin: effectiveOrigin,
+          mint: async ({ authorized, authenticated }) => {
+            const accountNumber = await authorized.accountNumberPromise;
+            const { identityNumber, actor, authMethod } = authenticated;
+            const ssoSessionMaxAgeNs =
+              "openid" in authMethod
+                ? authMethod.openid.ssoSessionMaxAgeNs
+                : undefined;
 
-          // Read the identity *after* authorization so we capture whichever
-          // identity the user settled on (they may have switched mid-flow).
-          const [accountNumber, { identityNumber, actor, authMethod }] =
-            await Promise.all([
-              authorized.accountNumberPromise,
-              waitForStore(authenticationStore),
-            ]);
-          const ssoSessionMaxAgeNs =
-            "openid" in authMethod
-              ? authMethod.openid.ssoSessionMaxAgeNs
-              : undefined;
+            const sessionPublicKey = new Uint8Array(params.publicKey.toDer());
 
-          const sessionPublicKey = new Uint8Array(params.publicKey.toDer());
+            // When the user chose "Questions only" during authorization, the
+            // delegation is restricted to query calls via its `permissions`
+            // field, which the IC enforces (update calls are rejected).
+            //
+            // The restricted delegation is now carried back to the relying party
+            // intact: the encoded ICRC-34 result includes the `permissions` field
+            // (see `DelegationResultSchema`), and `@icp-sdk/core` (>= 6) can
+            // represent it on a `Delegation` instance. `permissions` is a
+            // non-standard ICRC-34 extension, though, so the relying party's own
+            // signer/client must also read it out of the delegation result and
+            // pass it into the `Delegation` it reconstructs; only then does it
+            // recompute the same canister-signed hash and the signature verify.
+            // Send an explicit value rather than relying on the backend's
+            // omitted-arg default.
+            const permissions = toPermissionsArg(authorized.accessLevel);
 
-          // When the user chose "Questions only" during authorization, the
-          // delegation is restricted to query calls via its `permissions`
-          // field, which the IC enforces (update calls are rejected).
-          //
-          // The restricted delegation is now carried back to the relying party
-          // intact: the encoded ICRC-34 result includes the `permissions` field
-          // (see `DelegationResultSchema`), and `@icp-sdk/core` (>= 6) can
-          // represent it on a `Delegation` instance. `permissions` is a
-          // non-standard ICRC-34 extension, though, so the relying party's own
-          // signer/client must also read it out of the delegation result and
-          // pass it into the `Delegation` it reconstructs; only then does it
-          // recompute the same canister-signed hash and the signature verify.
-          // Send an explicit value rather than relying on the backend's
-          // omitted-arg default.
-          const permissions = toPermissionsArg(authorized.accessLevel);
+            // An SSO organization caps how long its sign-ins stay valid, and the
+            // delegation must not outlive that, so an SSO session sends a duration
+            // even when neither the picker nor the app asked for one.
+            const maxTimeToLive = grantedTimeToLive({
+              authorized: authorized.maxTimeToLive,
+              requested: params.maxTimeToLive,
+              ssoSessionMaxAgeNs,
+            });
 
-          // An SSO organization caps how long its sign-ins stay valid, and the
-          // delegation must not outlive that, so an SSO session sends a duration
-          // even when neither the picker nor the app asked for one.
-          const maxTimeToLive = grantedTimeToLive({
-            authorized: authorized.maxTimeToLive,
-            requested: params.maxTimeToLive,
-            ssoSessionMaxAgeNs,
-          });
-
-          const mint = async () => {
             const { user_key, expiration } = await actor
               .prepare_account_delegation(
                 identityNumber,
@@ -186,45 +152,36 @@ export const handleDelegationRequest =
                 ),
             );
             return { user_key, expiration, delegationChain };
-          };
-          const mintedDelegation = await mint();
-
-          const repairOutcome = await repairNotificationPath({
-            identityNumber,
-            origin: effectiveOrigin,
-            frontendOrigin: channel.origin,
-            accountPrincipal: Principal.selfAuthenticating(
-              new Uint8Array(mintedDelegation.user_key),
+          },
+          checkNotifications: ({ authenticated }, { user_key }) =>
+            repairNotificationPath({
+              identityNumber: authenticated.identityNumber,
+              origin: effectiveOrigin,
+              frontendOrigin: channel.origin,
+              accountPrincipal: Principal.selfAuthenticating(
+                new Uint8Array(user_key),
+              ),
+              // An ICRC-34 request does not say whether the app runs installed.
+              isInstalledApp: false,
+              actor: authenticated.actor,
+            }),
+          isStale: ({ expiration }) =>
+            Promise.resolve(
+              Number(expiration / BigInt(1_000_000)) - Date.now() <
+                MIN_REMAINING_LIFETIME_MS,
             ),
-            // An ICRC-34 request does not say whether the app runs installed.
-            isInstalledApp: false,
-            actor,
-          });
-          // What was minted is for an identity the user has moved away from: the app gets
-          // the one the user authorizes next, minted in this same request.
-          if (repairOutcome === "identity-changed") {
-            previousAuthorization = authorized;
-            continue;
-          }
-          // Minted again, with the same authorization and no second check, where the
-          // allow screen kept it open for most of its lifetime.
-          const expiresAtMillis = Number(
-            mintedDelegation.expiration / BigInt(1_000_000),
-          );
-          const { delegationChain } =
-            expiresAtMillis - Date.now() < MIN_REMAINING_LIFETIME_MS
-              ? await mint()
-              : mintedDelegation;
-          await channel.send({
-            jsonrpc: "2.0",
-            id: requestId,
-            result: DelegationResultSchema.encode(delegationChain),
-          });
-          return;
-        }
+        });
+        await channel.send({
+          jsonrpc: "2.0",
+          id: requestId,
+          result: DelegationResultSchema.encode(delegationChain),
+        });
+        isSent = true;
       } catch (error) {
         console.error(error);
         onError("delegation-failed");
+      } finally {
+        signIn.close(isSent);
       }
     });
   };

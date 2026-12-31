@@ -27,6 +27,7 @@ import {
 } from "$lib/stores/notificationConsent.store";
 import { notificationProbeStore } from "$lib/stores/notificationProbe.store";
 import { pendingScreenStore } from "$lib/stores/pendingScreen.store";
+import { isIdentitySwitchableStore } from "$lib/stores/signInQuestions.store";
 
 /** What the user is looking at. */
 type AuthorizeStep =
@@ -47,6 +48,8 @@ export type AuthorizeScreen = AuthorizeStep & {
   /** The user is done with this screen, and it stays up only until a request that is
    *  still working out what to show has decided. It takes no more input. */
   isHeld: boolean;
+  /** Whether the header has the identity switcher. */
+  isIdentitySwitchable: boolean;
 };
 
 /** What the requests in flight have to show, as their stores hold it. */
@@ -61,6 +64,8 @@ export interface AuthorizeScreenState {
   isCheckingNotifications: boolean;
   /** Whether a request is still working out what to show. */
   isScreenClaimed: boolean;
+  /** Whether the user can still choose which identity the app is signed in as. */
+  isIdentitySwitchable: boolean;
 }
 
 /** The screen that follows `screen` once the requests are in `state`. */
@@ -68,9 +73,9 @@ export const nextAuthorizeScreen = (
   screen: AuthorizeScreen,
   state: AuthorizeScreenState,
 ): AuthorizeScreen => {
-  const { attributes, notifications } = state;
+  const { attributes, notifications, isIdentitySwitchable } = state;
   if (!state.isAuthorized) {
-    return { type: "sign-in", isHeld: false };
+    return { type: "sign-in", isHeld: false, isIdentitySwitchable };
   }
 
   if (!screen.isHeld) {
@@ -80,13 +85,14 @@ export const nextAuthorizeScreen = (
         context: attributes.context,
         isLoading: !attributes.isResolved,
         isHeld: false,
+        isIdentitySwitchable,
       };
     }
     if (screen.type === "notifications" && notifications === screen.context) {
-      return screen;
+      return { ...screen, isIdentitySwitchable };
     }
     if (screen.type === "notification-check" && state.isCheckingNotifications) {
-      return screen;
+      return { ...screen, isIdentitySwitchable };
     }
   }
 
@@ -96,18 +102,24 @@ export const nextAuthorizeScreen = (
       context: attributes.context,
       isLoading: false,
       isHeld: false,
+      isIdentitySwitchable,
     };
   }
   if (notifications !== undefined) {
-    return { type: "notifications", context: notifications, isHeld: false };
+    return {
+      type: "notifications",
+      context: notifications,
+      isHeld: false,
+      isIdentitySwitchable,
+    };
   }
   if (state.isCheckingNotifications) {
-    return { type: "notification-check", isHeld: false };
+    return { type: "notification-check", isHeld: false, isIdentitySwitchable };
   }
   if (state.isScreenClaimed) {
     return { ...screen, isHeld: true };
   }
-  return { type: "redirect", isHeld: false };
+  return { type: "redirect", isHeld: false, isIdentitySwitchable };
 };
 
 /** What every request store holds, read as one value. */
@@ -121,6 +133,7 @@ const authorizeScreenState: Readable<AuthorizeScreenState> = derived(
     notificationConsentSettledStore,
     notificationProbeStore,
     pendingScreenStore,
+    isIdentitySwitchableStore,
   ],
   ([
     authorized,
@@ -131,6 +144,7 @@ const authorizeScreenState: Readable<AuthorizeScreenState> = derived(
     isNotificationsSettled,
     isCheckingNotifications,
     isScreenClaimed,
+    isIdentitySwitchable,
   ]) => ({
     isAuthorized: authorized !== undefined,
     attributes:
@@ -141,11 +155,16 @@ const authorizeScreenState: Readable<AuthorizeScreenState> = derived(
       isNotificationsSettled === undefined ? notificationsContext : undefined,
     isCheckingNotifications,
     isScreenClaimed,
+    isIdentitySwitchable,
   }),
 );
 
 /** What the page opens on: nobody has signed in yet. */
-const INITIAL_SCREEN: AuthorizeScreen = { type: "sign-in", isHeld: false };
+const INITIAL_SCREEN: AuthorizeScreen = {
+  type: "sign-in",
+  isHeld: false,
+  isIdentitySwitchable: true,
+};
 
 /** The screen to show now. The page picks between its sign-in screens itself. */
 export const authorizeScreenStore = derived<

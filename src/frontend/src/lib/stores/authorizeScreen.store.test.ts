@@ -40,21 +40,36 @@ const IDLE_STATE: AuthorizeScreenState = {
   notifications: undefined,
   isCheckingNotifications: false,
   isScreenClaimed: false,
+  isIdentitySwitchable: true,
 };
 
-const SIGN_IN: AuthorizeScreen = { type: "sign-in", isHeld: false };
-const REDIRECT: AuthorizeScreen = { type: "redirect", isHeld: false };
-const CHECK: AuthorizeScreen = { type: "notification-check", isHeld: false };
+const SIGN_IN: AuthorizeScreen = {
+  type: "sign-in",
+  isHeld: false,
+  isIdentitySwitchable: true,
+};
+const REDIRECT: AuthorizeScreen = {
+  type: "redirect",
+  isHeld: false,
+  isIdentitySwitchable: true,
+};
+const CHECK: AuthorizeScreen = {
+  type: "notification-check",
+  isHeld: false,
+  isIdentitySwitchable: true,
+};
 const NOTIFICATIONS: AuthorizeScreen = {
   type: "notifications",
   context: notificationsContext,
   isHeld: false,
+  isIdentitySwitchable: true,
 };
 const ATTRIBUTES: AuthorizeScreen = {
   type: "attributes",
   context: attributesContext,
   isLoading: false,
   isHeld: false,
+  isIdentitySwitchable: true,
 };
 
 describe("nextAuthorizeScreen", () => {
@@ -145,5 +160,41 @@ describe("nextAuthorizeScreen", () => {
 
     expect(screen).toMatchObject({ isLoading: true, isHeld: false });
     expect("context" in screen && screen.context).toBe(context);
+  });
+
+  it("offers no identity switch once it is settled who the app is signed in as", () => {
+    const settledState = { ...IDLE_STATE, isIdentitySwitchable: false };
+
+    expect(
+      nextAuthorizeScreen(REDIRECT, {
+        ...settledState,
+        notifications: notificationsContext,
+      }),
+    ).toEqual({ ...NOTIFICATIONS, isIdentitySwitchable: false });
+    expect(
+      nextAuthorizeScreen(REDIRECT, {
+        ...settledState,
+        attributes: { context: attributesContext, isResolved: true },
+      }),
+    ).toEqual({ ...ATTRIBUTES, isIdentitySwitchable: false });
+  });
+
+  it("keeps the identity switcher of a held screen when the sign-in goes out meanwhile", () => {
+    expect(
+      nextAuthorizeScreen(ATTRIBUTES, {
+        ...IDLE_STATE,
+        isScreenClaimed: true,
+        isIdentitySwitchable: false,
+      }),
+    ).toEqual({ ...ATTRIBUTES, isHeld: true });
+  });
+
+  it("offers the identity switch again on an open question when another sign-in arrives", () => {
+    expect(
+      nextAuthorizeScreen(
+        { ...NOTIFICATIONS, isIdentitySwitchable: false },
+        { ...IDLE_STATE, notifications: notificationsContext },
+      ),
+    ).toEqual(NOTIFICATIONS);
   });
 });
