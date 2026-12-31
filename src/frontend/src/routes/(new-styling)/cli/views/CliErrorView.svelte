@@ -11,6 +11,7 @@
   device and a CLI sign-in for a specific app is requested. The toggle is
   purely client-side (localStorage), so we know about the gate before
   issuing any backend call — the user lands here immediately on page load.
+  The page moves on by itself once access is enabled in the settings tab.
 -->
 <div class="flex w-full justify-center max-sm:flex-1 sm:max-w-110">
   <AuthPanel>
@@ -28,7 +29,9 @@
       </Trans>
     </p>
     <p class="text-text-tertiary mt-4 text-base text-pretty">
-      <Trans>Enable CLI access for this device, then try again.</Trans>
+      <Trans>
+        Enable CLI access for this device, then return to this tab to continue.
+      </Trans>
     </p>
 
     <a
