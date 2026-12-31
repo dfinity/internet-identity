@@ -1,8 +1,57 @@
 import { Ed25519KeyIdentity } from "@icp-sdk/core/identity";
-import { test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import { createServer, type Server } from "node:http";
+import { storeLocalStorageKey } from "../../../src/lib/constants/store.constants";
 import { toBase64URL } from "../../../src/lib/utils/utils";
 import { II_URL } from "../utils";
+
+/**
+ * Follows the link on the "CLI access not enabled" screen that `page` shows,
+ * and returns the settings tab it opens, which may still ask to sign in.
+ */
+export const openSettingsFromGatedScreen = async (
+  page: Page,
+): Promise<Page> => {
+  const settingsPagePromise = page.context().waitForEvent("page");
+  await page.getByRole("link", { name: "Manage your identity" }).click();
+  return settingsPagePromise;
+};
+
+/**
+ * Turns on CLI access for the signed-in identity on this device. Assumes
+ * `settingsPage` is on `/manage/settings`.
+ */
+export const turnOnCliAccess = async (settingsPage: Page): Promise<void> => {
+  await settingsPage.getByRole("switch", { name: "CLI access" }).check();
+  await settingsPage
+    .getByLabel("I'm using the official ICP CLI and I trust this device.")
+    .check();
+  await settingsPage.getByRole("button", { name: "Enable CLI access" }).click();
+  await expect(
+    settingsPage.getByText("Enabled on this device", { exact: true }),
+  ).toBeVisible();
+};
+
+/**
+ * Runs `change`, which changes CLI access in another tab, and returns once
+ * `page` has been told about it. Without this wait, asserting that `page` did
+ * not react could pass before the change ever reached it.
+ */
+export const expectCliAccessChangeToReach = async (
+  page: Page,
+  change: () => Promise<void>,
+): Promise<void> => {
+  await page.evaluate((cliAccessKey) => {
+    document.documentElement.removeAttribute("data-cli-access-changed");
+    window.addEventListener("storage", (event) => {
+      if (event.key === cliAccessKey) {
+        document.documentElement.setAttribute("data-cli-access-changed", "");
+      }
+    });
+  }, storeLocalStorageKey.CliAccess);
+  await change();
+  await expect(page.locator("html[data-cli-access-changed]")).toBeAttached();
+};
 
 /** What the loopback server does on its next form POST. */
 type CliOutcome = "success" | "identity-mismatch" | "error";

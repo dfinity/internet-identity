@@ -169,6 +169,7 @@ export const writableStored = <T>({
   defaultValue,
   version: defaultVersion,
   schema,
+  syncTabs = false,
 }: {
   key: StoreLocalStorageKey;
   defaultValue: T;
@@ -176,13 +177,13 @@ export const writableStored = <T>({
   /** What the stored data must look like; data that does not is replaced by
    *  `defaultValue`. */
   schema?: z.ZodType<T>;
+  /** Whether a change another tab stores under `key` also updates this tab's
+   *  store. Without it, a tab keeps the state it read when it loaded. */
+  syncTabs?: boolean;
 }): WritableStored<T> => {
-  const getInitialValue = (): VersionedData<T> => {
-    if (!browser) {
-      return { data: defaultValue, version: defaultVersion };
-    }
-
-    const storedValue = readData<T>(key);
+  const validateStoredValue = (
+    storedValue: VersionedData<T>,
+  ): VersionedData<T> & { data: T } => {
     // Use always the default value when the versions do not match.
     if (
       storedValue.data === undefined ||
@@ -192,23 +193,65 @@ export const writableStored = <T>({
       return { data: defaultValue, version: defaultVersion };
     }
 
-    return storedValue;
+    return { data: storedValue.data, version: storedValue.version };
+  };
+
+  const getInitialValue = (): VersionedData<T> => {
+    if (!browser) {
+      return { data: defaultValue, version: defaultVersion };
+    }
+
+    return validateStoredValue(readData<T>(key));
   };
 
   const initialValue = getInitialValue();
   const store = writable<T>(initialValue.data);
 
-  const unsubscribeStorage = store.subscribe((store: T) => {
-    if (!browser) {
+  let isApplyingOtherTab = false;
+  const unsubscribeWrites = store.subscribe((store: T) => {
+    // What another tab stored is only taken over, never written back: that
+    // would bring back a key the other tab removed.
+    if (!browser || isApplyingOtherTab) {
       return;
     }
 
     writeData({ key, data: store, version: initialValue.version });
   });
 
+  // Browsers only fire `storage` in the tabs that did not make the change.
+  const handleStorage = (event: StorageEvent) => {
+    // The key is null when the other tab cleared the whole storage.
+    if (event.key !== key && event.key !== null) {
+      return;
+    }
+    // A tab running another release can store data of another version, which
+    // this tab can't read: keep the current state.
+    const storedValue = readData<T>(key);
+    if (
+      storedValue.data !== undefined &&
+      storedValue.version !== defaultVersion
+    ) {
+      return;
+    }
+
+    isApplyingOtherTab = true;
+    store.set(validateStoredValue(storedValue).data);
+    isApplyingOtherTab = false;
+  };
+
+  const isListening = browser && syncTabs;
+  if (isListening) {
+    window.addEventListener("storage", handleStorage);
+  }
+
   return {
     ...store,
-    unsubscribeStorage,
+    unsubscribeStorage: () => {
+      unsubscribeWrites();
+      if (isListening) {
+        window.removeEventListener("storage", handleStorage);
+      }
+    },
     resetForTesting: () => {
       store.set(defaultValue);
     },
