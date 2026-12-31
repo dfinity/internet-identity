@@ -1,4 +1,4 @@
-import { test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import { z } from "zod";
 import { II_URL, TEST_APP_URL } from "../utils";
 import type { AppRequest } from "./scriptedApp";
@@ -58,6 +58,7 @@ export class RedirectApp {
     const fragment = new URLSearchParams(
       new URL(this.#page.url()).hash.slice(1),
     );
+    expect(fragment.get("state")).toBe(REQUEST_STATE);
     return ResponsesSchema.parse(JSON.parse(fragment.get("message") ?? ""));
   }
 }
