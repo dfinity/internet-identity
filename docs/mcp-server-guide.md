@@ -410,7 +410,86 @@ the app uses a custom derivation origin the server can't discover from the
 domain. Surface that explanation, and offer to reconcile it — e.g. look up the
 app's `ii-alternative-origins` (a web search or a direct fetch) and retry with
 the declared derivation origin as `target_origin`. Resolving it automatically is
-a planned enhancement, not current behavior.
+not current behavior; the design note below describes the options.
+
+#### Design note: resolving an app's derivation origin
+
+Status: proposal, not implemented. It needs a decision before any code lands.
+
+**Problem.** An app that signs in with a custom derivation origin passes it to
+II from its own JavaScript (`derivationOrigin` in the sign-in request). Nothing
+on the app's origin says which derivation origin it uses, and
+`/.well-known/ii-alternative-origins` is published by the _derivation_ origin,
+so it can only confirm a pairing once both sides are known. From
+`target_origin` alone neither II nor the MCP server can find it.
+
+**Proposed discovery.** The app publishes its derivation origin at a new
+well-known path on its own origin, for example
+`https://app.example.com/.well-known/ii-derivation-origin`:
+
+```json
+{ "derivationOrigin": "https://<launchpad-canister-id>.icp0.io" }
+```
+
+The resolver:
+
+1. Resolves the canister that serves `target_origin` and reads
+   `https://<canister_id>.icp0.io/.well-known/ii-derivation-origin`, so the
+   gateway checks certification. A custom domain's own URL is never read
+   directly.
+2. Validates the pairing with the same rule the browser applies (see
+   [Alternative frontend origins](./ii-spec.mdx#alternative-frontend-origins)):
+   `target_origin` is listed in the derivation origin's
+   `/.well-known/ii-alternative-origins`, or it is a custom domain of a listed
+   canister that claims the domain in its `/.well-known/ic-domains`.
+3. Derives from the derivation origin when the pairing is valid, and from
+   `target_origin` otherwise, which is today's behavior.
+
+**Why this is not a small change in the canister.** The `mcp_*` methods take
+`target_origin` in `src/internet_identity/src/main.rs` and pass it unchanged to
+`McpSession` in `src/internet_identity/src/mcp.rs`, which derives from it.
+
+- `mcp_get_accounts` and `mcp_get_delegation` are query calls and cannot make
+  HTTP outcalls. Only `mcp_prepare_delegation` is an update. Resolving in
+  `prepare` alone would let `get_accounts` list accounts at one origin while
+  `prepare` signs at another.
+- Resolution needs up to three outcalls (the app's file, the derivation
+  origin's list, the canister's `ic-domains`), plus the lookup of a custom
+  domain's canister, which no outcall can do in a certified way today. Each
+  needs a cache, a concurrency limit and a pending state, as
+  `src/internet_identity/src/alternative_origins.rs` already has for one of
+  them. A pending state means a new `AccountDelegationError` variant that
+  servers must retry on, which is a candid change.
+- The browser's custom-domain rule lives in the frontend. The canister's
+  `alternative_origins.rs` only checks literal listing, so it would need the
+  `ic-domains` step too.
+
+**Options.**
+
+- **A. Resolve in the MCP server.** II specifies the file and the algorithm
+  above. The server resolves, then calls the `mcp_*` methods with the
+  derivation origin as `target_origin`, which works today. No canister or
+  candid change. This adds no new trust: an MCP session can already name any
+  `target_origin` for its own anchor, so II validating the pairing protects
+  correctness, not the user's other identities.
+- **B. Resolve in the canister.** `mcp_prepare_delegation` resolves and caches
+  through outcalls, returns a pending error until the cache is filled, and the
+  query methods read the cache only. Every server benefits without code, at the
+  cost of the outcall machinery, the new error variant and a window where
+  `get_accounts` answers for `target_origin` before the cache is filled.
+
+**Recommendation.** Start with A: specify `/.well-known/ii-derivation-origin`
+and the validation rule, and ship a reference resolver for MCP servers. Revisit
+B if servers get it wrong in practice.
+
+**Open questions.**
+
+- Should the file live in `ii-spec.mdx` next to
+  `/.well-known/ii-alternative-origins`, and should the browser use it too, for
+  example to warn when an app signs in without the derivation origin it
+  declares?
+- Does the file need a size limit and a CORS requirement like
+  `/.well-known/ii-alternative-origins`?
 
 ## 5. Session lifecycle
 
