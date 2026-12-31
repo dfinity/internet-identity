@@ -305,6 +305,20 @@ describe("writableStored", () => {
       store.unsubscribeStorage();
     });
 
+    it("takes over a stored null instead of the default value", () => {
+      const store = writableStored<string | null>({
+        key: KEY,
+        defaultValue: "default",
+        version: 1,
+        syncTabs: true,
+      });
+
+      storeInOtherTab(KEY, { data: null, version: 1 });
+
+      expect(get(store)).toBeNull();
+      store.unsubscribeStorage();
+    });
+
     it("takes over one state when the storage changes again meanwhile", () => {
       const store = createStore(true);
       const getItem = vi

@@ -183,7 +183,7 @@ export const writableStored = <T>({
 }): WritableStored<T> => {
   const validateStoredValue = (
     storedValue: VersionedData<T>,
-  ): VersionedData<T> => {
+  ): VersionedData<T> & { data: T } => {
     // Use always the default value when the versions do not match.
     if (
       storedValue.data === undefined ||
@@ -193,7 +193,7 @@ export const writableStored = <T>({
       return { data: defaultValue, version: defaultVersion };
     }
 
-    return storedValue;
+    return { data: storedValue.data, version: storedValue.version };
   };
 
   const getInitialValue = (): VersionedData<T> => {
@@ -235,7 +235,7 @@ export const writableStored = <T>({
     }
 
     isApplyingOtherTab = true;
-    store.set(validateStoredValue(storedValue).data ?? defaultValue);
+    store.set(validateStoredValue(storedValue).data);
     isApplyingOtherTab = false;
   };
 
